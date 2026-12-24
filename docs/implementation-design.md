@@ -451,7 +451,7 @@ def _xyz(point: Point) -> np.ndarray:
     return np.array([point.easting, point.northing, point.altitude], dtype=np.float64)
 ```
 
-**`convex_hull(polygon, points, new_id)`** — unchanged. Operates on `(E, N)` only.
+**`convex_hull(polygon, points, new_id)`** — operates on `(E, N)` only. Raises `ValueError` for non-finite coordinates.
 
 **`tangent_direction(center, point)`** — unchanged. Circle tangent is 2D and horizontal; it calls the existing `distance()` which now uses 3D. The zero-radius guard `distance(center, point) < EPS_DISTANCE` still works correctly because the 3D distance to a coincident point is also zero.
 
@@ -503,7 +503,7 @@ def convex_hull_3d(
     Raises
     ------
     ValueError
-        If fewer than 4 points are given, a point ID is missing, a coordinate is
+        If fewer than 4 distinct points are given, a point ID is missing, a coordinate is
         non-finite, or all points are collinear.
     """
 
@@ -576,7 +576,8 @@ def solid_faces(
     points: Mapping[str, Point],
 ) -> list[list[np.ndarray]]:
     """Convert a Solid's layer stack to a closed list of face vertex lists
-    (polygon caps plus triangle/quad lateral faces). See §13.8.
+    (polygon caps plus triangle/quad lateral faces). See §13.8, including the
+    layer stacks it rejects with ValueError.
 
     Used by solid_volume_centroid and solid_surface_areas.
     Returns list of faces, each face being a list of (E,N,Z) numpy arrays.
@@ -592,7 +593,8 @@ def solid_volume_centroid(
     Converts the layer stack to a closed B-rep (base face + top face +
     lateral triangulated faces), then runs the O(n) divergence-theorem
     surface-integral pass. Returns (volume, centroid) where centroid is
-    a (3,) float64 array (E, N, Z).
+    a (3,) float64 array (E, N, Z). A degenerate solid (|volume| < EPS_VOLUME)
+    returns (0.0, nan-filled centroid). Raises ValueError as solid_faces does.
 
     Cross-check formula (Wuttke 2021, Eq. 22):
         Vol = (1/3) * Σ_k Ar(face_k) * r_perp_k
@@ -1926,7 +1928,7 @@ All existing polygon operations (CCW winding, signed area, convexity, simplicity
 `scipy.spatial.ConvexHull` (QHull — the Quickhull algorithm, Barber et al. 1996; §14) raises `QhullError` if all input points are coplanar in 3D, but it raises the same error for unrelated precision failures. `convex_hull_3d()` therefore checks the rank of the mean-centred coordinates first (singular values against `EPS_DISTANCE`) and reports the outcome in the returned `HullFallback`:
 
 - **Rank 3** — a real hull (`NONE`). If QHull still rejects the set, a warning is logged and the points are flattened onto their best-fit plane (`QHULL_FAILURE`).
-- **Rank 2** — a degenerate Solid (`COPLANAR`): the 2D hull, taken in the points' own plane so that vertical and sloped planes work, stored as two identical Polygon layers. The ring is CCW in `(E, N)` like every other stored polygon.
+- **Rank 2** — a degenerate Solid (`COPLANAR`): the 2D hull, taken in the points' own plane so that vertical and sloped planes work, stored as two identical Polygon layers. The ring is CCW in `(E, N)`, except that a vertical plane has no `(E, N)` winding. (Rank-3 hull facets are instead wound outward.)
 - **Rank below 2** — collinear or coincident points; raises `ValueError`.
 
 The degenerate Solid has zero volume — detected via `validate_solid_non_degenerate(volume)` against `EPS_VOLUME` (`|volume| < EPS_VOLUME`). This is a recognized, correct outcome rather than a crash, but it should be surfaced to the user with a warning dialog rather than silently creating an invisible zero-extent Solid.
@@ -1934,9 +1936,17 @@ The degenerate Solid has zero volume — detected via `validate_solid_non_degene
 ### 13.8 Solid Mirtich algorithm — winding order for B-rep faces
 The Mirtich (1996) algorithm (§14) requires consistent outward-facing normals on all faces of the closed B-rep. When building the B-rep from the layer stack: the top cap uses the polygon's CCW order (as stored, facing upward); the bottom cap reverses the winding (to face downward); lateral faces are wound from the correspondence between adjacent layer vertices. A sign error in any face normal flips the contribution of that face and produces a wrong volume. Test with a unit cube (known volume = 1) and a tetrahedron (volume = base_area * height / 3).
 
-Adjacent rings may start at different vertices, so each ring is rotated once to the closest match with the ring below it. The caps and both neighbouring bands must all use that same aligned ring, and alignment must never reverse a ring; otherwise the shell is left open and the volume is silently wrong. A non-planar lateral quad is split along the diagonal from its first vertex, for both volume and area.
+Adjacent rings are matched in two separate steps, each done once per ring:
 
-**Not yet implemented:** the spec (`spec/MVP.md`, Solid layer rules) calls for triangulated fan faces between adjacent polygon layers with different vertex counts. `solid_faces()` currently raises `ValueError` for them. When added, that triangulation must also produce consistent outward normals.
+1. **Winding.** The first polygon ring is made CCW in `(E, N)`; each later one is reversed if its 3D normal opposes the ring below. `(E, N)` winding alone is not enough: two near-vertical layers leaning opposite ways are both CCW there but wind oppositely around the solid.
+2. **Start vertex.** The ring is rotated to the closest match with the ring below. Closeness must never decide winding.
+
+The caps and both neighbouring bands must all use that same matched ring; otherwise the shell is left open and the volume is silently wrong. A non-planar lateral quad is split along the diagonal from its first vertex, for both volume and area. A non-planar cap is split the same way for volume, but total surface area counts its projected (Newell) area.
+
+**Not yet implemented**, although `spec/MVP.md` promises measures for any solid. Both cases currently raise `ValueError`:
+
+- Adjacent polygon layers with different vertex counts, for which the spec calls for triangulated fan faces. When added, that triangulation must also produce consistent outward normals.
+- A Solid from a rank-3 `convex_hull_3d()`. Its `layers` hold hull facets, not cross-sections, so the `solid_*` functions detect and reject it.
 
 ### 13.9 EventBus listener retention
 The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. `CanvasTabController.teardown()` calls `teardown()` on all three canvas views; `MainWindow` calls `canvas_tabs.teardown()` on window close. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.

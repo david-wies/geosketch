@@ -1116,21 +1116,7 @@ def _solid(layers: tuple[str, ...]) -> Solid:
 
 def _unit_cube():
     """Return (solid, objects, points) for a unit cube via two square layers."""
-    pts = {
-        "pb0": _pt("pb0", 0, 0, 0.0),
-        "pb1": _pt("pb1", 1, 0, 0.0),
-        "pb2": _pt("pb2", 1, 1, 0.0),
-        "pb3": _pt("pb3", 0, 1, 0.0),
-        "pt0": _pt("pt0", 0, 0, 1.0),
-        "pt1": _pt("pt1", 1, 0, 1.0),
-        "pt2": _pt("pt2", 1, 1, 1.0),
-        "pt3": _pt("pt3", 0, 1, 1.0),
-    }
-    bottom = _poly("pg_b", ("pb0", "pb1", "pb2", "pb3"))
-    top = _poly("pg_t", ("pt0", "pt1", "pt2", "pt3"))
-    solid = _solid(("pg_b", "pg_t"))
-    objects = {"pg_b": bottom, "pg_t": top}
-    return solid, objects, pts
+    return _stack(_square(0.0), _square(1.0))
 
 
 def _tetra(height: float = 3.0):
@@ -1379,11 +1365,8 @@ def test_cylinder_cross_section_rectangle_threshold(off, expected):
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "-inf"])
 def test_cylinder_cross_section_non_finite_normal_raises(bad):
-    # A non-finite component in ``plane_normal`` must fail loud. A ``nan``
-    # component bypasses the zero-length guard (``norm`` is ``nan`` and
-    # ``nan < EPS_DISTANCE`` is False), after which ``cos_theta`` clamps to 1.0
-    # and the function would fabricate an exact ``circle`` from corrupt input.
-    # The up-front ``np.isfinite`` screen rejects it instead.
+    # Without the up-front screen cos θ is nan, both threshold tests are False, and
+    # the cut falls through to the ellipse branch with a misleading message.
     normal = np.array([bad, 0.0, 1.0], dtype=np.float64)
     with pytest.raises(ValueError, match=r"nan or ±inf"):
         geo.cylinder_cross_section(_cyl("vertical"), normal)
@@ -1405,13 +1388,6 @@ def test_solid_volume_cube_matches_wuttke():
     solid, objects, pts = _unit_cube()
     volume, _ = geo.solid_volume_centroid(solid, objects, pts)
     assert volume == pytest.approx(_wuttke_volume(solid, objects, pts))
-
-
-def test_solid_volume_tetrahedron():
-    solid, objects, pts = _tetra(height=3.0)
-    # base area = 0.5, height = 3 → volume = 0.5 * 3 / 3 = 0.5
-    volume, _ = geo.solid_volume_centroid(solid, objects, pts)
-    assert volume == pytest.approx(0.5)
 
 
 def test_solid_volume_tetra_matches_wuttke():
@@ -1440,12 +1416,8 @@ def test_solid_lateral_surface_area_unit_cube():
     ids=["volume_centroid", "lateral_area", "total_area"],
 )
 def test_solid_lateral_band_differing_vertex_counts_raises(func):
-    # A 4-vertex bottom square stacked under a 3-vertex top triangle yields a
-    # lateral band whose vertex correspondence is ambiguous; ``_lateral_faces``
-    # rejects the differing-count band. All three measurement entry points reach
-    # that band via ``_solid_brep``, so each must surface the same ``ValueError``
-    # — parametrized rather than copied so a future divergence in one path is
-    # caught without duplicating the build.
+    # A 4-vertex square under a 3-vertex triangle has no defined vertex
+    # correspondence. All three measures reach that check, so each must raise.
     pts = {
         "pb0": _pt("pb0", 0, 0, 0.0),
         "pb1": _pt("pb1", 2, 0, 0.0),
@@ -1496,18 +1468,6 @@ def _frustum():
     return solid, objects, pts
 
 
-def test_solid_volume_frustum_matches_closed_form():
-    # Truncated square pyramid: bottom area A1=4, top area A2=1, height h=1.
-    # Frustum volume = h/3·(A1 + A2 + √(A1·A2)) = 1/3·(4 + 1 + 2) = 7/3. This
-    # exercises the slanted-quad lateral builder over differently sized rings,
-    # which the identical-footprint cube fixtures cannot.
-    solid, objects, pts = _frustum()
-    a1, a2, h = 4.0, 1.0, 1.0
-    expected = h / 3.0 * (a1 + a2 + math.sqrt(a1 * a2))
-    volume, _ = geo.solid_volume_centroid(solid, objects, pts)
-    assert volume == pytest.approx(expected)
-
-
 @pytest.mark.parametrize("start", range(4))
 def test_solid_measures_do_not_depend_on_ring_start_vertex(start):
     # The same top square listed from any starting vertex is the same frustum.
@@ -1543,15 +1503,49 @@ def test_solid_normalises_clockwise_layers(clockwise):
 
 def test_solid_alignment_never_reverses_a_counter_clockwise_ring():
     # Both triangles are counter-clockwise, but listing the top one backwards
-    # would put its vertices *closer* to the bottom ones. Taking that match opens
-    # the shell (volume 12); the best rotation gives the true 21.
+    # would put its vertices strictly closer to the bottom ones. Taking that match
+    # turns the shell inside out part-way up (volume 5.5).
     solid, objects, pts = _stack(
-        [(0, 1, 0), (4, 1, 0), (0, 4, 0)],
-        [(4, 0, 3), (3, 3, 3), (0, 3, 3)],
+        [(1, 4, 0), (2, 0, 0), (3, 3, 0)],
+        [(4, 0, 3), (0, 4, 3), (0, 2, 3)],
     )
     volume, _ = geo.solid_volume_centroid(solid, objects, pts)
-    assert volume == pytest.approx(21.0)
+    assert volume == pytest.approx(16.5)
     _assert_closed_outward_shell(solid, objects, pts)
+
+
+@pytest.mark.parametrize("lean", [0.0, 0.01, 1.0, -1.0], ids=["vertical", "slight", "out", "in"])
+def test_solid_of_near_vertical_layers(lean):
+    # A horizontal beam: two 10 × 10 m walls, 20 m apart at the base, leaning away
+    # from (or towards) each other by ``lean`` metres at the top. Both are stored
+    # counter-clockwise in (E, N), which makes their 3-D winding opposite.
+    def wall(east, tilt):
+        ring = [(east, 0, 0), (east + tilt, 0, 10), (east + tilt, 10, 10), (east, 10, 0)]
+        return ring if tilt >= 0 else ring[::-1]
+
+    solid, objects, pts = _stack(wall(0, -lean), wall(20, lean))
+    volume, centroid = geo.solid_volume_centroid(solid, objects, pts)
+    # Trapezoidal E-Z section with widths 20 and 20 + 2·lean, extruded 10 m.
+    top = 20.0 + 2.0 * lean
+    assert volume == pytest.approx(10.0 * 10.0 * (20.0 + top) / 2.0)
+    assert centroid == pytest.approx([10.0, 5.0, 10.0 / 3.0 * (20.0 + 2.0 * top) / (20.0 + top)])
+
+
+def test_solid_arch():
+    # A half-torus of major radius 20 and tube radius 2: its cross-sections turn
+    # through 180°, from facing up to facing down. Pappus: volume = area · π · R.
+    n, tube, major = 24, 2.0, 20.0
+    rings = []
+    for theta in np.linspace(0.0, math.pi, 61):
+        radii = [major + tube * math.cos(2 * math.pi * k / n) for k in range(n)]
+        widths = [tube * math.sin(2 * math.pi * k / n) for k in range(n)]
+        ring = [(r * math.cos(theta), w, r * math.sin(theta)) for r, w in zip(radii, widths)]
+        # Store every layer counter-clockwise in (E, N), as the app does.
+        rings.append(ring if math.cos(theta) >= 0 else ring[::-1])
+    volume, centroid = geo.solid_volume_centroid(*_stack(*rings))
+    area = n / 2 * tube**2 * math.sin(2 * math.pi / n)
+    assert volume == pytest.approx(area * math.pi * major, rel=2e-3)
+    assert centroid[:2] == pytest.approx([0.0, 0.0], abs=1e-6)
 
 
 def test_solid_shell_is_closed_for_random_convex_layers():
@@ -1569,7 +1563,9 @@ def test_solid_shell_is_closed_for_random_convex_layers():
 
 def test_solid_multi_layer_concave_prism():
     # An L-shaped (concave, 6-vertex) footprint of area 3 through three layers.
-    footprint = [(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2)]
+    # It starts at a vertex that cannot see the whole L, so its fan triangles
+    # overlap and only signed areas add up correctly.
+    footprint = [(2, 0), (2, 1), (1, 1), (1, 2), (0, 2), (0, 0)]
     solid, objects, pts = _stack(*[[(e, n, z) for e, n in footprint] for z in (0.0, 1.0, 4.0)])
     volume, centroid = geo.solid_volume_centroid(solid, objects, pts)
     assert volume == pytest.approx(12.0)
@@ -1620,6 +1616,18 @@ def test_solid_lateral_area_of_twisted_quads_sums_their_triangles():
 
     expected = 4.0 * (triangle(low[0], low[1], up[1]) + triangle(low[0], up[1], up[0]))
     assert geo.solid_lateral_surface_area(solid, objects, pts) == pytest.approx(expected)
+    # Two square caps inscribed in the unit circle, area 2 each.
+    assert geo.solid_total_surface_area(solid, objects, pts) == pytest.approx(expected + 4.0)
+
+
+def test_solid_total_area_uses_true_area_of_tilted_caps():
+    # A unit cube sheared upward by 1 m per metre east: its caps are tilted 45°,
+    # so each has area √2, not its (E, N) footprint of 1.
+    rings = [[(e, n, z + e) for e, n, z in _square(z)] for z in (0.0, 1.0)]
+    solid, objects, pts = _stack(*rings)
+    assert geo.solid_total_surface_area(solid, objects, pts) == pytest.approx(
+        4.0 + 2.0 * math.sqrt(2.0)
+    )
 
 
 def test_solid_stack_may_share_vertices_between_layers():
@@ -1683,14 +1691,26 @@ def test_convex_hull_3d_unit_cube():
     assert solid.id.startswith("so_")
     assert all(f.id.startswith("pg_") for f in facets)
     assert len(solid.layers) == len(facets)
-    assert all(len(f.point_ids) == 3 for f in facets)  # triangulated facets
+    assert all(len(f.point_ids) == 3 and f.is_convex for f in facets)  # triangles
     assert _facet_volume(facets, pts) == pytest.approx(1.0)
 
 
 def test_convex_hull_3d_too_few_points_raises():
     pts = {"p0": _pt("p0", 0, 0, 0.0), "p1": _pt("p1", 1, 0, 0.0), "p2": _pt("p2", 0, 1, 0.0)}
-    with pytest.raises(ValueError, match="at least 4 points"):
+    with pytest.raises(ValueError, match="at least 4 distinct points"):
         geo.convex_hull_3d(pts, list(pts), IDFactory())
+    # Repeating an ID does not add a point.
+    with pytest.raises(ValueError, match="at least 4 distinct points"):
+        geo.convex_hull_3d(pts, [*pts, "p0"], IDFactory())
+
+
+def test_convex_hull_3d_uses_only_the_requested_points():
+    # ``points_3d`` may hold more points than ``point_ids`` selects, in any order.
+    corners = [(9, 9, 9), (0, 0, 3), (0, 0, 0), (-9, 0, 0), (0, 2, 0), (1, 0, 0)]
+    pts = {f"p{i}": _pt(f"p{i}", *xyz) for i, xyz in enumerate(corners)}
+    _, facets, _ = geo.convex_hull_3d(pts, ["p5", "p2", "p1", "p4"], IDFactory())
+    assert {pid for f in facets for pid in f.point_ids} == {"p1", "p2", "p4", "p5"}
+    assert _facet_volume(facets, pts) == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(
@@ -1717,9 +1737,21 @@ def test_convex_hull_3d_coplanar_fallback(plane, scale):
     ring = [int(pid[1]) for pid in polygon.point_ids]
     start = ring.index(0)
     assert ring[start:] + ring[:start] in ([0, 1, 2, 3], [0, 3, 2, 1])
-    # Zero extent must cancel *exactly* below EPS_VOLUME even when tilted, or
-    # validate_solid_non_degenerate would accept the flat Solid.
+    assert polygon.is_convex
     volume, _ = geo.solid_volume_centroid(solid, {polygon.id: polygon}, pts)
+    assert volume == 0.0
+
+
+def test_convex_hull_3d_large_tilted_flat_solid_has_zero_volume():
+    # A 1 km hexagon on a slope, where a naive accumulation leaves a residue of
+    # ~1e-7 m³: above EPS_VOLUME, so validation would accept the flat Solid.
+    pts = {}
+    for k in range(6):
+        u, v = (1000.0 * f(0.1 + k * math.pi / 3) for f in (math.cos, math.sin))
+        pts[f"p{k}"] = _pt(f"p{k}", 5e5 + u, 4e6 + v, 100.0 + u + v)
+    solid, polygons, fallback = geo.convex_hull_3d(pts, list(pts), IDFactory())
+    assert fallback is geo.HullFallback.COPLANAR
+    volume, _ = geo.solid_volume_centroid(solid, {p.id: p for p in polygons}, pts)
     assert volume == 0.0
 
 
@@ -1743,8 +1775,10 @@ def test_convex_hull_3d_coplanar_fallback_polygon_is_ccw():
 )
 def test_convex_hull_3d_coplanarity_tolerance(lift, expected):
     # Rank is judged against EPS_DISTANCE = 1e-6 m.
-    corners = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, lift)]
-    pts = {f"p{i}": _pt(f"p{i}", *xyz) for i, xyz in enumerate(corners)}
+    # It is absolute: slight relief stays 3-D however wide the set is.
+    size = 1e4 if lift > EPS_DISTANCE else 1.0
+    corners = [(0, 0, 0), (size, 0, 0), (size, size, 0), (0, size, lift)]
+    pts = {f"p{i}": _pt(f"p{i}", *map(float, xyz)) for i, xyz in enumerate(corners)}
     assert geo.convex_hull_3d(pts, list(pts), IDFactory())[2] is expected
 
 
@@ -1849,10 +1883,8 @@ def test_convex_hull_3d_missing_point_id_raises_value_error():
 
 def test_convex_hull_3d_facets_wound_outward():
     # Every facet normal (right-hand rule over its stored vertex order) must
-    # point away from the hull interior. The unit-cube test above uses abs() on
-    # the volume and so would not notice an inconsistently-wound facet; this
-    # checks each facet's orientation directly: the dot of the facet normal with
-    # the vector from the hull centroid to the facet centroid must be positive.
+    # point away from the hull interior. The unit-cube test above takes abs() of
+    # the volume and so cannot notice a hull wound inside out.
     pts = {
         f"p{i}": _pt(f"p{i}", x, y, z)
         for i, (x, y, z) in enumerate(
@@ -1895,14 +1927,19 @@ def test_solid_measures_reject_hull_facet_shell(func, n_points):
     ]
     pts = {f"p{i}": _pt(f"p{i}", *xyz) for i, xyz in enumerate(corners[:n_points])}
     solid, facets, _ = geo.convex_hull_3d(pts, list(pts), IDFactory())
+    objects = {f.id: f for f in facets}
     with pytest.raises(ValueError, match="facet shell"):
-        func(solid, {f.id: f for f in facets}, pts)
+        func(solid, objects, pts)
+    # Editing a facet re-winds it counter-clockwise; it is still a facet shell.
+    objects[facets[0].id] = _poly(facets[0].id, facets[0].point_ids[::-1])
+    with pytest.raises(ValueError, match="facet shell"):
+        func(solid, objects, pts)
 
 
 def test_solid_volume_centroid_missing_layer_id_raises_value_error():
     _, objects, pts = _unit_cube()
     with pytest.raises(ValueError, match="pg_missing"):
-        geo.solid_volume_centroid(_solid(("pg_b", "pg_missing")), objects, pts)
+        geo.solid_volume_centroid(_solid(("pg_0", "pg_missing")), objects, pts)
 
 
 def test_solid_volume_centroid_tetrahedron_offcenter():
@@ -1916,36 +1953,16 @@ def test_solid_volume_centroid_tetrahedron_offcenter():
     assert centroid == pytest.approx([0.25, 0.25, 0.75])
 
 
-def _offset_unit_cube(origin: tuple[float, float, float]):
-    """Return (solid, objects, points) for a unit cube translated to ``origin``.
-
-    Same two-square-layer construction as :func:`_unit_cube` but with every
-    vertex shifted by ``origin`` (an ``(easting, northing, altitude)`` corner).
-    Used to exercise :func:`solid_volume_centroid` at realistic UTM magnitudes,
-    where the un-shifted Mirtich tetra products are ~1e17 and the unit volume
-    must emerge from their difference without catastrophic cancellation.
-    """
-    oe, on, oz = origin
-    pts = {
-        "qb0": _pt("qb0", oe + 0, on + 0, oz + 0.0),
-        "qb1": _pt("qb1", oe + 1, on + 0, oz + 0.0),
-        "qb2": _pt("qb2", oe + 1, on + 1, oz + 0.0),
-        "qb3": _pt("qb3", oe + 0, on + 1, oz + 0.0),
-        "qt0": _pt("qt0", oe + 0, on + 0, oz + 1.0),
-        "qt1": _pt("qt1", oe + 1, on + 0, oz + 1.0),
-        "qt2": _pt("qt2", oe + 1, on + 1, oz + 1.0),
-        "qt3": _pt("qt3", oe + 0, on + 1, oz + 1.0),
-    }
-    bottom = _poly("pg_b", ("qb0", "qb1", "qb2", "qb3"))
-    top = _poly("pg_t", ("qt0", "qt1", "qt2", "qt3"))
-    objects = {"pg_b": bottom, "pg_t": top}
-    return _solid(("pg_b", "pg_t")), objects, pts
+def _cube_at(corner: tuple[float, float, float], size: float):
+    """Return (solid, objects, points) for a cube with its low corner at ``corner``."""
+    rings = [[tuple(map(float, np.add(corner, v))) for v in _square(z, size)] for z in (0.0, size)]
+    return _stack(*rings)
 
 
 def test_solid_volume_centroid_far_from_origin_utm_is_precise():
     # A unit cube placed at a realistic UTM corner
     # (E~5e5, N~4e6, Z~10.5). Without the reference-vertex shift in
-    # ``solid_volume_centroid`` the signed-tetra products are ~1e17 and the unit
+    # ``solid_volume_centroid`` the signed-tetra products are ~1e13 and the unit
     # volume emerges as their difference, bleeding ~5 significant digits. The
     # shifted accumulation keeps it exact (~1e-16), so the volume must hold to a
     # TIGHT absolute tolerance and the centroid (cube centre = corner +
@@ -1954,7 +1971,7 @@ def test_solid_volume_centroid_far_from_origin_utm_is_precise():
     # ~9e-11 error the *unshifted* accumulation incurs at this UTM magnitude, so
     # this test fails loud if the reference-vertex shift is ever removed.
     origin = (500000.0, 4000000.0, 10.5)
-    solid, objects, pts = _offset_unit_cube(origin)
+    solid, objects, pts = _cube_at(origin, 1.0)
     volume, centroid = geo.solid_volume_centroid(solid, objects, pts)
     assert volume == pytest.approx(1.0, abs=1e-12)
     expected_centroid = [origin[0] + 0.5, origin[1] + 0.5, origin[2] + 0.5]
@@ -1966,9 +1983,7 @@ def test_solid_surface_area_far_from_origin_utm_is_precise():
     # would be off by ~2e-5 m² here (a 1 m cube happens to cancel exactly, so it
     # would not detect that); relative to a local vertex only the ~1e-10 m
     # rounding of the coordinates themselves remains.
-    corner = np.array([500_000.0, 4_000_000.0, 10.5])
-    rings = [[tuple(map(float, corner + v)) for v in _square(z, 0.1)] for z in (0.0, 0.1)]
-    solid, objects, pts = _stack(*rings)
+    solid, objects, pts = _cube_at((500_000.0, 4_000_000.0, 10.5), 0.1)
     assert geo.solid_lateral_surface_area(solid, objects, pts) == pytest.approx(0.04, abs=1e-9)
     assert geo.solid_total_surface_area(solid, objects, pts) == pytest.approx(0.06, abs=1e-9)
 
@@ -2019,12 +2034,13 @@ def test_solid_volume_square_pyramid():
     volume, centroid = geo.solid_volume_centroid(solid, objects, pts)
     assert volume == pytest.approx(4.0 * height / 3.0)
     assert centroid == pytest.approx([1.0, 1.0, height / 4.0])
+    # The apex fan's winding does not affect any measure here (the reference
+    # vertex lies in the base plane), so check the shell itself.
+    _assert_closed_outward_shell(solid, objects, pts)
 
 
 def test_solid_lateral_surface_area_square_pyramid():
     # Four congruent isosceles faces fanned from the base edges to the apex.
-    # A flipped apex-face winding would corrupt the band normals; the closed
-    # form 4·√(h²+1) pins the lateral area so that regression is caught.
     height = 4.0
     solid, objects, pts = _square_pyramid(height)
     expected = 4.0 * math.sqrt(height**2 + 1.0)
@@ -2039,8 +2055,6 @@ def test_solid_total_surface_area_square_pyramid():
 
 
 def test_solid_volume_square_pyramid_matches_wuttke():
-    # Independent Wuttke (2021) cross-check over the apex-fan B-rep guards the
-    # triangle-fan winding produced by the lower/upper apex branches.
     solid, objects, pts = _square_pyramid(height=4.0)
     volume, _ = geo.solid_volume_centroid(solid, objects, pts)
     assert volume == pytest.approx(_wuttke_volume(solid, objects, pts))
@@ -2052,8 +2066,11 @@ def test_solid_volume_pyramid_apex_first_layer_matches():
     # pyramid must not change its volume or surface area.
     _, objects, pts = _square_pyramid(height=4.0)
     flipped = _solid(("pt_apex", "pg_base"))
-    volume, _ = geo.solid_volume_centroid(flipped, objects, pts)
+    # The stack now runs downward, so its shell is wound inward: the centroid must
+    # not pick up that sign.
+    volume, centroid = geo.solid_volume_centroid(flipped, objects, pts)
     assert volume == pytest.approx(4.0 * 4.0 / 3.0)
+    assert centroid == pytest.approx([1.0, 1.0, 1.0])
     expected_total = 4.0 + 4.0 * math.sqrt(4.0**2 + 1.0)
     assert geo.solid_total_surface_area(flipped, objects, pts) == pytest.approx(expected_total)
 
@@ -2070,8 +2087,7 @@ def _bipyramid(half_height: float = 3.0):
     and both lateral bands are triangle fans — the ``lower_is_pt`` reverse-wound
     fan for the nadir→base band and the ``upper_is_pt`` fan for the base→apex
     band. The single-apex :func:`_square_pyramid` only ever drives one fan branch
-    per Solid; this stack drives both, the branch the prior review flagged as
-    uncovered.
+    per Solid; this stack drives both.
 
     Stand-in Solid (model conflict)
     -------------------------------
@@ -2112,12 +2128,11 @@ def test_solid_volume_bipyramid_double_point_layers():
     # Solid is required — the model forbids two Point layers). Two pyramids
     # base-to-base over a 2x2 base (area 4) with half-height 3 give volume
     # 2·(1/3·4·3) = 8, and by symmetry the centroid is the base centre (1, 1, 0).
-    # The Wuttke (2021) cross-check guards the triangle-fan winding of both
-    # apex branches independently of the divergence-theorem accumulation.
     solid, objects, pts = _bipyramid(half_height=3.0)
     volume, centroid = geo.solid_volume_centroid(solid, objects, pts)
     assert volume == pytest.approx(8.0)
     assert centroid == pytest.approx([1.0, 1.0, 0.0])
+    _assert_closed_outward_shell(solid, objects, pts)
     assert volume == pytest.approx(_wuttke_volume(solid, objects, pts))
 
 
@@ -2138,36 +2153,15 @@ def test_solid_volume_centroid_degenerate_returns_nan_not_origin():
     assert np.isnan(centroid).all()
 
 
-def test_solid_volume_centroid_non_finite_volume_raises():
-    # The degeneracy gate has two halves: ``abs(signed_v) < EPS_VOLUME`` (the
-    # genuine zero-extent case exercised above, which returns a nan centroid) and
-    # ``not isfinite(signed_v)``. This drives the second half — which is NOT a
-    # degenerate solid but a *corrupt* accumulation — and must raise, so the two
-    # failure modes stay distinguishable. Point construction
-    # forbids non-finite coordinates, so a nan/inf cannot be injected as a vertex
-    # directly; instead huge-but-finite coordinates overflow the signed-
-    # tetrahedron product ``dot(v0, cross(v1, v2))`` to ``inf``, making
-    # ``signed_v`` non-finite. ``np.errstate`` silences the expected overflow
-    # warning without depending on the global warning filter.
-    big = 1e160
-    pts = {
-        "hb0": _pt("hb0", 0, 0, 0.0),
-        "hb1": _pt("hb1", big, 0, 0.0),
-        "hb2": _pt("hb2", big, big, 0.0),
-        "hb3": _pt("hb3", 0, big, 0.0),
-        "ht0": _pt("ht0", 0, 0, big),
-        "ht1": _pt("ht1", big, 0, big),
-        "ht2": _pt("ht2", big, big, big),
-        "ht3": _pt("ht3", 0, big, big),
-    }
-    bottom = _poly("pg_b", ("hb0", "hb1", "hb2", "hb3"))
-    top = _poly("pg_t", ("ht0", "ht1", "ht2", "ht3"))
-    objects = {"pg_b": bottom, "pg_t": top}
+@pytest.mark.parametrize("size", [1e78, 1e160], ids=["moment-overflows", "volume-overflows"])
+def test_solid_volume_centroid_overflow_raises(size):
+    # Unlike a zero-extent solid, an overflowing accumulation is corrupt and must
+    # raise. The first moment scales as size⁴, so it overflows before the volume.
     with (
         np.errstate(over="ignore", invalid="ignore"),
-        pytest.raises(ValueError, match="non-finite signed volume"),
+        pytest.raises(ValueError, match="too large"),
     ):
-        geo.solid_volume_centroid(_solid(("pg_b", "pg_t")), objects, pts)
+        geo.solid_volume_centroid(*_stack(_square(0.0, size), _square(size, size)))
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "-inf"])
@@ -2318,18 +2312,6 @@ def test_cylinder_cross_section_allows_ellipse_equal_axes():
 # ---------------------------------------------------------------------------
 
 
-def test_cylinder_cross_section_near_circle_boundary_stays_circle():
-    # A normal tilted off the vertical axis by a tiny but realistic 1e-5 rad:
-    # 1 - cos(1e-5) ~ 5e-11 < EPS_ANGLE (1e-9), so it must still classify as a
-    # circle, NOT an ellipse with a blown-up semi_major. Uses a trig-derived
-    # inclined normal rather than the exact [0,0,1] axis.
-    tilt = 1e-5
-    normal = np.array([math.sin(tilt), 0.0, math.cos(tilt)], dtype=np.float64)
-    cs = geo.cylinder_cross_section(_cyl("vertical"), normal)
-    assert isinstance(cs, geo.CircleSection)
-    assert cs.radius == pytest.approx(2.0)
-
-
 def test_cylinder_cross_section_just_off_circle_boundary_is_ellipse():
     # The ellipse side of the circle boundary: tilt 1e-3 rad gives
     # 1 - cos(1e-3) ~ 5e-7 > EPS_ANGLE, so it is an ellipse with a finite
@@ -2341,16 +2323,6 @@ def test_cylinder_cross_section_just_off_circle_boundary_is_ellipse():
     assert cs.semi_major == pytest.approx(2.0 / math.cos(tilt))
     assert cs.semi_minor == pytest.approx(2.0)
     assert math.isfinite(cs.semi_major)
-
-
-def test_cylinder_cross_section_near_rectangle_boundary_stays_rectangle():
-    # A normal nearly perpendicular to the axis: tilted only 1e-12 rad off
-    # horizontal, so cos_theta = sin(1e-12) ~ 1e-12 < EPS_ANGLE → rectangle.
-    off = 1e-12
-    normal = np.array([math.cos(off), 0.0, math.sin(off)], dtype=np.float64)
-    cs = geo.cylinder_cross_section(_cyl("vertical"), normal)
-    assert isinstance(cs, geo.RectangleSection)
-    assert (cs.width, cs.height) == pytest.approx((4.0, 5.0))
 
 
 def test_cylinder_cross_section_just_off_rectangle_boundary_is_ellipse():
@@ -2428,15 +2400,11 @@ def test_ball_tangent_direction_non_cardinal_azimuth():
     assert geo.ball_tangent_direction(center, ne) == pytest.approx(math.pi / 4)
 
 
-def test_ball_tangent_direction_coincident_point_returns_zero():
-    # Pins the degenerate behaviour when ``center == surface_point``. With Δe = Δn = 0 the function
-    # delegates to ``azimuth`` → ``arctan2(0, 0) == 0.0``, so it silently returns
-    # bearing 0.0 with no error. ``ball_tangent_direction`` itself is unguarded;
-    # rejecting a zero-radius ball is the validation layer's job upstream. This
-    # test locks what the geometry function alone does today — if a future change
-    # adds a coincident-point guard here, update this test to expect the raise.
-    center = _pt("c", 0, 0, 0.0)
-    coincident = _pt("same", 0, 0, 0.0)
-    result = geo.ball_tangent_direction(center, coincident)
-    assert result == pytest.approx(0.0)
-    assert result == np.float64(0.0)
+def test_ball_tangent_direction_at_pole_is_zero_by_convention():
+    # Straight above the centre the radius is vertical and has no bearing.
+    assert geo.ball_tangent_direction(_pt("c", 0, 0, 0.0), _pt("pole", 0, 0, 5.0)) == 0.0
+
+
+def test_ball_tangent_direction_rejects_coincident_point():
+    with pytest.raises(ValueError, match="coincides"):
+        geo.ball_tangent_direction(_pt("c", 1, 2, 3.0), _pt("same", 1, 2, 3.0))

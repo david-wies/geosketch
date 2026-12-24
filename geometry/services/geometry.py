@@ -66,7 +66,11 @@ intersection), ``[]`` (no boundary crossings), or ``numpy.float64(inf)`` (a
 ray that misses) rather than raising. :func:`convex_hull` is the deliberate
 exception: it *propagates* :class:`scipy.spatial.QhullError` on degenerate
 input (collinear or too-few vertices), because a hull over a degenerate
-polygon is undefined. Do not assume every function here degrades silently.
+polygon is undefined. :func:`convex_hull_3d` never leaks that error: it returns
+a flagged flat Solid or raises ``ValueError``. The ball, cylinder and solid
+measures raise ``ValueError`` on corrupt input, with two non-raising signals:
+:func:`ball_cross_section_radius` returns ``None`` when the plane misses, and
+:func:`solid_volume_centroid` returns a ``nan`` centroid for a zero-volume Solid.
 
 Referenced IDs are **fail-loud**: a missing ID raises rather than being guessed
 or skipped. The 2-D functions let the ``KeyError`` from ``points[pid]``
@@ -82,6 +86,7 @@ import enum
 import itertools
 import logging
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -969,35 +974,41 @@ class HullFallback(enum.Enum):
     QHULL_FAILURE = "qhull_failure"
 
 
-def _principal_axes(coords: np.ndarray) -> tuple[int, np.ndarray]:
+def _principal_axes(centered: np.ndarray) -> tuple[int, np.ndarray]:
     """Return ``(rank, axes)`` of a mean-centred 3-D point cloud.
 
-    ``rank`` counts the singular values above ``EPS_DISTANCE``: 3 for a cloud
-    with volume, 2 for a coplanar one, 1 for a collinear one, 0 for coincident
-    points. The absolute metre tolerance keeps UTM rounding noise (~1e-9 m) from
-    promoting a flat or collinear set to a higher rank.
+    ``rank`` counts the principal axes along which some point lies farther than
+    ``EPS_DISTANCE`` from the mean: 3 for a cloud with volume, 2 for a coplanar
+    one, 1 for a collinear one, 0 for coincident points. The absolute metre
+    tolerance keeps UTM rounding noise (~1e-9 m) from promoting a flat or
+    collinear set to a higher rank.
 
     ``axes`` has shape ``(2, 3)``: an orthonormal basis of the best-fit plane.
     SVD leaves the basis handedness arbitrary, so it is fixed here to have an
     upward normal. A ring that is counter-clockwise in this basis is therefore
     also counter-clockwise in ``(easting, northing)``, the polygon storage
     convention. (For a vertical plane the ``(E, N)`` winding is undefined.)
-
-    Raises
-    ------
-    ValueError
-        If centring overflows float64 (coordinates near 1e308), on which the SVD
-        would not terminate.
     """
-    with np.errstate(over="ignore", invalid="ignore"):
-        centered = coords - coords.mean(axis=0)
-    if not np.all(np.isfinite(centered)):
-        raise ValueError("convex_hull_3d: input coordinates are too large")
-    _, singular_values, axes = np.linalg.svd(centered, full_matrices=False)
+    _, _, axes = np.linalg.svd(centered, full_matrices=False)
+    extents = np.max(np.abs(centered @ axes.T), axis=0)
     basis = axes[:2]
     if _cross2d(basis[0, :2], basis[1, :2]) < 0.0:  # altitude of basis[0] × basis[1]
         basis[1] = -basis[1]
-    return int(np.count_nonzero(singular_values > EPS_DISTANCE)), basis
+    return int(np.count_nonzero(extents > EPS_DISTANCE)), basis
+
+
+def _hull_polygon(point_ids: tuple[str, ...], id_factory: IDFactory) -> Polygon:
+    """Mint one hull Polygon with the default hull appearance."""
+    return Polygon(
+        id=id_factory.next_id("pg"),
+        name="hull_facet",
+        alpha=1.0,
+        visibility=True,
+        point_ids=point_ids,
+        is_convex=True,
+        line_color="#000000",
+        fill_color="#808080",
+    )
 
 
 def _hull_facets(
@@ -1037,18 +1048,7 @@ def _hull_facets(
         v0, v1, v2 = (coords[tri[0]], coords[tri[1]], coords[tri[2]])
         if float(np.dot(np.cross(v1 - v0, v2 - v0), normal)) < 0.0:
             tri = [tri[0], tri[2], tri[1]]
-        facets.append(
-            Polygon(
-                id=id_factory.next_id("pg"),
-                name="hull_facet",
-                alpha=1.0,
-                visibility=True,
-                point_ids=[ids[i] for i in tri],
-                is_convex=True,
-                line_color="#000000",
-                fill_color="#808080",
-            )
-        )
+        facets.append(_hull_polygon(tuple(ids[i] for i in tri), id_factory))
     return facets
 
 
@@ -1105,8 +1105,8 @@ def convex_hull_3d(
     points_3d : Mapping[str, Point]
         Point lookup covering every ID in ``point_ids``.
     point_ids : Sequence[str]
-        IDs of the input points (a subset of ``points_3d``). At least 4 are
-        required for a 3-D hull.
+        IDs of the input points (a subset of ``points_3d``). At least 4 distinct
+        IDs are required for a 3-D hull; repeats are ignored.
     id_factory : IDFactory
         Allocator for the new Solid and facet Polygon IDs.
 
@@ -1120,14 +1120,14 @@ def convex_hull_3d(
     Raises
     ------
     ValueError
-        If fewer than 4 point IDs are supplied, if a point ID is absent from
+        If fewer than 4 distinct point IDs are supplied, if a point ID is absent from
         ``points_3d``, if any input coordinate is non-finite (``nan`` or
         ``±inf``) or too large to centre, or if all points are collinear (or
         coincident).
     """
-    ids = list(point_ids)
+    ids = list(dict.fromkeys(point_ids))
     if len(ids) < 4:
-        raise ValueError(f"convex_hull_3d requires at least 4 points; got {len(ids)}")
+        raise ValueError(f"convex_hull_3d requires at least 4 distinct points; got {len(ids)}")
     try:
         coords = np.array([_xyz(points_3d[pid]) for pid in ids], dtype=np.float64)
     except KeyError as exc:
@@ -1137,6 +1137,13 @@ def convex_hull_3d(
 
     if not np.all(np.isfinite(coords)):
         raise ValueError("convex_hull_3d: input coordinates contain nan or ±inf")
+
+    # Work relative to the mean: at UTM magnitudes QHull's facet normals are too
+    # noisy to orient the facets of a very thin hull.
+    with np.errstate(over="ignore", invalid="ignore"):
+        coords = coords - coords.mean(axis=0)
+    if not np.all(np.isfinite(coords)):  # the SVD would not terminate on inf/nan
+        raise ValueError("convex_hull_3d: input coordinates are too large")
 
     rank, plane_axes = _principal_axes(coords)
     if rank < 2:
@@ -1187,12 +1194,14 @@ def _flat_hull_solid(
     Parameters
     ----------
     coords : numpy.ndarray
-        Point cloud, shape ``(n, 3)`` in ``(easting, northing, altitude)`` order.
+        Mean-centred point cloud, shape ``(n, 3)`` in ``(easting, northing,
+        altitude)`` order.
     ids : Sequence[str]
         Point IDs aligned with ``coords`` rows.
     plane_axes : numpy.ndarray
         In-plane basis from :func:`_principal_axes`; its upward normal makes the
-        hull ring counter-clockwise in ``(E, N)``.
+        hull ring counter-clockwise in ``(E, N)`` (undefined for a vertical
+        plane, whose ``(E, N)`` area is zero).
     id_factory : IDFactory
         Source of the new Polygon and Solid IDs.
 
@@ -1207,19 +1216,10 @@ def _flat_hull_solid(
         If QHull rejects the projected points as too close to collinear.
     """
     try:
-        flat = ConvexHull((coords - coords.mean(axis=0)) @ plane_axes.T)
+        flat = ConvexHull(coords @ plane_axes.T)
     except QhullError as exc:
         raise ValueError("convex_hull_3d: input points are collinear; no hull exists") from exc
-    polygon = Polygon(
-        id=id_factory.next_id("pg"),
-        name="hull_facet",
-        alpha=1.0,
-        visibility=True,
-        point_ids=[ids[i] for i in flat.vertices],
-        is_convex=True,
-        line_color="#000000",
-        fill_color="#808080",
-    )
+    polygon = _hull_polygon(tuple(ids[i] for i in flat.vertices), id_factory)
     solid = Solid(
         id=id_factory.next_id("so"),
         name="Convex Hull 3D (degenerate)",
@@ -1327,16 +1327,25 @@ def ball_cross_section_radius(ball_radius: float, distance_to_plane: float) -> n
 def ball_tangent_direction(center: Point, surface_point: Point) -> np.float64:
     """Azimuth of the radius from a ball's centre to a point on its surface.
 
-    A ball tangent at ``surface_point`` must be perpendicular to this radius
-    direction; validation enforces ``|dot(tangent_unit, radius_unit)| <
-    EPS_ANGLE`` in 3-D. This returns the horizontal azimuth of the radius in
-    ``[0, 2π)`` (the radius bearing), delegating to :func:`azimuth`.
+    A ball tangent at ``surface_point`` must be perpendicular to this radius;
+    :func:`geometry.services.validation.validate_ball_tangent_perpendicular`
+    enforces that in 3-D. This returns only the horizontal bearing of the radius,
+    delegating to :func:`azimuth`. At the ball's poles the radius is vertical and
+    has no bearing; ``0.0`` is returned there by convention.
 
     Returns
     -------
     numpy.float64
         Radius azimuth in radians in ``[0, 2π)``.
+
+    Raises
+    ------
+    ValueError
+        If the two points coincide (3-D distance ``< EPS_DISTANCE``), so there
+        is no radius.
     """
+    if distance(center, surface_point) < EPS_DISTANCE:
+        raise ValueError("ball_tangent_direction: surface_point coincides with the ball's centre")
     return azimuth(center, surface_point)
 
 
@@ -1569,27 +1578,26 @@ def _is_facet_shell(rings: Sequence[Sequence[str]]) -> bool:
     a closed shell there. Integrating a shell as a stack would pair facet *i*
     with facet *i+1* and return a meaningless volume, so callers reject it.
 
-    In a closed, consistently oriented shell every directed edge ``a → b`` of one
-    facet is matched by ``b → a`` in its neighbour. A stack of counter-clockwise
-    cross-sections cannot satisfy that for all its edges, even when layers share
-    vertices, so the test has no false positives on valid stacks.
+    In a closed shell the facets are all different and every edge joins exactly
+    two of them. A cross-section stack never satisfies that, even when layers
+    share vertices or edges; the flat hull fallback does not either, because its
+    two layers are the same polygon. Edge direction is ignored on purpose: a
+    facet may be re-wound to counter-clockwise when its polygon is edited.
     """
-    edges = {(a, b) for ring in rings for a, b in zip(ring, (*ring[1:], *ring[:1]))}
-    return bool(edges) and all((b, a) in edges for a, b in edges)
+    edges = Counter(frozenset(edge) for ring in rings for edge in zip(ring, (*ring[1:], *ring[:1])))
+    distinct = {frozenset(ring) for ring in rings}
+    return len(distinct) == len(rings) and all(count == 2 for count in edges.values())
 
 
 def _solid_layer_rings(
     solid: Solid,
     objects: Mapping[str, GeoObject],
     points: Mapping[str, Point],
-) -> list[tuple[bool, list[np.ndarray]]]:
-    """Resolve a Solid's layer stack to ``(is_point, vertices)`` per layer.
+) -> list[list[np.ndarray]]:
+    """Resolve a Solid's layer stack to one ring of ``(3,)`` vertices per layer.
 
-    Each polygon layer yields ``(False, [v0, v1, ...])`` of ``(3,)`` vertex
-    arrays, counter-clockwise in ``(E, N)``: stored polygons already are, and a
-    clockwise one is reversed (keeping its first vertex) so that the caps and
-    lateral bands built from it stay consistently wound. Each point
-    (apex/nadir) layer yields ``(True, [vertex])``.
+    Vertices are in stored order. A one-vertex ring is a point (apex/nadir)
+    layer; polygon layers always have at least three.
 
     Raises
     ------
@@ -1598,37 +1606,30 @@ def _solid_layer_rings(
         convex-hull facet shell (see :func:`_is_facet_shell`), or if any vertex
         is non-finite.
     """
-    id_rings: list[tuple[bool, Sequence[str]]] = []
+    id_rings: list[tuple[str, ...]] = []
     for layer_id in solid.layers:
         if layer_id.startswith("pt_"):
-            id_rings.append((True, [layer_id]))
+            id_rings.append((layer_id,))
             continue
         polygon = objects.get(layer_id)
         if not isinstance(polygon, Polygon):
             raise ValueError(  # noqa: TRY004 - a dangling reference, not a bad argument
                 f"Solid {solid.id!r}: layer {layer_id!r} does not resolve to a stored Polygon"
             )
-        id_rings.append((False, polygon.point_ids))
-    if _is_facet_shell([ring for is_point, ring in id_rings if not is_point]):
+        id_rings.append(polygon.point_ids)
+    if _is_facet_shell(id_rings):
         raise ValueError(
             f"Solid {solid.id!r} is a convex-hull facet shell, not a bottom-to-top "
             "cross-section stack; measure the hull's facets directly"
         )
-
-    rings: list[tuple[bool, list[np.ndarray]]] = []
-    for is_point, ids in id_rings:
-        try:
-            ring = [_xyz(points[pid]) for pid in ids]
-        except KeyError as exc:
-            raise ValueError(
-                f"Solid {solid.id!r}: point ID {exc.args[0]!r} is not present in points"
-            ) from exc
-        if not np.all(np.isfinite(ring)):
-            raise ValueError(f"Solid {solid.id!r}: layer vertices contain nan or ±inf")
-        # The altitude component of the area vector is the (E, N) signed area.
-        if not is_point and _face_area_vector(ring)[2] < -EPS_AREA:
-            ring = _reversed_ring(ring)
-        rings.append((is_point, ring))
+    try:
+        rings = [[_xyz(points[pid]) for pid in ids] for ids in id_rings]
+    except KeyError as exc:
+        raise ValueError(
+            f"Solid {solid.id!r}: point ID {exc.args[0]!r} is not present in points"
+        ) from exc
+    if not all(np.all(np.isfinite(ring)) for ring in rings):
+        raise ValueError(f"Solid {solid.id!r}: layer vertices contain nan or ±inf")
     return rings
 
 
@@ -1648,7 +1649,7 @@ def _align_ring(low: list[np.ndarray], up: list[np.ndarray]) -> list[np.ndarray]
     Equal-size rings may start at different vertices. Of the ``n`` cyclic
     rotations this returns the one with the smallest total squared distance
     between ``low[i]`` and ``up[i]`` (the earliest on a tie). Winding is never
-    changed: both rings are already counter-clockwise.
+    changed; the caller has already made it agree.
     """
     n = len(low)
     low_coords = np.array(low)
@@ -1658,10 +1659,14 @@ def _align_ring(low: list[np.ndarray], up: list[np.ndarray]) -> list[np.ndarray]
     return up[k:] + up[:k]
 
 
-def _align_rings(
-    rings: list[tuple[bool, list[np.ndarray]]],
-) -> list[tuple[bool, list[np.ndarray]]]:
-    """Align every polygon ring to the (already aligned) polygon ring below it.
+def _match_rings(rings: list[list[np.ndarray]]) -> list[list[np.ndarray]]:
+    """Make each polygon ring agree with the one below in winding, then in start.
+
+    The first polygon ring is made counter-clockwise in ``(E, N)``. Each later
+    one is reversed if its 3-D normal opposes the ring below. Judging every ring
+    by its own ``(E, N)`` winding is not enough: two near-vertical cross-sections
+    that lean opposite ways are both counter-clockwise there, yet wind oppositely
+    around the solid, and joining them would fold the shell through itself.
 
     Raises
     ------
@@ -1669,34 +1674,38 @@ def _align_rings(
         If two adjacent polygon rings have differing vertex counts, for which no
         vertex correspondence is defined.
     """
-    aligned = rings[:1]
-    for is_point, ring in rings[1:]:
-        lower_is_point, low = aligned[-1]
-        if not (is_point or lower_is_point):
-            if len(low) != len(ring):
-                raise ValueError(
-                    "solid lateral band between polygons of differing vertex counts "
-                    "is not supported"
-                )
-            ring = _align_ring(low, ring)
-        aligned.append((is_point, ring))
-    return aligned
+    matched: list[list[np.ndarray]] = []
+    below: list[np.ndarray] | None = None
+    for ring in rings:
+        if len(ring) > 1:  # a point layer has no winding or start to match
+            normal = _face_area_vector(ring)
+            if below is None:
+                if normal[2] < -EPS_AREA:
+                    ring = _reversed_ring(ring)
+            else:
+                if len(below) != len(ring):
+                    raise ValueError(
+                        "solid lateral band between polygons of differing vertex counts "
+                        "is not supported"
+                    )
+                if float(np.dot(normal, _face_area_vector(below))) < 0.0:
+                    ring = _reversed_ring(ring)
+                ring = _align_ring(below, ring)
+            below = ring
+        matched.append(ring)
+    return matched
 
 
-def _lateral_faces(
-    lower: tuple[bool, list[np.ndarray]], upper: tuple[bool, list[np.ndarray]]
-) -> list[list[np.ndarray]]:
-    """Outward-wound lateral faces between two adjacent, already aligned layers.
+def _lateral_faces(low: list[np.ndarray], up: list[np.ndarray]) -> list[list[np.ndarray]]:
+    """Lateral faces between two adjacent layers from :func:`_match_rings`.
 
     Two polygon layers yield one quad per edge; a point layer on either side
     yields a triangle fan.
     """
-    lower_is_pt, low = lower
-    upper_is_pt, up = upper
     n = max(len(low), len(up))
-    if upper_is_pt:
+    if len(up) == 1:
         return [[low[i], low[(i + 1) % n], up[0]] for i in range(n)]
-    if lower_is_pt:
+    if len(low) == 1:
         return [[low[0], up[(i + 1) % n], up[i]] for i in range(n)]
     return [[low[i], low[(i + 1) % n], up[(i + 1) % n], up[i]] for i in range(n)]
 
@@ -1713,14 +1722,19 @@ def solid_faces(
     reversed so its normal faces down), a top cap (last layer, counter-clockwise
     so its normal faces up), and the lateral faces between every pair of adjacent
     layers. Point (apex/nadir) end layers have no cap; their band is a triangle
-    fan. Normals point outward when the layers are ordered bottom to top; a
-    top-to-bottom stack is wound uniformly inward instead.
+    fan. Normals point outward for a stack ordered bottom to top. If the stack
+    runs downward (or sideways, away from the first layer's upward normal), every
+    face points inward instead; the winding is uniform either way.
 
     Adjacent polygon layers are matched by the cyclic rotation that brings their
-    vertices closest together, so the result does not depend on which vertex each
-    polygon happens to start at. The exception is a tie, where two rotations are
-    equally close (a square under the same square turned by exactly 45°): the
-    correspondence is then ambiguous and the stored starting vertices decide it.
+    vertices closest together, whichever vertex each polygon is stored from. The
+    stored starting vertices matter in two cases only:
+
+    * two rotations are equally close (a square under the same square turned by
+      exactly 45°), so the correspondence is ambiguous;
+    * an end layer is not planar, so its cap has no unique surface: it is split
+      along the diagonals from its first vertex.
+
     A deliberate twist beyond the nearest match cannot be expressed.
 
     Parameters
@@ -1736,8 +1750,8 @@ def solid_faces(
     -------
     list[list[numpy.ndarray]]
         Faces, each a list of ``(3,)`` vertex arrays. A face need not be planar
-        (for example a lateral quad between twisted layers); the measures below
-        read such a face as the triangle fan from its first vertex.
+        (for example a lateral quad between twisted layers); read it as the
+        triangle fan from its first vertex.
 
     Raises
     ------
@@ -1757,22 +1771,18 @@ def _solid_brep(
 ) -> tuple[list[list[np.ndarray]], list[list[np.ndarray]]]:
     """Return ``(cap_faces, lateral_faces)`` of a Solid's closed B-rep.
 
-    Each ring is aligned *once* (:func:`_align_rings`), and the caps and both
-    neighbouring bands all use that aligned ring. Aligning per band instead would
-    let faces disagree about a shared ring and leave the shell open. Raises as
+    Each ring is matched *once* (:func:`_match_rings`), and the caps and both
+    neighbouring bands all use that ring. Matching per band instead would let
+    faces disagree about a shared ring and leave the shell open. Raises as
     documented on :func:`solid_faces`.
     """
-    rings = _align_rings(_solid_layer_rings(solid, objects, points))
+    rings = _match_rings(_solid_layer_rings(solid, objects, points))
     caps: list[list[np.ndarray]] = []
-    first_is_pt, first = rings[0]
-    last_is_pt, last = rings[-1]
-    if not first_is_pt:
-        caps.append(_reversed_ring(first))
-    if not last_is_pt:
-        caps.append(last)
-    laterals: list[list[np.ndarray]] = []
-    for lower, upper in itertools.pairwise(rings):
-        laterals.extend(_lateral_faces(lower, upper))
+    if len(rings[0]) > 1:
+        caps.append(_reversed_ring(rings[0]))
+    if len(rings[-1]) > 1:
+        caps.append(rings[-1])
+    laterals = [face for low, up in itertools.pairwise(rings) for face in _lateral_faces(low, up)]
     return caps, laterals
 
 
@@ -1854,7 +1864,7 @@ def solid_volume_centroid(
     ------
     ValueError
         For any reason documented on :func:`solid_faces`, or if the accumulation
-        overflows to a non-finite volume (coordinates near 1e100 and beyond).
+        overflows (extents of roughly 1e77 m and beyond).
     """
     faces = solid_faces(solid, objects, points)
     ref = faces[0][0]
@@ -1863,18 +1873,19 @@ def solid_volume_centroid(
     for face in faces:
         v0 = face[0] - ref
         for b, c in itertools.pairwise(face[1:]):
-            # Edge vectors from v0 make a zero-area triangle contribute exactly
-            # 0, so a zero-extent Solid cancels exactly instead of leaving a
-            # rounding residue above EPS_VOLUME.
+            # Edge vectors from face[0] make a zero-area triangle contribute
+            # exactly 0, so a Solid of two identical layers (the flat hull
+            # fallback) cancels exactly instead of leaving a rounding residue
+            # above EPS_VOLUME.
             tetra = float(np.dot(v0, np.cross(b - face[0], c - face[0]))) / 6.0
             signed_v += tetra
             moment += tetra * (v0 + (b - ref) + (c - ref)) / 4.0
     # Fail loud on overflow: ``nan < EPS_VOLUME`` is False, so a corrupt sum would
     # otherwise be returned as if it were a volume.
-    if not math.isfinite(signed_v):
+    if not (math.isfinite(signed_v) and np.all(np.isfinite(moment))):
         raise ValueError(
-            f"solid_volume_centroid: non-finite signed volume ({signed_v!r}); "
-            "the coordinates are too large"
+            "solid_volume_centroid: non-finite accumulation "
+            f"(signed volume {signed_v!r}); the coordinates are too large"
         )
     if abs(signed_v) < EPS_VOLUME:
         return np.float64(0.0), np.full(3, np.nan, dtype=np.float64)
