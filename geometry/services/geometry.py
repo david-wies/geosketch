@@ -1090,8 +1090,8 @@ def convex_hull_3d(
     ``docs/implementation-design.md`` §13.12):
     the number of facets is unknown until QHull runs, so the function takes an
     :class:`~geometry.utils.id_factory.IDFactory` and calls ``next_id`` for the
-    Solid (``so``) and each facet Polygon (``pg``). The command layer passes
-    its ``project.id_factory``.
+    Solid (``so``) and each facet Polygon (``pg``). Callers pass their
+    ``project.id_factory``.
 
     Facet triangles are wound so their right-hand normal points out of the hull.
 
@@ -1803,7 +1803,7 @@ def _face_area_vector(face: Sequence[np.ndarray]) -> np.ndarray:
 def _planar_area(face: Sequence[np.ndarray]) -> float:
     """Area of a planar face, convex or concave.
 
-    A non-planar ring yields its area projected onto its mean plane.
+    A non-planar ring yields its area projected along its area vector.
     """
     return float(np.linalg.norm(_face_area_vector(face)))
 

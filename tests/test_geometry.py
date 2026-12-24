@@ -1856,6 +1856,8 @@ def test_convex_hull_3d_qhull_error_routes_to_flat_fallback(monkeypatch, caplog)
     # The QHull-failure route is distinguished from the deliberate-coplanar route
     # by the enum, not by parsing the Solid's name.
     assert fallback is geo.HullFallback.QHULL_FAILURE
+    assert solid.name == "Convex Hull 3D (degenerate)"
+    assert polygons[0].name == "hull_polygon"
     assert calls["n"] == 2
     assert len(polygons) == 1
     assert len(solid.layers) == 2
