@@ -1158,6 +1158,7 @@ def _assert_closed_outward_shell(solid, objects, points) -> None:
     and the signed volume (not its magnitude) must be positive.
     """
     faces = geo.solid_faces(solid, objects, points)
+    assert all(len(face) >= 3 for face in faces)
     edges = Counter(
         (tuple(face[i]), tuple(face[(i + 1) % len(face)]))
         for face in faces
@@ -1593,10 +1594,10 @@ def test_solid_multi_layer_concave_prism():
 )
 def test_solid_prism_with_point_end_layer(apex_z, centroid_z):
     # A 2 × 2 × 3 prism (volume 12) with a pyramid of height 3 (volume 4) on its
-    # top or bottom. The second ring is stored from another corner, so the fan must
-    # use the matched ring that the neighbouring band uses.
+    # top or bottom. The second ring is stored backwards, so the roof fan closes the
+    # shell only if it uses the matched ring that the neighbouring band uses.
     low, up = _square(0.0, 2.0), _square(3.0, 2.0)
-    _, objects, pts = _stack(low, up[2:] + up[:2])
+    _, objects, pts = _stack(low, up[::-1])
     pts["pt_end"] = _pt("pt_end", 1, 1, apex_z)
     layers = ("pg_0", "pg_1", "pt_end") if apex_z > 0 else ("pt_end", "pg_0", "pg_1")
     solid = _solid(layers)
@@ -1732,7 +1733,8 @@ def test_convex_hull_3d_unit_cube():
     solid, facets, fallback = geo.convex_hull_3d(pts, list(pts), IDFactory())
     assert fallback is geo.HullFallback.NONE  # genuine rank-3 hull, not a fallback
     assert solid.id.startswith("so_")
-    assert all(f.id.startswith("pg_") for f in facets)
+    assert solid.name == "Convex Hull 3D"
+    assert all(f.id.startswith("pg_") and f.name == "hull_facet" for f in facets)
     assert len(solid.layers) == len(facets)
     assert all(len(f.point_ids) == 3 and f.is_convex for f in facets)  # triangles
     assert _facet_volume(facets, pts) == pytest.approx(1.0)

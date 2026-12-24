@@ -26,6 +26,10 @@ class Solid(GeoObject):
     shell is formed by connecting adjacent layers; the volume is computed by
     the Mirtich (1996) polyhedral mass algorithm.
 
+    A Solid returned by :func:`geometry.services.geometry.convex_hull_3d` for a
+    non-flat point set is the exception: its ``layers`` list the hull's triangular
+    facets in no particular order.
+
     Fields
     ------
     layers : tuple[str, ...]

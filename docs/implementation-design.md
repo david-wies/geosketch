@@ -1949,6 +1949,8 @@ The caps and both neighbouring bands must all use that same matched ring; otherw
 - Adjacent polygon layers with different vertex counts, for which the spec calls for triangulated fan faces. When added, that triangulation must also produce consistent outward normals.
 - A Solid from a rank-3 `convex_hull_3d()`. Its `layers` hold hull facets, not cross-sections, so the `solid_*` functions detect and reject it.
 
+`convex_hull_3d()` also deviates from `spec/MVP.md` on input size: the spec offers the 3D hull from 3 points, while the function requires at least 4 distinct point IDs, since 3 points can only give a flat Solid.
+
 ### 13.9 EventBus listener retention
 The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. `CanvasTabController.teardown()` calls `teardown()` on all three canvas views; `MainWindow` calls `canvas_tabs.teardown()` on window close. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
 
