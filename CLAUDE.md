@@ -51,7 +51,7 @@ When adding a third-party dependency, verify it carries a license compatible wit
 
 ## Repository status
 
-The project has a scaffolded package structure. Most source files are empty stubs, but the entry point is wired and runnable (`geometry/__main__.py` prints a placeholder). Do not treat any module beyond `__main__.py` as functional until code is actually written inside it.
+The foundation layers are implemented and tested: `models/`, `utils/`, and in `services/` the `geometry`, `validation`, `commands` and `dep_graph` modules. Still empty stubs: `project.py`, `services/render.py`, `canvas/`, `ui/` and `persistence/`. The entry point is wired and runnable but only prints a placeholder (`geometry/__main__.py`).
 
 Key layout:
 ```
@@ -64,7 +64,7 @@ geometry/           ← main package
   ui/               ← tkinter widgets (main_window, dialogs, properties_panel, cards)
   persistence/      ← JSON save/load (serializer, schema/version checking)
   utils/            ← constants (EPS_*), angle conversions, id_factory, event bus
-tests/              ← pytest suite (models, utils, geometry service)
+tests/              ← pytest suite (models, utils, services)
 scripts/            ← dev helpers; `check.sh` runs the full CI gate locally
 main.py             ← thin shim: `from geometry.__main__ import main; main()`
 pyproject.toml      ← packaging config
@@ -83,7 +83,7 @@ The real entry point is `geometry/__main__.py` (declared in `pyproject.toml`). `
 
 **Remote**: https://github.com/david-wies/geosketch (public, Apache 2.0).
 
-The entry point is functional: `python -m geometry` (or `python main.py`) prints the placeholder banner. All other modules remain stubs.
+The entry point is functional: `python -m geometry` (or `python main.py`) prints the placeholder banner.
 
 ## Code style
 

@@ -56,7 +56,7 @@ All comparisons that involve floating-point geometry use named tolerances, not b
 | `EPS_AREA` | `1e-9` m² | signed-area sign check for CCW reorder |
 | `EPS_PARAM` | `1e-9` | parametric `t` clipping for segment/line intersection |
 | `EPS_ALTITUDE` | `1e-6` m | slice-plane membership test: `\|aE + bN + cZ − d\| / sqrt(a² + b² + c²) ≤ EPS_ALTITUDE + slab_thickness`. For the three axis-aligned presets the denominator equals 1. For Custom mode the UI must pre-normalize the coefficients so `sqrt(a² + b² + c²) = 1` before constructing `SlicePlane`; otherwise the effective tolerance widens by the normal's magnitude and points further from the plane than intended are silently included. |
-| `EPS_VOLUME` | `1e-9` m³ | 3D degeneracy check for Solid/Ball/Cylinder volume, analogous to `EPS_AREA` for 2D polygons: `\|volume\| < EPS_VOLUME` rejects. Forward-looking — the volume algorithms that consume it are not yet implemented. |
+| `EPS_VOLUME` | `1e-9` m³ | 3D degeneracy check for Solid/Ball/Cylinder volume, analogous to `EPS_AREA` for 2D polygons: `\|volume\| < EPS_VOLUME` rejects. |
 
 Validation that a tangent point lies on its circle uses `|distance(point, center) - radius| < EPS_DISTANCE`. Parallel-line detection uses `|cross(d1, d2)| < EPS_ANGLE`.
 
