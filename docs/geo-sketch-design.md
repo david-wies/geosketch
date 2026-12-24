@@ -597,7 +597,8 @@ The cascading delete and point-move-recompute logic involves the same reverse-re
 
 The package structure, entry point, CI gate, models, and the geometry, validation, dependency-graph and command services are in place. Active work proceeds in this order:
 
-1. Complete `services/geometry.py` — remaining operations: convex skull, `polygon_area`, `polygon_perimeter`, `angle_between_directions`.
-2. Implement `persistence/` with round-trip tests — serializer, version policy (1.1), unknown-type passthrough.
-3. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.
-4. Scaffold `ui/` main window, cards, and dialogs for all 10 object types per the wireframe.
+1. Complete `services/geometry.py` — remaining operations: convex skull, `polygon_area`, `polygon_perimeter`, `angle_between_directions`, circle area and circumference, and polygon prism volume.
+2. Implement `project.py`, `services/slice.py` and `services/render.py` with tests.
+3. Implement `persistence/` with round-trip tests — serializer, version policy (1.1), unknown-type passthrough.
+4. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.
+5. Scaffold `ui/` main window, cards, and dialogs for all 10 object types per the wireframe.

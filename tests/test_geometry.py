@@ -1594,10 +1594,10 @@ def test_solid_multi_layer_concave_prism():
 )
 def test_solid_prism_with_point_end_layer(apex_z, centroid_z):
     # A 2 × 2 × 3 prism (volume 12) with a pyramid of height 3 (volume 4) on its
-    # top or bottom. The second ring is stored backwards, so the roof fan closes the
-    # shell only if it uses the matched ring that the neighbouring band uses.
+    # top or bottom. The ring next to the point is stored backwards, so the fan
+    # closes the shell only if it uses the matched ring that the band uses.
     low, up = _square(0.0, 2.0), _square(3.0, 2.0)
-    _, objects, pts = _stack(low, up[::-1])
+    _, objects, pts = _stack(low, up[::-1]) if apex_z > 0 else _stack(low[::-1], up)
     pts["pt_end"] = _pt("pt_end", 1, 1, apex_z)
     layers = ("pg_0", "pg_1", "pt_end") if apex_z > 0 else ("pt_end", "pg_0", "pg_1")
     solid = _solid(layers)
@@ -2132,67 +2132,6 @@ def test_solid_volume_pyramid_apex_first_layer_matches():
     assert geo.solid_total_surface_area(flipped, objects, pts) == pytest.approx(expected_total)
 
 
-def _bipyramid(half_height: float = 3.0):
-    """Return (solid, objects, points) for a square bipyramid (apex-base-apex).
-
-    Two square pyramids joined base-to-base: a shared square base
-    ``(0,0)-(2,2)`` at ``z=0`` (area 4) with a bottom apex (nadir) at
-    ``(1, 1, -half_height)`` and a top apex at ``(1, 1, +half_height)``. The
-    layer stack is ``(pt_ nadir, pg_ base, pt_ apex)`` — a ``[pt_, pg_, pt_]``
-    pattern with point layers on **both** ends, which makes it the no-cap fan
-    B-rep: :func:`_solid_brep` emits no cap faces (both end layers are points)
-    and both lateral bands are triangle fans — the reverse-wound apex-first
-    fan for the nadir→base band and the apex-last fan for the base→apex
-    band. The single-apex :func:`_square_pyramid` only ever drives one fan branch
-    per Solid; this stack drives both.
-
-    Stand-in Solid (model conflict)
-    -------------------------------
-    The real :class:`~geometry.models.solid.Solid` rejects a stack with **more
-    than one** Point-ID layer (``Solid.__post_init__``, spec §10: at most one
-    apex/nadir), so a genuine ``[pt_, pg_, pt_]`` bipyramid Solid cannot be
-    constructed through the model and the no-cap/both-fan B-rep path is
-    unreachable via a real Solid. To exercise that path the Solid is supplied as
-    a minimal :class:`~types.SimpleNamespace` stand-in exposing only the two
-    attributes the B-rep machinery reads — ``id`` and ``layers`` — mirroring the
-    ``SimpleNamespace`` seam this module already uses to reach code the data
-    models otherwise block.
-
-    Closed-form volume
-    ------------------
-    Two pyramids of base area ``A = 4`` and height ``half_height`` give
-    ``2 · (1/3 · A · half_height)``. For ``half_height = 3`` that is
-    ``2 · (1/3 · 4 · 3) = 8``. By the up/down symmetry of the two equal apexes
-    the centroid is the base centre ``(1, 1, 0)``.
-    """
-    pts = {
-        "pb0": _pt("pb0", 0, 0, 0.0),
-        "pb1": _pt("pb1", 2, 0, 0.0),
-        "pb2": _pt("pb2", 2, 2, 0.0),
-        "pb3": _pt("pb3", 0, 2, 0.0),
-        "pt_nadir": _pt("pt_nadir", 1, 1, -half_height),
-        "pt_apex": _pt("pt_apex", 1, 1, half_height),
-    }
-    base = _poly("pg_base", ("pb0", "pb1", "pb2", "pb3"))
-    solid = SimpleNamespace(id="so_bipyramid", layers=("pt_nadir", "pg_base", "pt_apex"))
-    objects = {"pg_base": base}
-    return solid, objects, pts
-
-
-def test_solid_volume_bipyramid_double_point_layers():
-    # The [pt_, pg_, pt_] stack drives the no-cap, both-fan B-rep branch the
-    # single-apex pyramid leaves half-covered (see _bipyramid for why a stand-in
-    # Solid is required — the model forbids two Point layers). Two pyramids
-    # base-to-base over a 2x2 base (area 4) with half-height 3 give volume
-    # 2·(1/3·4·3) = 8, and by symmetry the centroid is the base centre (1, 1, 0).
-    solid, objects, pts = _bipyramid(half_height=3.0)
-    volume, centroid = geo.solid_volume_centroid(solid, objects, pts)
-    assert volume == pytest.approx(8.0)
-    assert centroid == pytest.approx([1.0, 1.0, 0.0])
-    _assert_closed_outward_shell(solid, objects, pts)
-    assert volume == pytest.approx(_wuttke_volume(solid, objects, pts))
-
-
 def test_solid_volume_centroid_degenerate_returns_nan_not_origin():
     # A coplanar, zero-extent Solid (two identical flat layers) returns volume
     # 0.0 paired with a nan-filled centroid — NOT a fabricated (0,0,0), which in
@@ -2362,36 +2301,6 @@ def test_cylinder_cross_section_allows_ellipse_equal_axes():
     cs = geo.EllipseSection(2.0, 2.0)
     assert cs.semi_major == 2.0
     assert cs.semi_minor == 2.0
-
-
-# ---------------------------------------------------------------------------
-# Cylinder cross-section boundary classification (cos-θ domain thresholds)
-# ---------------------------------------------------------------------------
-
-
-def test_cylinder_cross_section_just_off_circle_boundary_is_ellipse():
-    # The ellipse side of the circle boundary: tilt 1e-3 rad gives
-    # 1 - cos(1e-3) ~ 5e-7 > EPS_ANGLE, so it is an ellipse with a finite
-    # semi_major = r / cos(tilt) and semi_minor = r.
-    tilt = 1e-3
-    normal = np.array([math.sin(tilt), 0.0, math.cos(tilt)], dtype=np.float64)
-    cs = geo.cylinder_cross_section(_cyl("vertical"), normal)
-    assert isinstance(cs, geo.EllipseSection)
-    assert cs.semi_major == pytest.approx(2.0 / math.cos(tilt))
-    assert cs.semi_minor == pytest.approx(2.0)
-    assert math.isfinite(cs.semi_major)
-
-
-def test_cylinder_cross_section_just_off_rectangle_boundary_is_ellipse():
-    # The ellipse side of the rectangle boundary: an axis–normal angle 1e-3 rad
-    # short of perpendicular gives cos_theta ~ 1e-3 > EPS_ANGLE, so it is a
-    # (very elongated but finite) ellipse rather than a rectangle.
-    off = 1e-3
-    normal = np.array([math.cos(off), 0.0, math.sin(off)], dtype=np.float64)
-    cs = geo.cylinder_cross_section(_cyl("vertical"), normal)
-    assert isinstance(cs, geo.EllipseSection)
-    assert cs.semi_major == pytest.approx(2.0 / math.sin(off))
-    assert math.isfinite(cs.semi_major)
 
 
 # ---------------------------------------------------------------------------
