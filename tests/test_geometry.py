@@ -1313,9 +1313,11 @@ def test_cylinder_cross_section_rectangle():
 
 
 def test_cylinder_cross_section_ellipse():
-    cs = geo.cylinder_cross_section(_cyl("vertical"), np.array([1.0, 0.0, 1.0]))
+    # cos θ = 5/13, so semi_major = 2 · 13/5. Not a 45° cut, where r / sin θ would
+    # give the same size; and longer than the cylinder's height, which must not cap it.
+    cs = geo.cylinder_cross_section(_cyl("vertical"), np.array([12.0, 0.0, 5.0]))
     assert isinstance(cs, geo.EllipseSection)
-    assert (cs.semi_major, cs.semi_minor) == pytest.approx((2.0 * math.sqrt(2.0), 2.0))
+    assert (cs.semi_major, cs.semi_minor) == pytest.approx((5.2, 2.0))
 
 
 def test_cylinder_cross_section_zero_normal_raises():
@@ -1597,10 +1599,13 @@ def test_solid_prism_with_point_end_layer(apex_z, centroid_z):
     # top or bottom. The ring next to the point is stored backwards, so the fan
     # closes the shell only if it uses the matched ring that the band uses.
     low, up = _square(0.0, 2.0), _square(3.0, 2.0)
-    _, objects, pts = _stack(low, up[::-1]) if apex_z > 0 else _stack(low[::-1], up)
+    if apex_z > 0:
+        _, objects, pts = _stack(low, up[::-1])
+        solid = _solid(("pg_0", "pg_1", "pt_end"))
+    else:
+        _, objects, pts = _stack(low[::-1], up)
+        solid = _solid(("pt_end", "pg_0", "pg_1"))
     pts["pt_end"] = _pt("pt_end", 1, 1, apex_z)
-    layers = ("pg_0", "pg_1", "pt_end") if apex_z > 0 else ("pt_end", "pg_0", "pg_1")
-    solid = _solid(layers)
     volume, centroid = geo.solid_volume_centroid(solid, objects, pts)
     assert volume == pytest.approx(16.0)
     assert centroid == pytest.approx([1.0, 1.0, centroid_z])
