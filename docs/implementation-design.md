@@ -33,13 +33,13 @@ All floating-point comparisons use named constants from this module. No service 
 | `EPS_DISTANCE` | `1e-6` | m | Point-on-circle, segment-coincident, polygon-touch |
 | `EPS_ANGLE` | `1e-9` | rad | Parallelism (cross-product zero test), convexity |
 | `EPS_AREA` | `1e-9` | m² | Signed-area sign check, polygon degeneracy |
-| `EPS_VOLUME` | `1e-9` | m³ | Solid/Ball/Cylinder degeneracy: `|volume| < EPS_VOLUME` rejects (3D analog of `EPS_AREA`) |
+| `EPS_VOLUME` | `1e-9` | m³ | Solid degeneracy: `|volume| < EPS_VOLUME` rejects (3D analog of `EPS_AREA`) |
 | `EPS_PARAM` | `1e-9` | dimensionless | Parametric `t` clipping on segment intersection |
 | `EPS_ALTITUDE` | `1e-6` | m | Slice-plane membership: `|aE+bN+cZ−d| ≤ EPS_ALTITUDE + slab_thickness` when normal is unit-length |
 
 **Delta from current**: `EPS_ALTITUDE` and `EPS_VOLUME` are both new. Add them to `__all__`. The four existing constants are correct.
 
-`EPS_VOLUME` is the 3D counterpart of `EPS_AREA`: just as a polygon with `|signed_area| < EPS_AREA` is degenerate (zero extent in 2D), a Solid/Ball/Cylinder with `|volume| < EPS_VOLUME` is degenerate (zero extent in 3D — e.g. a coplanar-layer Solid, a zero-radius Ball, or a zero-height/zero-radius Cylinder). It is the floor for the "is this volume effectively zero?" test that the coplanar-hull fallback and the volume measurements rely on; without it those paths would have to compare against a bare `0.0` or an inline literal, which the no-bare-literals rule forbids.
+`EPS_VOLUME` is the 3D counterpart of `EPS_AREA`: just as a polygon with `|signed_area| < EPS_AREA` is degenerate (zero extent in 2D), a Solid with `|volume| < EPS_VOLUME` is degenerate (zero extent in 3D — e.g. a coplanar-layer Solid). Ball and Cylinder are gated on their radius and height instead. It is the floor for the "is this volume effectively zero?" test that the coplanar-hull fallback and the volume measurements rely on; without it those paths would have to compare against a bare `0.0` or an inline literal, which the no-bare-literals rule forbids.
 
 ---
 
@@ -579,7 +579,8 @@ def solid_faces(
     (polygon caps plus triangle/quad lateral faces). See §13.8, including the
     layer stacks it rejects with ValueError.
 
-    Used by solid_volume_centroid and solid_surface_areas.
+    Used by solid_volume_centroid; solid_lateral_surface_area and
+    solid_total_surface_area measure the same faces.
     Returns list of faces, each face being a list of (E,N,Z) numpy arrays.
     """
 
@@ -1925,7 +1926,7 @@ All existing polygon operations (CCW winding, signed area, convexity, simplicity
 `Tangent` binds to a Circle or a Ball, distinguished only by `shape_type`. Every consumer must branch on it: validation (`validate_circle_tangent_point` vs `validate_ball_tangent_point`/`validate_ball_tangent_perpendicular`), the geometry that computes/redraws the tangent line, and the properties panel. A `shape_type` that disagrees with the actual type of `shape_id` (e.g. `shape_type="ball"` pointing at a `ci_` ID) is a corrupt object — load validation must verify `objects[shape_id].type == shape_type` and reject the file otherwise. There is no `circle_id` field anywhere in the schema (pre-release; removed outright), so no legacy-key handling is needed.
 
 ### 13.7 3D convex hull — coplanar degenerate case
-`scipy.spatial.ConvexHull` (QHull — the Quickhull algorithm, Barber et al. 1996; §14) raises `QhullError` if all input points are coplanar in 3D, but it raises the same error for unrelated precision failures. `convex_hull_3d()` therefore checks the rank of the mean-centred coordinates first (singular values against `EPS_DISTANCE`) and reports the outcome in the returned `HullFallback`:
+`scipy.spatial.ConvexHull` (QHull — the Quickhull algorithm, Barber et al. 1996; §14) raises `QhullError` if all input points are coplanar in 3D, but it raises the same error for unrelated precision failures. `convex_hull_3d()` therefore checks the rank of the mean-centred coordinates first (the largest point extent along each principal axis against `EPS_DISTANCE`) and reports the outcome in the returned `HullFallback`:
 
 - **Rank 3** — a real hull (`NONE`). If QHull still rejects the set, a warning is logged and the points are flattened onto their best-fit plane (`QHULL_FAILURE`).
 - **Rank 2** — a degenerate Solid (`COPLANAR`): the 2D hull, taken in the points' own plane so that vertical and sloped planes work, stored as two identical Polygon layers. The ring is CCW in `(E, N)`, except that a vertical plane has no `(E, N)` winding. (Rank-3 hull facets are instead wound outward.)
@@ -1938,10 +1939,10 @@ The Mirtich (1996) algorithm (§14) requires consistent outward-facing normals o
 
 Adjacent rings are matched in two separate steps, each done once per ring:
 
-1. **Winding.** The first polygon ring is made CCW in `(E, N)`; each later one is reversed if its 3D normal opposes the ring below. `(E, N)` winding alone is not enough: two near-vertical layers leaning opposite ways are both CCW there but wind oppositely around the solid.
+1. **Winding.** The first polygon ring is made CCW in `(E, N)`; each later one is reversed if its 3D normal opposes the ring below. `(E, N)` winding alone is not enough: two near-vertical layers leaning opposite ways are both CCW there but wind oppositely around the solid. **Limit:** adjacent layers must turn by less than 90° relative to each other. At or beyond a right angle the relative winding is ambiguous, and the closed but folded shell gives a wrong volume without an error. Split a sharper bend with an intermediate layer.
 2. **Start vertex.** The ring is rotated to the closest match with the ring below. Closeness must never decide winding.
 
-The caps and both neighbouring bands must all use that same matched ring; otherwise the shell is left open and the volume is silently wrong. A non-planar lateral quad is split along the diagonal from its first vertex, for both volume and area. A non-planar cap is split the same way for volume, but total surface area counts its projected (Newell) area.
+The caps and both neighbouring bands must all use that same matched ring; otherwise the shell is left open and the volume is silently wrong. A non-planar lateral quad is split along the diagonal from its first vertex, for both volume and area. A non-planar cap is split the same way for volume (the top cap from the vertex matched to the first layer's first vertex), but total surface area counts its projected (Newell) area.
 
 **Not yet implemented**, although `spec/MVP.md` promises measures for any solid. Both cases currently raise `ValueError`:
 

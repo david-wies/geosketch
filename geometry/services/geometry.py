@@ -1100,6 +1100,9 @@ def convex_hull_3d(
     :data:`~geometry.utils.constants.EPS_VOLUME` and warn the user rather than
     silently storing an invisible zero-extent Solid.
 
+    The Solid carries a generic name. The caller renames it to the spec's
+    ``"[original_name]_convex_hull_3d"``, since only it knows the original object.
+
     Parameters
     ----------
     points_3d : Mapping[str, Point]
@@ -1138,8 +1141,8 @@ def convex_hull_3d(
     if not np.all(np.isfinite(coords)):
         raise ValueError("convex_hull_3d: input coordinates contain nan or ±inf")
 
-    # Work relative to the mean: at UTM magnitudes QHull's facet normals are too
-    # noisy to orient the facets of a very thin hull.
+    # Work relative to the mean: the rank test needs centred points, and QHull
+    # keeps more precision near the origin than at UTM magnitudes.
     with np.errstate(over="ignore", invalid="ignore"):
         coords = coords - coords.mean(axis=0)
     if not np.all(np.isfinite(coords)):  # the SVD would not terminate on inf/nan
@@ -1330,8 +1333,9 @@ def ball_tangent_direction(center: Point, surface_point: Point) -> np.float64:
     A ball tangent at ``surface_point`` must be perpendicular to this radius;
     :func:`geometry.services.validation.validate_ball_tangent_perpendicular`
     enforces that in 3-D. This returns only the horizontal bearing of the radius,
-    delegating to :func:`azimuth`. At the ball's poles the radius is vertical and
-    has no bearing; ``0.0`` is returned there by convention.
+    delegating to :func:`azimuth`. At the ball's poles (horizontal offset
+    ``< EPS_DISTANCE``) the radius is vertical and has no bearing; ``0.0`` is
+    returned there by convention.
 
     Returns
     -------
@@ -1346,6 +1350,8 @@ def ball_tangent_direction(center: Point, surface_point: Point) -> np.float64:
     """
     if distance(center, surface_point) < EPS_DISTANCE:
         raise ValueError("ball_tangent_direction: surface_point coincides with the ball's centre")
+    if np.hypot(*_delta(center, surface_point)) < EPS_DISTANCE:
+        return np.float64(0.0)
     return azimuth(center, surface_point)
 
 
@@ -1668,6 +1674,9 @@ def _match_rings(rings: list[list[np.ndarray]]) -> list[list[np.ndarray]]:
     that lean opposite ways are both counter-clockwise there, yet wind oppositely
     around the solid, and joining them would fold the shell through itself.
 
+    Comparing normals identifies the right winding only while adjacent layers
+    turn by less than 90° (see :func:`solid_faces`).
+
     Raises
     ------
     ValueError
@@ -1726,6 +1735,12 @@ def solid_faces(
     runs downward (or sideways, away from the first layer's upward normal), every
     face points inward instead; the winding is uniform either way.
 
+    .. warning::
+       Adjacent polygon layers must turn by less than 90° relative to each other.
+       At or beyond a right angle their relative winding is ambiguous: the shell
+       still closes, but it is folded and its volume and areas are wrong, with no
+       error raised. Insert an intermediate layer to split a sharper bend.
+
     Adjacent polygon layers are matched by the cyclic rotation that brings their
     vertices closest together, whichever vertex each polygon is stored from. The
     stored starting vertices matter in two cases only:
@@ -1733,7 +1748,8 @@ def solid_faces(
     * two rotations are equally close (a square under the same square turned by
       exactly 45°), so the correspondence is ambiguous;
     * an end layer is not planar, so its cap has no unique surface: it is split
-      along the diagonals from its first vertex.
+      along the diagonals from its first vertex. For the top cap that is the
+      vertex matched to the first vertex of the first polygon layer.
 
     A deliberate twist beyond the nearest match cannot be expressed.
 
@@ -1793,11 +1809,8 @@ def _face_area_vector(face: Sequence[np.ndarray]) -> np.ndarray:
     but at absolute UTM coordinates its terms reach ~1e12 and cancel down to the
     face area, costing small faces most of their significant digits.
     """
-    total = np.zeros(3, dtype=np.float64)
-    ref = face[0]
-    for a, b in itertools.pairwise(face[1:]):
-        total += np.cross(a - ref, b - ref)
-    return 0.5 * total
+    fan = np.asarray(face) - face[0]
+    return 0.5 * np.cross(fan[1:-1], fan[2:]).sum(axis=0)
 
 
 def _cap_area(face: Sequence[np.ndarray]) -> float:
@@ -1842,7 +1855,9 @@ def solid_volume_centroid(
     **nan-filled centroid**, not a fabricated ``(0, 0, 0)``, which in UTM metres
     is a real place far from the geometry. Callers gate on volume via
     :func:`geometry.services.validation.validate_solid_non_degenerate` against
-    :data:`~geometry.utils.constants.EPS_VOLUME`.
+    :data:`~geometry.utils.constants.EPS_VOLUME`. Identical layers, and flat
+    layers at one constant altitude, cancel exactly. Distinct layers in one
+    *tilted* plane may leave a rounding residue slightly above the threshold.
 
     Parameters
     ----------

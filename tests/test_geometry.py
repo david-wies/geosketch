@@ -32,8 +32,8 @@ known-input/known-output test:
 
 Inputs are chosen so the expected results are exact (axis-aligned squares,
 3-4-5 triangles, unit cubes/tetrahedra) and can be asserted without
-depending on floating-point noise beyond a tight tolerance. A
-far-from-origin UTM cases additionally lock the numerical precision.
+depending on floating-point noise beyond a tight tolerance. Far-from-origin
+UTM cases additionally lock the numerical precision.
 """
 
 from __future__ import annotations
@@ -1406,6 +1406,7 @@ def test_solid_lateral_surface_area_unit_cube():
     assert geo.solid_lateral_surface_area(solid, objects, pts) == pytest.approx(4.0)
 
 
+@pytest.mark.parametrize("layers", [("pg_b", "pg_t"), ("pg_t", "pg_b")], ids=["4-3", "3-4"])
 @pytest.mark.parametrize(
     "func",
     [
@@ -1415,8 +1416,8 @@ def test_solid_lateral_surface_area_unit_cube():
     ],
     ids=["volume_centroid", "lateral_area", "total_area"],
 )
-def test_solid_lateral_band_differing_vertex_counts_raises(func):
-    # A 4-vertex square under a 3-vertex triangle has no defined vertex
+def test_solid_lateral_band_differing_vertex_counts_raises(func, layers):
+    # A 4-vertex square next to a 3-vertex triangle has no defined vertex
     # correspondence. All three measures reach that check, so each must raise.
     pts = {
         "pb0": _pt("pb0", 0, 0, 0.0),
@@ -1432,7 +1433,7 @@ def test_solid_lateral_band_differing_vertex_counts_raises(func):
         "pg_t": _poly("pg_t", ("pt0", "pt1", "pt2")),
     }
     with pytest.raises(ValueError, match="differing vertex counts"):
-        func(_solid(("pg_b", "pg_t")), objects, pts)
+        func(_solid(layers), objects, pts)
 
 
 def _frustum():
@@ -1529,6 +1530,19 @@ def test_solid_of_near_vertical_layers(lean):
     top = 20.0 + 2.0 * lean
     assert volume == pytest.approx(10.0 * 10.0 * (20.0 + top) / 2.0)
     assert centroid == pytest.approx([10.0, 5.0, 10.0 / 3.0 * (20.0 + 2.0 * top) / (20.0 + top)])
+
+
+@pytest.mark.parametrize("start", range(4))
+def test_solid_of_vertical_layers_aligns_starts_by_altitude(start):
+    # Two different vertical walls 10 m apart. In plan each wall collapses onto a
+    # line, so only a comparison that includes altitude finds which vertices
+    # correspond when the second wall is stored from another corner.
+    # Simpson's rule gives 10 · (12 + 4·12 + 12) / 6 = 120 for ruled sides; the one
+    # non-planar side is split along its diagonal, which cuts off 160/12 = 40/3.
+    near = [(0, n, z) for n, z in [(0, 0), (2, 0), (4, 4), (0, 4)]]
+    far = [(10, n, z) for n, z in [(0, 0), (4, 0), (2, 4), (0, 4)]]
+    volume, _ = geo.solid_volume_centroid(*_stack(near, far[start:] + far[:start]))
+    assert volume == pytest.approx(320.0 / 3.0)
 
 
 def test_solid_arch():
@@ -1646,6 +1660,10 @@ def test_solid_stack_may_share_vertices_between_layers():
     objects = {f"pg_{k}": _poly(f"pg_{k}", ("h0", f"{k}1", f"{k}0", "h1")) for k in "abc"}
     volume, _ = geo.solid_volume_centroid(_solid(("pg_a", "pg_b", "pg_c")), objects, pts)
     assert volume == pytest.approx(0.5 * 4.0 * 3.0 * 2.0)  # triangular prism
+    # With two layers the hinge edge is shared by exactly two rings, as every edge
+    # of a hull shell is; the other edges still tell the two apart.
+    volume, _ = geo.solid_volume_centroid(_solid(("pg_a", "pg_b")), objects, pts)
+    assert volume == pytest.approx(0.5 * 4.0 * 1.0 * 2.0)
 
 
 @pytest.mark.parametrize("missing", ["pt_apex", "pb1"], ids=["apex", "ring-vertex"])
@@ -1825,6 +1843,16 @@ def test_convex_hull_3d_qhull_error_routes_to_flat_fallback(monkeypatch, caplog)
     assert any("flat 2-D fallback" in r.getMessage() for r in warnings)
 
 
+def test_convex_hull_3d_flat_fallback_never_leaks_qhull_error(monkeypatch):
+    def failing_convex_hull(*_args, **_kwargs):
+        raise QhullError("simulated")
+
+    monkeypatch.setattr(geo, "ConvexHull", failing_convex_hull)
+    pts = {f"p{i}": _pt(f"p{i}", e, n, 0.0) for i, (e, n, _) in enumerate(_square(0.0))}
+    with pytest.raises(ValueError, match="collinear"):
+        geo.convex_hull_3d(pts, list(pts), IDFactory())
+
+
 @pytest.mark.parametrize(
     "step",
     [(1.0, 1.0, 0.0), (100.0 / 3.0, 100.0 / 7.0, 1.0 / 9.0), (0.0, 0.0, 0.0)],
@@ -1832,7 +1860,7 @@ def test_convex_hull_3d_qhull_error_routes_to_flat_fallback(monkeypatch, caplog)
 )
 def test_convex_hull_3d_collinear_raises(step):
     # At UTM magnitudes the "rounded" points stray ~1e-10 m off their line, which
-    # QHull alone would accept as a sliver hull.
+    # the flat fallback's 2-D QHull would accept as a sliver.
     pts = {
         f"p{i}": _pt(f"p{i}", 5e5 + i * step[0], 4e6 + i * step[1], i * step[2]) for i in range(5)
     }
@@ -1999,8 +2027,8 @@ def _square_pyramid(height: float = 4.0):
     The base is the axis-aligned square ``(0,0)-(2,2)`` at ``z=0`` and the apex
     sits above the base centroid at ``(1, 1, height)``. The Solid stacks the
     square base polygon under a single ``pt_`` apex layer, so it exercises the
-    ``_solid_layer_rings`` point-layer branch and the ``upper_is_pt`` apex
-    branch of ``_lateral_faces`` (triangle fan from base edges to the apex).
+    ``_solid_layer_rings`` point-layer branch and the apex-last branch
+    of ``_lateral_faces`` (triangle fan from base edges to the apex).
 
     Closed forms for the chosen base
     --------------------------------
@@ -2025,7 +2053,7 @@ def _square_pyramid(height: float = 4.0):
 
 def test_solid_volume_square_pyramid():
     # The centroid assertion exercises the apex-fan moment accumulation (the
-    # ``upper_is_pt`` triangle-fan from base edges to the apex), not just the
+    # triangle fan from base edges to the apex), not just the
     # scalar volume. For the symmetric base square ``(0,0)-(2,2)`` the centroid
     # sits over the base centre ``(1, 1)`` and a pyramid's centroid lies at 1/4
     # of the height from the base toward the apex, so z = ``height / 4``.
@@ -2061,7 +2089,7 @@ def test_solid_volume_square_pyramid_matches_wuttke():
 
 
 def test_solid_volume_pyramid_apex_first_layer_matches():
-    # The apex as the FIRST layer (nadir) exercises the lower_is_pt branch of
+    # The apex as the FIRST layer (nadir) exercises the apex-first branch of
     # _lateral_faces, the reverse-wound triangle fan. Reordering the same
     # pyramid must not change its volume or surface area.
     _, objects, pts = _square_pyramid(height=4.0)
@@ -2084,8 +2112,8 @@ def _bipyramid(half_height: float = 3.0):
     layer stack is ``(pt_ nadir, pg_ base, pt_ apex)`` — a ``[pt_, pg_, pt_]``
     pattern with point layers on **both** ends, which makes it the no-cap fan
     B-rep: :func:`_solid_brep` emits no cap faces (both end layers are points)
-    and both lateral bands are triangle fans — the ``lower_is_pt`` reverse-wound
-    fan for the nadir→base band and the ``upper_is_pt`` fan for the base→apex
+    and both lateral bands are triangle fans — the reverse-wound apex-first
+    fan for the nadir→base band and the apex-last fan for the base→apex
     band. The single-apex :func:`_square_pyramid` only ever drives one fan branch
     per Solid; this stack drives both.
 
@@ -2357,8 +2385,7 @@ def test_cylinder_cross_section_inclined_axis_horizontal_plane_is_ellipse():
     # The inclined axis (1/√2, 0, 1/√2) cut by a horizontal plane normal
     # (0,0,1): cos_theta = 1/√2 → θ = π/4 → ellipse with
     # semi_major = r / cos(π/4) = r·√2 and semi_minor = r. This pins the
-    # axis→θ interaction for a non-vertical cylinder (all existing cross-section
-    # tests use a vertical cylinder).
+    # axis→θ interaction for a non-vertical cylinder.
     cyl = _cyl("inclined", az=math.pi / 2, el=math.pi / 4)
     cs = geo.cylinder_cross_section(cyl, np.array([0.0, 0.0, 1.0]))
     assert isinstance(cs, geo.EllipseSection)
@@ -2402,7 +2429,10 @@ def test_ball_tangent_direction_non_cardinal_azimuth():
 
 def test_ball_tangent_direction_at_pole_is_zero_by_convention():
     # Straight above the centre the radius is vertical and has no bearing.
-    assert geo.ball_tangent_direction(_pt("c", 0, 0, 0.0), _pt("pole", 0, 0, 5.0)) == 0.0
+    # An offset below EPS_DISTANCE is rounding noise, not a bearing.
+    center = _pt("c", 0, 0, 0.0)
+    assert geo.ball_tangent_direction(center, _pt("pole", 0, 0, 5.0)) == 0.0
+    assert geo.ball_tangent_direction(center, _pt("near", 1e-9, -1e-9, 5.0)) == 0.0
 
 
 def test_ball_tangent_direction_rejects_coincident_point():
