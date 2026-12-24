@@ -597,7 +597,7 @@ The cascading delete and point-move-recompute logic involves the same reverse-re
 
 The package structure, stubs, entry point, and CI gate are in place. Active work proceeds in this order:
 
-1. Complete `services/geometry.py` — remaining operations: convex hull (2D + 3D), convex skull, polygon/polygon intersection, distance variants (point↔polygon, ray↔polygon, polygon↔polygon), Ball/Cylinder/Solid geometry.
+1. Complete `services/geometry.py` — remaining operations: convex skull, polygon/polygon intersection, distance variants (point↔polygon, ray↔polygon, polygon↔polygon).
 2. Complete `services/validation.py` — Ball tangent perpendicularity, sphere-surface membership, Cylinder axis-elevation guard, Solid layer-count compatibility check.
 3. Implement `services/dep_graph.py` with tests — reverse-reference graph, cascade delete and point-move-recompute traversals.
 4. Implement `services/commands.py` with tests — command protocol, ring-buffer history, all six undoable command classes.

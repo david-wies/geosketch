@@ -854,11 +854,10 @@ def vector_endpoint(origin: Point, length: float, az: float, el: float = 0.0) ->
     intentionally carries no ``math.isfinite`` guard — unlike
     :func:`horizontal_unit_vector`, which validates because it resolves a stored
     ``direction`` that may have been corrupted on deserialisation.
-    ``vector_endpoint`` takes plain scalar arguments that any future caller
-    computes locally, so the validation responsibility sits with the caller. A
-    non-finite argument propagates silently into a ``nan``/``inf`` endpoint
-    array; callers passing values from an untrusted source must check them
-    before calling.
+    ``vector_endpoint`` takes plain scalar arguments, so the validation
+    responsibility sits with the caller. A non-finite argument propagates
+    silently into a ``nan``/``inf`` endpoint array; callers passing values from
+    an untrusted source must check them before calling.
     """
     sin_az = math.sin(az)
     cos_az = math.cos(az)
@@ -997,11 +996,24 @@ def _principal_axes(centered: np.ndarray) -> tuple[int, np.ndarray]:
     return int(np.count_nonzero(extents > EPS_DISTANCE)), basis
 
 
-def _hull_polygon(point_ids: tuple[str, ...], id_factory: IDFactory) -> Polygon:
+def _hull_solid(name: str, layers: tuple[str, ...], id_factory: IDFactory) -> Solid:
+    """Mint the hull Solid with the default hull appearance."""
+    return Solid(
+        id=id_factory.next_id("so"),
+        name=name,
+        layers=layers,
+        alpha=1.0,
+        visibility=True,
+        line_color="#000000",
+        fill_color="#808080",
+    )
+
+
+def _hull_polygon(name: str, point_ids: tuple[str, ...], id_factory: IDFactory) -> Polygon:
     """Mint one hull Polygon with the default hull appearance."""
     return Polygon(
         id=id_factory.next_id("pg"),
-        name="hull_facet",
+        name=name,
         alpha=1.0,
         visibility=True,
         point_ids=point_ids,
@@ -1040,15 +1052,13 @@ def _hull_facets(
     for simplex, equation in zip(hull.simplices, hull.equations):
         tri = list(simplex)
         normal = equation[:3]
-        # Orient the triangle so its right-hand normal agrees with QHull's
-        # outward facet normal; QHull's simplex order is not itself consistent.
         # NOTE: hull facets are wound by 3-D OUTWARD NORMAL, deliberately NOT by
         # 2-D CCW (invariant #3). Do not "fix" this by running facets through
         # 2-D CCW normalization — that would corrupt the shell's orientation.
         v0, v1, v2 = (coords[tri[0]], coords[tri[1]], coords[tri[2]])
         if float(np.dot(np.cross(v1 - v0, v2 - v0), normal)) < 0.0:
             tri = [tri[0], tri[2], tri[1]]
-        facets.append(_hull_polygon(tuple(ids[i] for i in tri), id_factory))
+        facets.append(_hull_polygon("hull_facet", tuple(ids[i] for i in tri), id_factory))
     return facets
 
 
@@ -1080,14 +1090,10 @@ def convex_hull_3d(
     ``docs/implementation-design.md`` §13.12):
     the number of facets is unknown until QHull runs, so the function takes an
     :class:`~geometry.utils.id_factory.IDFactory` and calls ``next_id`` for the
-    Solid (``so``) and each facet Polygon (``pg``). Any future caller passes its
-    ``project.id_factory``.
+    Solid (``so``) and each facet Polygon (``pg``). The command layer passes
+    its ``project.id_factory``.
 
-    Facet triangles are wound so their right-hand normal matches the outward
-    normal QHull reports in ``hull.equations`` — consistent outward orientation
-    across the shell. Orientation relies on QHull's convention that the
-    ``hull.equations`` plane normals point **outward** from the hull interior;
-    the facet winding is derived from those normals.
+    Facet triangles are wound so their right-hand normal points out of the hull.
 
     Coplanar fallback (design doc ``docs/implementation-design.md`` §13.7):
     coplanarity is detected up front from the rank of the mean-centred
@@ -1168,19 +1174,8 @@ def convex_hull_3d(
 
     facets = _hull_facets(hull, coords, ids, id_factory)
 
-    return (
-        Solid(
-            id=id_factory.next_id("so"),
-            name="Convex Hull 3D",
-            alpha=1.0,
-            visibility=True,
-            layers=tuple(f.id for f in facets),
-            line_color="#000000",
-            fill_color="#808080",
-        ),
-        facets,
-        HullFallback.NONE,
-    )
+    solid = _hull_solid("Convex Hull 3D", tuple(f.id for f in facets), id_factory)
+    return solid, facets, HullFallback.NONE
 
 
 def _flat_hull_solid(
@@ -1222,20 +1217,12 @@ def _flat_hull_solid(
         flat = ConvexHull(coords @ plane_axes.T)
     except QhullError as exc:
         raise ValueError("convex_hull_3d: input points are collinear; no hull exists") from exc
-    polygon = _hull_polygon(tuple(ids[i] for i in flat.vertices), id_factory)
-    solid = Solid(
-        id=id_factory.next_id("so"),
-        name="Convex Hull 3D (degenerate)",
-        alpha=1.0,
-        visibility=True,
-        # The same polygon ID twice, on purpose: identical layers give zero
-        # extent. The object store / cascading delete must therefore tolerate a
-        # layer ID appearing more than once within a single Solid.
-        layers=(polygon.id, polygon.id),
-        line_color="#000000",
-        fill_color="#808080",
-    )
-    return solid, [polygon]
+    polygon = _hull_polygon("hull_polygon", tuple(ids[i] for i in flat.vertices), id_factory)
+    # The same polygon ID twice, on purpose: identical layers give zero extent. The
+    # object store / cascading delete must therefore tolerate a layer ID appearing
+    # more than once within a single Solid.
+    layers = (polygon.id, polygon.id)
+    return _hull_solid("Convex Hull 3D (degenerate)", layers, id_factory), [polygon]
 
 
 # ---------------------------------------------------------------------------
@@ -1813,8 +1800,11 @@ def _face_area_vector(face: Sequence[np.ndarray]) -> np.ndarray:
     return 0.5 * np.cross(fan[1:-1], fan[2:]).sum(axis=0)
 
 
-def _cap_area(face: Sequence[np.ndarray]) -> float:
-    """Area of a cap face; exact for any planar ring, convex or concave."""
+def _planar_area(face: Sequence[np.ndarray]) -> float:
+    """Area of a planar face, convex or concave.
+
+    A non-planar ring yields its area projected onto its mean plane.
+    """
     return float(np.linalg.norm(_face_area_vector(face)))
 
 
@@ -1826,7 +1816,7 @@ def _lateral_area(face: Sequence[np.ndarray]) -> float:
     :func:`solid_volume_centroid` integrates, so area and volume describe one
     surface.
     """
-    return sum(_cap_area((face[0], b, c)) for b, c in itertools.pairwise(face[1:]))
+    return sum(_planar_area((face[0], b, c)) for b, c in itertools.pairwise(face[1:]))
 
 
 def solid_volume_centroid(
@@ -1943,5 +1933,5 @@ def solid_total_surface_area(
     """
     caps, laterals = _solid_brep(solid, objects, points)
     return np.float64(
-        sum(_cap_area(face) for face in caps) + sum(_lateral_area(face) for face in laterals)
+        sum(_planar_area(face) for face in caps) + sum(_lateral_area(face) for face in laterals)
     )

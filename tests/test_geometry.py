@@ -1588,6 +1588,31 @@ def test_solid_multi_layer_concave_prism():
     assert geo.solid_total_surface_area(solid, objects, pts) == pytest.approx(8.0 * 4.0 + 2 * 3.0)
 
 
+@pytest.mark.parametrize(
+    ("apex_z", "centroid_z"), [(6.0, 2.0625), (-3.0, 0.9375)], ids=["roof", "nadir"]
+)
+def test_solid_prism_with_point_end_layer(apex_z, centroid_z):
+    # A 2 × 2 × 3 prism (volume 12) with a pyramid of height 3 (volume 4) on its
+    # top or bottom. The second ring is stored from another corner, so the fan must
+    # use the matched ring that the neighbouring band uses.
+    low, up = _square(0.0, 2.0), _square(3.0, 2.0)
+    _, objects, pts = _stack(low, up[2:] + up[:2])
+    pts["pt_end"] = _pt("pt_end", 1, 1, apex_z)
+    layers = ("pg_0", "pg_1", "pt_end") if apex_z > 0 else ("pt_end", "pg_0", "pg_1")
+    solid = _solid(layers)
+    volume, centroid = geo.solid_volume_centroid(solid, objects, pts)
+    assert volume == pytest.approx(16.0)
+    assert centroid == pytest.approx([1.0, 1.0, centroid_z])
+    _assert_closed_outward_shell(solid, objects, pts)
+
+
+def test_solid_layer_resolving_to_non_polygon_raises():
+    solid, objects, pts = _unit_cube()
+    objects["pg_1"] = _cyl("vertical")
+    with pytest.raises(ValueError, match="pg_1"):
+        geo.solid_volume_centroid(solid, objects, pts)
+
+
 def test_solid_middle_layer_shapes_the_volume():
     # Square layers of side 1, 3, 1 (centred, one metre apart): two frusta of
     # volume (1 + 9 + 3)/3 each.
@@ -2432,7 +2457,9 @@ def test_ball_tangent_direction_at_pole_is_zero_by_convention():
     # An offset below EPS_DISTANCE is rounding noise, not a bearing.
     center = _pt("c", 0, 0, 0.0)
     assert geo.ball_tangent_direction(center, _pt("pole", 0, 0, 5.0)) == 0.0
-    assert geo.ball_tangent_direction(center, _pt("near", 1e-9, -1e-9, 5.0)) == 0.0
+    assert geo.ball_tangent_direction(center, _pt("near", 5e-7, 0, 5.0)) == 0.0
+    beyond = geo.ball_tangent_direction(center, _pt("beyond", 2e-6, 0, 5.0))
+    assert beyond == pytest.approx(math.pi / 2)
 
 
 def test_ball_tangent_direction_rejects_coincident_point():

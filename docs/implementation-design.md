@@ -453,7 +453,7 @@ def _xyz(point: Point) -> np.ndarray:
 
 **`convex_hull(polygon, points, new_id)`** — operates on `(E, N)` only. Raises `ValueError` for non-finite coordinates.
 
-**`tangent_direction(center, point)`** — unchanged. Circle tangent is 2D and horizontal; it calls the existing `distance()` which now uses 3D. The zero-radius guard `distance(center, point) < EPS_DISTANCE` still works correctly because the 3D distance to a coincident point is also zero.
+**`tangent_direction(center, point)`** — unchanged. Circle tangent is 2D and horizontal, so its zero-radius guard compares the horizontal offset (not the 3D `distance()`) with `EPS_DISTANCE`.
 
 #### 5.1.2 New functions
 
@@ -503,7 +503,7 @@ def convex_hull_3d(
     Raises
     ------
     ValueError
-        If fewer than 4 distinct points are given, a point ID is missing, a coordinate is
+        If fewer than 4 distinct point IDs are given, a point ID is missing, a coordinate is
         non-finite, or all points are collinear.
     """
 
