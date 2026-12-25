@@ -24,11 +24,13 @@ not depend on floating-point noise beyond a tight tolerance.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
 
 from geometry.models.ball import Ball
 from geometry.models.circle import Circle
+from geometry.models.common import GeoObject
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.models.solid import Solid
@@ -50,7 +52,7 @@ _LINE = "#000000"
 _FILL = "#cccccc"
 
 
-def _envelope(pid: str, name: str | None = None) -> dict[str, object]:
+def _envelope(pid: str, name: str | None = None) -> dict[str, Any]:
     """Shared ``GeoObject`` envelope kwargs (id, name, alpha, visibility)."""
     return {"id": pid, "name": name or pid, "alpha": 1.0, "visibility": True}
 
@@ -613,12 +615,12 @@ def test_positive_radius_rejects_non_finite(bad):
 # ---------------------------------------------------------------------------
 
 
-def _solid_objects() -> dict[str, object]:
+def _solid_objects() -> dict[str, GeoObject]:
     """Two polygons and a point, the building blocks for the solid-layer tests."""
     pts_a, poly_a = _square("a")
     pts_b, poly_b = _square("b")
     apex = _pt("pt_apex", 1, 1, 5.0)
-    objects: dict[str, object] = {"pg_a": poly_a, "pg_b": poly_b, "pt_apex": apex}
+    objects: dict[str, GeoObject] = {"pg_a": poly_a, "pg_b": poly_b, "pt_apex": apex}
     # Resolve the polygons' own vertices too so the lookup is self-consistent,
     # though validate_solid_layers only inspects the layer IDs themselves.
     objects.update(pts_a)

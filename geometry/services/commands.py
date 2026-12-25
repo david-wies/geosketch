@@ -75,10 +75,12 @@ import dataclasses
 import logging
 import math
 from collections import deque
-from collections.abc import Sequence
-from typing import Any, Protocol, cast, runtime_checkable
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol, runtime_checkable
 
 from geometry.models import GeoObject
+from geometry.models.ball import Ball
+from geometry.models.circle import Circle
 from geometry.models.common import DirectionMode
 from geometry.models.line import Line
 from geometry.models.point import Point
@@ -155,6 +157,22 @@ def _require(objects: dict[str, GeoObject], obj_id: str, cmd_name: str) -> GeoOb
         return objects[obj_id]
     except KeyError as exc:
         raise KeyError(f"{cmd_name}: no object with id {obj_id!r} in the store") from exc
+
+
+def _point_at(store: Mapping[str, GeoObject], point_id: str) -> Point:
+    """Return the :class:`Point` stored under ``point_id``.
+
+    Raises
+    ------
+    KeyError
+        If ``point_id`` is absent from ``store``.
+    TypeError
+        If the stored object is not a Point.
+    """
+    obj = store[point_id]
+    if not isinstance(obj, Point):
+        raise TypeError(f"object {point_id!r} is a {type(obj).__name__}, not a Point")
+    return obj
 
 
 def _require_finite_move(
@@ -1027,9 +1045,10 @@ class MovePointCommand:
                 # A structural inconsistency rather than invalid geometry: the
                 # dependent names a store id (an endpoint, a circle center) that
                 # is absent, so ``_recompute_dependent`` raises ``KeyError``; or
-                # it resolves a field on a missing/malformed object, raising
-                # ``AttributeError``; or a malformed dependent yields a value of
-                # the wrong type to a geometry helper, raising ``TypeError``.
+                # it resolves a field on a malformed object, raising
+                # ``AttributeError``; or it names an object of the wrong type, or
+                # yields a value of the wrong type to a geometry helper, raising
+                # ``TypeError``.
                 # None of these is a user-rejectable geometry error, so surface
                 # them all as a ``RuntimeError`` naming the move and the
                 # offending dependent, chained from the original exception.
@@ -1087,8 +1106,8 @@ class MovePointCommand:
         """
         result = copy.deepcopy(obj)
         if isinstance(result, Line):
-            pa = cast(Point, store[result.point_a_id])
-            pb = cast(Point, store[result.point_b_id])
+            pa = _point_at(store, result.point_a_id)
+            pb = _point_at(store, result.point_b_id)
             az = float(_azimuth(pa, pb))
             result.direction = MovePointCommand._directed_value(az, result.direction_mode)
             result.elevation = float(_elevation(pa, pb))
@@ -1096,8 +1115,8 @@ class MovePointCommand:
             # Length+Direction vectors (endpoint_id is None) translate with the
             # origin and store no point-derived geometry, so leave them as-is.
             if result.endpoint_id is not None:
-                origin = store[result.origin_id]
-                endpoint = store[result.endpoint_id]
+                origin = _point_at(store, result.origin_id)
+                endpoint = _point_at(store, result.endpoint_id)
                 az = float(_azimuth(origin, endpoint))
                 result.direction = MovePointCommand._directed_value(az, result.direction_mode)
                 result.elevation = float(_elevation(origin, endpoint))
@@ -1117,8 +1136,12 @@ class MovePointCommand:
                     )
         elif isinstance(result, Tangent):
             shape = store[result.shape_id]
-            center = store[shape.center_id]
-            point = store[result.point_id]
+            if not isinstance(shape, (Circle, Ball)):
+                raise TypeError(
+                    f"object {result.shape_id!r} is a {type(shape).__name__}, not a Circle or Ball"
+                )
+            center = _point_at(store, shape.center_id)
+            point = _point_at(store, result.point_id)
             az = float(_tangent_direction(center, point))
             result.direction = MovePointCommand._directed_value(az, result.direction_mode)
             # elevation is deliberately not recomputed (see method docstring).
@@ -1132,7 +1155,8 @@ class MovePointCommand:
             # command's job (MVP.md:1073, restored on undo per MVP.md:1089) —
             # so a coordinate move only touches is_convex. Do not "fix" this to
             # call the polygon validators here.
-            result.is_convex = bool(_is_convex(result, store))
+            vertices = {pid: _point_at(store, pid) for pid in result.point_ids}
+            result.is_convex = bool(_is_convex(result, vertices))
         # Ray / Circle / Ball / Cylinder / Solid: unchanged copy.
         return result
 
@@ -1261,22 +1285,25 @@ class ModifyPolygonVerticesCommand:
         # otherwise leak a bare ``KeyError`` and a non-Point id an ``AttributeError``
         # out of ``_signed_area``/``_is_convex``. (The polygon target itself is
         # type-guarded above; this guards the vertices it points at.)
+        vertices: dict[str, Point] = {}
         for pid in after.point_ids:
             validation.validate_reference_exists(pid, objects)
-            if not isinstance(objects[pid], Point):
+            vertex = objects[pid]
+            if not isinstance(vertex, Point):
                 raise TypeError(
                     f"ModifyPolygonVerticesCommand: vertex {pid!r} is a "
-                    f"{type(objects[pid]).__name__}, not a Point (polygon {polygon_id!r})"
+                    f"{type(vertex).__name__}, not a Point (polygon {polygon_id!r})"
                 )
+            vertices[pid] = vertex
         # Mirror the polygon creation path: reject degeneracy, reorder CCW,
         # validate simplicity, then cache convexity — all before any mutation,
         # so a rejected edit never enters history. (CLAUDE.md §3, spec/MVP.md.)
-        validation.validate_polygon_non_degenerate(after, objects)
-        if float(_signed_area(after, objects)) < 0.0:
+        validation.validate_polygon_non_degenerate(after, vertices)
+        if float(_signed_area(after, vertices)) < 0.0:
             # Negative signed area == clockwise; reverse to store CCW.
             after.point_ids = tuple(reversed(after.point_ids))
-        validation.validate_polygon_simple(after, objects)
-        after.is_convex = bool(_is_convex(after, objects))
+        validation.validate_polygon_simple(after, vertices)
+        after.is_convex = bool(_is_convex(after, vertices))
         self._before = before
         self._after = after
         self.description = f"Edit vertices of '{before.name}'"

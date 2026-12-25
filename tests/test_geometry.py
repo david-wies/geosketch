@@ -41,7 +41,9 @@ from __future__ import annotations
 import logging
 import math
 from collections import Counter
+from collections.abc import Sequence
 from types import SimpleNamespace
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -76,13 +78,13 @@ def _pt(pid: str, easting: float, northing: float, altitude: float = 0.0) -> Poi
     )
 
 
-def _poly(pid: str, point_ids: tuple[str, ...], name: str = "poly") -> Polygon:
+def _poly(pid: str, point_ids: Sequence[str], name: str = "poly") -> Polygon:
     return Polygon(
         id=pid,
         name=name,
         alpha=1.0,
         visibility=True,
-        point_ids=point_ids,
+        point_ids=tuple(point_ids),
         is_convex=False,
         line_color="#000000",
         fill_color="#cccccc",
@@ -952,6 +954,7 @@ def test_three_point_reversed_order_is_explementary_and_negated():
     last = _pt("c", 10, 0, 8.0)
     az, el = geo.three_point_azimuth_elevation(first, vertex, last)
     az_rev, el_rev = geo.three_point_azimuth_elevation(last, vertex, first)
+    assert az is not None
     assert az_rev == pytest.approx(2 * math.pi - az)
     assert el_rev == pytest.approx(-el)
 
@@ -1078,7 +1081,7 @@ def test_three_point_both_arms_vertical_positive_pi_elevation():
 
 
 def _cyl(
-    axis_mode: str,
+    axis_mode: Literal["vertical", "inclined"],
     az: float = 0.0,
     el: float = math.pi / 2,
     radius: float = 2.0,
