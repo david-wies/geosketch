@@ -50,14 +50,13 @@ from scipy.spatial import QhullError  # pylint: disable=no-name-in-module
 
 from geometry.models.common import DirectionMode, DirectionUnits
 from geometry.models.cylinder import Cylinder
-from geometry.models.line import Line
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.models.solid import Solid
 from geometry.services import geometry as geo
 from geometry.utils.constants import EPS_DISTANCE, EPS_VOLUME
 from geometry.utils.id_factory import IDFactory
-from tests.builders import elevated_kwargs as _elevated_kwargs
+from tests.builders import line as _line
 from tests.builders import poly as _poly
 from tests.builders import pt as _pt
 from tests.builders import ray as _ray
@@ -65,10 +64,6 @@ from tests.builders import ray as _ray
 # ---------------------------------------------------------------------------
 # builders
 # ---------------------------------------------------------------------------
-
-
-def _line(pid: str, a_id: str, b_id: str) -> Line:
-    return Line(id=pid, name=pid, point_a_id=a_id, point_b_id=b_id, **_elevated_kwargs())
 
 
 def _unit_square(prefix: str = "s") -> tuple[dict[str, Point], Polygon]:
@@ -457,9 +452,8 @@ def test_line_polygon_through_vertices_dedups_to_two():
 
 
 def test_line_polygon_collinear_with_edge_returns_overlap_endpoints():
-    # Line collinear with the bottom edge y=0 of the square. The extended line
-    # overlaps that edge, so shapely returns a LineString; _collect_points must
-    # keep the shared edge endpoints (0,0) and (2,0), deduped.
+    # Line collinear with the bottom edge y=0 of the square: the crossings are
+    # that edge's endpoints (0,0) and (2,0).
     pts, poly = _unit_square()
     pts["e0"] = _pt("e0", -1, 0)
     pts["e1"] = _pt("e1", 3, 0)
@@ -505,9 +499,75 @@ def test_line_polygon_zero_length_line_returns_empty():
     assert not geo.line_polygon_intersections(line, poly, pts)
 
 
+@pytest.mark.parametrize(
+    ("ring", "moved", "through", "expected"),
+    [
+        ([(0, 0), (5, 2), (18, 16), (6, 20)], (28, 26), [(0, 0), (-6, 12)], [(0, 0)]),
+        (
+            [(0, 0), (30, 10), (25, 40), (-5, 30)],
+            (45, 45),
+            [(0, 0), (30, 10)],
+            [(0, 0), (30, 10)],
+        ),
+    ],
+    ids=["touches-corner", "follows-edge"],
+)
+def test_line_polygon_crossings_ignore_unrelated_vertices(ring, moved, through, expected):
+    origin = np.array([500_000.0, 4_500_000.0])
+    for third in (ring[2], moved):
+        coords = [*ring[:2], third, ring[3], *through]
+        pts = {f"pt_{i:03d}": _pt(f"pt_{i:03d}", *(origin + c)) for i, c in enumerate(coords, 1)}
+        polygon = _poly("pg_001", ["pt_001", "pt_002", "pt_003", "pt_004"])
+        result = geo.line_polygon_intersections(_line("ln_001", "pt_005", "pt_006"), polygon, pts)
+        assert np.array(result) - origin == pytest.approx(np.array(expected, float), abs=1e-6)
+
+
 # ---------------------------------------------------------------------------
 # polygon-polygon intersection
 # ---------------------------------------------------------------------------
+
+
+def test_intersection_crossings_dispatches_by_type():
+    pts, square = _unit_square("a")
+    for i, (east, north) in enumerate([(-1, 1), (3, 1), (1, -1), (1, 3), (0, 5), (2, 5)]):
+        pts[f"l{i}"] = _pt(f"l{i}", east, north)
+    for i, (east, north) in enumerate([(1, 1), (3, 1), (3, 3), (1, 3)]):
+        pts[f"b{i}"] = _pt(f"b{i}", east, north)
+    across, up, parallel = _line("ln", "l0", "l1"), _line("lu", "l2", "l3"), _line("lp", "l4", "l5")
+    other = _poly("pg_b", ["b0", "b1", "b2", "b3"])
+
+    def crossings(parent_a, parent_b):
+        return [tuple(p) for p in geo.intersection_crossings(parent_a, parent_b, pts)]
+
+    assert crossings(across, up) == [(1.0, 1.0)]
+    assert not crossings(across, parallel)
+    assert crossings(across, square) == crossings(square, across) == [(0.0, 1.0), (2.0, 1.0)]
+    expected = [tuple(p) for p in geo.polygon_polygon_intersections(square, other, pts)]
+    assert len(expected) == 2
+    assert crossings(square, other) == expected
+
+
+def test_intersection_crossings_rejects_other_types():
+    pts, square = _unit_square()
+    with pytest.raises(TypeError, match="Ray"):
+        geo.intersection_crossings(_ray("ry", "s0", 0.0), square, pts)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        ([(0, 0), (10, 0)], [(1, 0), (11, 0)], [0, 1]),
+        ([(0, 0), (4, 0)], [(3, 0), (100, 0)], [0, 1]),  # smallest total, not nearest first
+        ([(0, 0), (10, 0)], [(9, 0)], [None, 0]),  # one crossing left
+        ([(0, 0)], [(50, 0), (1, 0)], [1]),  # an extra crossing is ignored
+        ([(0, 0), (1, 1)], [], [None, None]),
+        ([], [(1, 0)], []),
+    ],
+)
+def test_match_crossings(old, new, expected):
+    old_crossings = [np.array(p, float) for p in old]
+    new_crossings = [np.array(p, float) for p in new]
+    assert geo.match_crossings(old_crossings, new_crossings) == expected
 
 
 def test_polygon_polygon_intersections():
