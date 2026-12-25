@@ -40,6 +40,7 @@ reads as a self-contained scene.
 
 import math
 from collections.abc import Sequence
+from typing import get_args
 
 import pytest
 
@@ -58,6 +59,7 @@ from geometry.models import (
     Tangent,
     Vector,
 )
+from geometry.models.common import ObjectType
 from geometry.services.commands import (
     MAX_HISTORY,
     REFERENCE_FIELDS,
@@ -71,6 +73,7 @@ from geometry.services.commands import (
     MovePointCommand,
 )
 from geometry.services.dep_graph import DependencyGraph
+from geometry.services.geometry import HullFallback, convex_hull_3d
 from geometry.utils.events import (
     HISTORY_CHANGED,
     OBJECT_CREATED,
@@ -79,6 +82,7 @@ from geometry.utils.events import (
     PROJECT_LOADED,
     EventBus,
 )
+from geometry.utils.id_factory import IDFactory
 
 # ---------------------------------------------------------------------------
 # Model builders. Each factory fills the display envelope and direction
@@ -705,18 +709,7 @@ def _create_round_trip_scene(kind: str) -> tuple[Sequence[GeoObject], GeoObject,
     return prereqs, target, frozenset(edges)
 
 
-_ALL_KINDS = (
-    "point",
-    "line",
-    "polygon",
-    "ray",
-    "vector",
-    "circle",
-    "ball",
-    "cylinder",
-    "solid",
-    "tangent",
-)
+_ALL_KINDS = get_args(ObjectType)
 
 
 @pytest.mark.parametrize("kind", _ALL_KINDS)
@@ -831,6 +824,67 @@ def test_cascade_delete_leaf_removes_only_itself():
     assert "pg_001" in objects
     cmd.undo()
     assert "ln_001" in objects
+
+
+def _flat_hull_scene() -> tuple[dict, DependencyGraph, Solid, Polygon]:
+    """Run ``convex_hull_3d`` on four coplanar points and register the whole result.
+
+    The real producer is used so the test follows whatever shape the coplanar
+    fallback actually emits: one hull Polygon listed twice in ``Solid.layers``.
+    """
+    corners = ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0))
+    points = {
+        f"pt_{i:03d}": make_point(f"pt_{i:03d}", e, n, 5.0) for i, (e, n) in enumerate(corners, 1)
+    }
+    solid, facets, fallback = convex_hull_3d(points, list(points), IDFactory())
+    assert fallback is HullFallback.COPLANAR
+    (polygon,) = facets
+    assert solid.layers == (polygon.id, polygon.id)
+
+    objects: dict = {**points, polygon.id: polygon, solid.id: solid}
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    return objects, graph, solid, polygon
+
+
+@pytest.mark.parametrize("delete_vertex", [False, True], ids=["polygon", "vertex-point"])
+def test_cascade_delete_flat_hull_solid_drops_both_layer_copies_and_restores(delete_vertex: bool):
+    # Issue #81: a layer ID that appears twice must leave nothing dangling,
+    # whether the polygon is deleted directly or reached through one of its
+    # vertices.
+    objects, graph, solid, polygon = _flat_hull_scene()
+    before = dict(objects)
+    root_id = polygon.point_ids[0] if delete_vertex else polygon.id
+    removed = {root_id, polygon.id, solid.id}
+    bus = EventBus()
+    counter = _EventCounter()
+    counter.subscribe_all(bus)
+    history = CommandHistory(bus)
+
+    def assert_deleted() -> None:
+        assert set(objects) == set(before) - removed
+        for gone in removed:
+            assert not graph.is_registered(gone)
+        for survivor in objects:
+            assert not graph.dependents_of(survivor) & removed
+        graph._test_only_assert_consistent()  # pylint: disable=protected-access
+
+    history.push(CascadeDeleteCommand(objects, graph, bus, root_id))
+    assert_deleted()
+    # Each removed ID is announced once, despite the Solid naming the polygon twice.
+    assert sorted(counter.deleted[-1]) == sorted(removed)
+
+    history.undo()
+    assert objects == before
+    assert objects[solid.id] is solid
+    assert solid.layers == (polygon.id, polygon.id)  # both entries, not deduplicated
+    assert graph._test_only_dep_ids_of(solid.id) == {polygon.id}  # pylint: disable=protected-access
+    assert graph.dependents_of(polygon.id) == {solid.id}
+    graph._test_only_assert_consistent()  # pylint: disable=protected-access
+
+    history.redo()
+    assert_deleted()
 
 
 def test_cascade_delete_description_captured_before_do():
