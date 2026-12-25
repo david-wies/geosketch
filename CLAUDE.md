@@ -137,6 +137,8 @@ When a PR includes a **Test Plan** section (a checklist of test steps), **execut
 
 **Verifying prior review issues is always done by reading the actual files** — never by relying on commit messages, PR comment text, or agent reports alone. For each previously raised issue, read the relevant file and line(s) to confirm the fix is present. Grepping for a function name does not count; read the body. Claiming an issue is resolved without file-level evidence is not acceptable.
 
+**Review agents:** launch `pr-review-toolkit:comment-analyzer` and `pr-review-toolkit:pr-test-analyzer` with `model: sonnet`.
+
 ### Issue implementation
 When implementing an issue that contains **Acceptance Criteria** and/or a **Definition of Done**, treat each item as a gate:
 1. After finishing implementation, go through every Acceptance Criterion and every Definition of Done item one by one and verify it is satisfied.
@@ -153,6 +155,10 @@ When implementing an issue that contains **Acceptance Criteria** and/or a **Defi
 4. Do not push directly to `main` or use `git push origin main`.
 
 Branch naming convention: `<type>/<kebab-description>` where type is one of `feat`, `fix`, `refactor`, `docs`, `chore`, `test`.
+
+**Never rewrite history unless the user explicitly instructs it.** That rules out `git rebase`, `git commit --amend` on pushed commits, squashing, `git reset` of published commits, and `git push --force` / `--force-with-lease`. Review follow-ups land as new commits on top of the branch. Dependabot rebasing its own branches is fine.
+
+**Merge a PR only when asked, and load the `merge-pr` skill first.** Use a merge commit pinned to the reviewed head (`gh pr merge <N> --merge --match-head-commit <sha>`), never a squash or rebase merge. CI must pass on the PR's current head before any merge, however the request is worded: "merge it" or "finish up" means merge once CI is green. A passing local gate does not replace CI.
 
 ## `.github/` directory — what's actually loaded
 
