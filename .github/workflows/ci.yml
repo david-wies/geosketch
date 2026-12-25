@@ -48,6 +48,9 @@ jobs:
       - name: Lint (pylint)
         run: pylint $(git ls-files '*.py')
 
+      - name: Type check (pyright)
+        run: pyright
+
       - name: Test (pytest)
         run: pytest --tb=short || { code=$?; [ $code -eq 5 ] && echo "No tests collected." || exit $code; }
 
