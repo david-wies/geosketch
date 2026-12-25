@@ -48,11 +48,14 @@ jobs:
       - name: Lint (pylint)
         run: pylint $(git ls-files '*.py')
 
+      - name: Lint (yamllint)
+        run: yamllint --strict .
+
       - name: Type check (pyright)
         run: pyright
 
       - name: Test (pytest)
-        run: pytest --tb=short || { code=$?; [ $code -eq 5 ] && echo "No tests collected." || exit $code; }
+        run: pytest --cov --tb=short
 
   # Separate from lint-and-test, which scripts/check.sh mirrors step for step.
   # Mirrors the build and smoke-test steps in release.yml, so a packaging break
@@ -91,5 +94,5 @@ jobs:
           python -m venv /tmp/smoke
           /tmp/smoke/bin/pip install dist/*.whl
           cd /tmp  # so the checkout cannot stand in for the installed package
-          /tmp/smoke/bin/python -c "import geometry, geometry.models, geometry.services.geometry; print('import geometry subpackages OK')"
+          /tmp/smoke/bin/python -c "import geometry.models, geometry.services.geometry; print('import OK')"
           /tmp/smoke/bin/geosketch

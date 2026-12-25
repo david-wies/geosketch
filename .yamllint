@@ -1,0 +1,17 @@
+# Rules for `yamllint --strict .`, which runs in check.sh, ci.yml and release.yml.
+extends: default
+
+rules:
+  # Our YAML files omit the leading `---`.
+  document-start: disable
+  # GitHub Actions uses a bare `on:` key, which this rule misreads as a boolean.
+  # Values such as yes/no are still checked.
+  truthy:
+    check-keys: false
+  # Pinned action references and shell one-liners run past the default 80.
+  line-length:
+    max: 120
+
+ignore: |
+  .venv/
+  .claude/

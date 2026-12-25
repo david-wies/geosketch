@@ -39,7 +39,7 @@ python -m geometry
 ## Development
 
 ```bash
-# All CI checks: lint, format, pylint, pyright, tests
+# All CI checks: lint, format, pylint, yamllint, pyright, tests with coverage
 ./scripts/check.sh
 
 # Tests only

@@ -47,6 +47,8 @@ Do **not** add headers to `.md`, `.toml`, `.drawio`, `.json`, or other non-code 
 
 When adding a third-party dependency, verify it carries a license compatible with Apache 2.0 (permissive licenses — MIT, BSD, Apache 2.0 — are fine; GPL is not). Note any compatibility checks here if a non-obvious dependency is added.
 
+- `pylint` (GPL-2.0-or-later) and `yamllint` (GPL-3.0-or-later) are development tools only: they run as separate programs, are never imported by `geometry/`, and are not in the wheel. Keep them out of `requirements.txt` and `[project] dependencies`.
+
 ## Repository status
 
 The foundation layers are implemented and tested: `models/`, `utils/`, and in `services/` the `geometry`, `validation`, `commands` and `dep_graph` modules (`geometry` still lacks convex skull and a few measurements). Still empty stubs: `project.py`, `services/render.py`, `canvas/`, `ui/` and `persistence/`. The entry point is wired and runnable but only prints a placeholder (`geometry/__main__.py`).
@@ -76,23 +78,24 @@ Inline comments follow the normal rule: only when the WHY is non-obvious.
 
 ## Environment + common commands
 
-The project has a Python 3.14 virtualenv at `.venv/` (gitignored). Dependencies are pinned in `requirements.txt` (runtime) and `requirements-dev.txt` (adds `ruff`, `pytest`, `pylint`, `pyright`, and `flake8`). Note that `flake8` is installed/available but is **not** one of the five CI gate checks described below — the gate runs `ruff check`, `ruff format --check`, `pylint`, `pyright`, and `pytest` only (see the list below). Activate it before running anything:
+The project has a Python 3.14 virtualenv at `.venv/` (gitignored). Dependencies are pinned in `requirements.txt` (runtime) and `requirements-dev.txt` (adds `ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, and `flake8`). Note that `flake8` is installed/available but is **not** one of the six CI gate checks listed below. Activate it before running anything:
 
 ```bash
 source .venv/bin/activate          # or: .venv/bin/python <cmd>
 ```
 
-- **`./scripts/check.sh` — run the full CI gate locally. Run this before every commit/push.** It mirrors the `lint-and-test` job in `.github/workflows/ci.yml` step-for-step and in order. The same five checks are mirrored **a third time** in `.github/workflows/release.yml` (run before building a release artifact). Keep all three in lockstep — `check.sh`, `ci.yml`, and `release.yml` — if one changes, change the others. **One deliberate divergence:** the `release.yml` copy is stricter on `pytest` exit code 5 (no tests collected) — it *fails* the release rather than passing, so a wheel never ships unverified. `check.sh`/`ci.yml` treat exit 5 as success.
+- **`./scripts/check.sh` — run the full CI gate locally. Run this before every commit/push.** It mirrors the `lint-and-test` job in `.github/workflows/ci.yml` step-for-step and in order. The same six checks are mirrored **a third time** in `.github/workflows/release.yml` (run before building a release artifact). Keep all three in lockstep — `check.sh`, `ci.yml`, and `release.yml` — if one changes, change the others.
 - `python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-dev.txt` — recreate the venv from scratch (e.g. on a fresh clone). Use the **venv's own pip** (`.venv/bin/python -m pip`), not the system pip — system pip on Debian redirects `--prefix` installs to a `local/` subdirectory and skips entry-point script creation.
 - `.venv/bin/python spec/design/_generate_drawio.py` — regenerate `spec/design/geometry-app-ui-ux.drawio` from the Python source. Run this whenever you change the generator; never hand-edit the drawio XML.
 
-The `lint-and-test` CI job runs **five** checks, all of which must pass (any one failing fails the build). `scripts/check.sh` runs them in this exact order:
+The `lint-and-test` CI job runs **six** checks, all of which must pass (any one failing fails the build). `scripts/check.sh` runs them in this exact order:
 
-1. `.venv/bin/ruff check .` — lint.
+1. `.venv/bin/ruff check .` — lint. Rule families are listed in `[tool.ruff.lint]` in `pyproject.toml`.
 2. `.venv/bin/ruff format --check .` — formatting is verified, not applied. Run `.venv/bin/ruff format .` first to apply it.
 3. `.venv/bin/pylint $(git ls-files '*.py')` — runs over **every tracked `.py` file** with no `--fail-under`, so *any* message (including refactor/convention messages like `duplicate-code` across test files) fails CI. Lint config lives under `[tool.pylint.*]` in `pyproject.toml`.
-4. `.venv/bin/pyright --pythonpath .venv/bin/python` — type check in `standard` mode. Pyright is the engine behind Pylance; both read `[tool.pyright]` in `pyproject.toml`. Do not exempt files or switch rules off there; suppress a deliberate error with a one-line `# pyright: ignore[<rule>]`.
-5. `.venv/bin/pytest` — run tests.
+4. `.venv/bin/yamllint --strict .` — YAML lint. Rules live in `.yamllint`; `--strict` makes warnings fail too.
+5. `.venv/bin/pyright --pythonpath .venv/bin/python` — type check in `standard` mode. Pyright is the engine behind Pylance; both read `[tool.pyright]` in `pyproject.toml`. Do not exempt files or switch rules off there; suppress a deliberate error with a one-line `# pyright: ignore[<rule>]`.
+6. `.venv/bin/pytest --cov` — run tests and fail if coverage of `geometry/` drops below `fail_under` in `[tool.coverage.report]`. Plain `pytest` skips the coverage check.
 
 A second CI job, `build-wheel`, builds the wheel, checks that it contains only `geometry/`, installs it and runs `geosketch`. It is deliberately not part of `check.sh`; it mirrors the build and smoke-test steps in `release.yml`, so change those two together. Packages are listed explicitly in `pyproject.toml` (`[tool.setuptools.packages.find]`).
 
