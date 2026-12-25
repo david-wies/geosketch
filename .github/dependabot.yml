@@ -23,6 +23,7 @@ updates:
         patterns:
           - "ruff"
           - "pylint"
+          - "pyright"
           - "pytest"
           - "flake8"
 
