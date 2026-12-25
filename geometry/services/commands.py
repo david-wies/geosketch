@@ -311,6 +311,12 @@ REFERENCE_FIELDS = frozenset(
 )
 
 
+#: Point coordinates. :class:`ModifyObjectCommand` rejects them because it neither
+#: recomputes the dependents nor checks for lost intersections;
+#: :class:`MovePointCommand` does both.
+_COORDINATE_FIELDS = frozenset({"easting", "northing", "altitude"})
+
+
 @runtime_checkable
 class Command(Protocol):
     """Structural protocol for an undoable mutation.
@@ -860,9 +866,10 @@ class ModifyObjectCommand:
     ----------------
     The constructor rejects (with :class:`ValueError`, before any mutation) any
     change to: an unknown field; the immutable identity fields ``id``/``type``;
-    or any reference field in :data:`REFERENCE_FIELDS` — those alter the
-    dependency graph, which this command does not touch, so they must go through
-    the create/delete or :class:`ModifyPolygonVerticesCommand` paths. Because the
+    a Point coordinate, which must go through :class:`MovePointCommand`; or any
+    reference field in :data:`REFERENCE_FIELDS` — those alter the dependency
+    graph, which this command does not touch, so they must go through the
+    create/delete or :class:`ModifyPolygonVerticesCommand` paths. Because the
     deep-copy + :func:`setattr` path bypasses the model ``__post_init__``, the
     constructor also re-validates ``alpha`` (real number in ``[0.0, 1.0]``) and
     ``visibility`` (a ``bool``) so a corrupt envelope value cannot be installed.
@@ -951,6 +958,13 @@ class ModifyObjectCommand:
                 f"envelope/property fields only and does not update the "
                 f"dependency graph. Route reference changes through the "
                 f"create/delete or vertex commands, which re-register graph edges."
+            )
+        offending_coords = sorted(changes.keys() & _COORDINATE_FIELDS)
+        if offending_coords:
+            raise ValueError(
+                f"ModifyObjectCommand: cannot change coordinate field(s) "
+                f"{offending_coords} (object {obj_id!r}); use MovePointCommand, "
+                f"which also recomputes the dependents."
             )
         # Envelope value guards. ``ModifyObjectCommand`` applies changes with
         # ``setattr`` on a deep copy, which does NOT re-run the model's
