@@ -5,7 +5,8 @@ __pycache__/
 *.egg-info/
 build/
 dist/
-.venv/
+# No trailing slash: in a worktree .venv is a symlink, which ".venv/" misses.
+.venv
 venv/
 env/
 
@@ -23,6 +24,9 @@ Thumbs.db
 
 # Claude Code local settings (machine-specific)
 .claude/settings.local.json
+
+# Worktrees for parallel Claude Code sessions
+.claude/worktrees/
 
 # Project
 *.bak
