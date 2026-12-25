@@ -129,6 +129,7 @@ ______________________________________________________________________
 
 - `ui/` and `canvas/` may import from `services/`, `models/`, `utils/`, and `project.py`.
 - **`canvas/` must NOT import from `ui/`** — `ui/` already imports `canvas/`, so the reverse creates a cycle. Coordination between canvas views and UI controls is done via callbacks wired in `ui/canvas_tabs.py`.
+- `project.py` may import `services/`, `persistence/`, `models/` and `utils/`.
 - `services/` may import `models/` and `utils/` only.
 - `persistence/` imports `models/` and `utils/` only.
 - Nothing below `project.py` imports `tkinter` or `matplotlib`.
@@ -286,7 +287,7 @@ ______________________________________________________________________
 | Convexity | Cross-product on consecutive triplets via `np.cross` | Vectorized over vertex array |
 | 2D convex hull | `scipy.spatial.ConvexHull` on (E, N) | Returns vertex indices → hull polygon reuses existing Point IDs. Quickhull, Barber et al. 1996. |
 | 3D convex hull | `scipy.spatial.ConvexHull` on (E, N, Z) | Returns triangular facets → hull stored as a Solid. Same Quickhull implementation. CudaHull (Stein et al. 2012) noted for GPU-scale future use. |
-| 2D convex skull | O(n^7) exact for n ≤ 12; approximation for larger | Chang & Yap 1986. **2D planar polygons only.** 3D skull: open problem, to be added. |
+| 2D convex skull | Approximation, flagged as such; the O(n^7) exact method is not in v1.0 | Exact method: Chang & Yap 1986. **2D planar polygons only.** 3D skull: open problem, to be added. |
 | Cylinder volume | `π r² h` | Exact for any axis orientation |
 | Solid volume + centroid | Mirtich (1996) O(n) polyhedral mass algorithm | Layer stack → closed B-rep (polygon caps + triangulated lateral faces) → divergence theorem reduction. Cross-check: Vol = ⅓ Σₖ Ar(Γₖ)·r\_⊥ₖ (Wuttke 2021, Eq. 22). For two congruent parallel layers the volume simplifies to base_area × height (Wuttke 2021, §3.5). |
 | Line-line intersection | Parametric solve with `np.linalg.solve` | Returns None for parallel |
@@ -480,7 +481,7 @@ class Project:
     def get_objects_of_type(self, type_name: ObjectType) -> list[GeoObject]: ...
 ```
 
-`Project` depends on `services/` and `utils/events.py`. It does not import `tkinter` or `matplotlib`.
+`Project` depends on `services/`, `persistence/`, `models/` and `utils/`. It does not import `tkinter` or `matplotlib`.
 
 ______________________________________________________________________
 
@@ -488,8 +489,10 @@ ______________________________________________________________________
 
 ### Serializer (`persistence/serializer.py`)
 
-- `save(project: Project) -> dict` — returns the JSON-serializable dict
-- `load(data: dict) -> Project` — validates version, rebuilds objects, reseeds ID counters
+- `save(data: ProjectData) -> dict` — returns the JSON-serializable dict
+- `load(raw: dict) -> ProjectData` — validates version and references, rebuilds objects
+
+`ProjectData` is a plain record of the objects, the metadata and any unknown content to write back. The serializer never imports `Project`, because `project.py` imports the serializer. `Project.load()` fills the store and the dependency graph from the record, reseeds the ID counters, clears the history and fires `project_loaded`.
 
 Version policy:
 
