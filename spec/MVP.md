@@ -56,7 +56,7 @@ All comparisons that involve floating-point geometry use named tolerances, not b
 | `EPS_AREA` | `1e-9` m² | signed-area sign check for CCW reorder |
 | `EPS_PARAM` | `1e-9` | parametric `t` clipping for segment/line intersection |
 | `EPS_ALTITUDE` | `1e-6` m | slice-plane membership test: `\|aE + bN + cZ − d\| / sqrt(a² + b² + c²) ≤ EPS_ALTITUDE + slab_thickness`. For the three axis-aligned presets the denominator equals 1. For Custom mode the UI must pre-normalize the coefficients so `sqrt(a² + b² + c²) = 1` before constructing `SlicePlane`; otherwise the effective tolerance widens by the normal's magnitude and points further from the plane than intended are silently included. |
-| `EPS_VOLUME` | `1e-9` m³ | 3D degeneracy check for Solid/Ball/Cylinder volume, analogous to `EPS_AREA` for 2D polygons: `\|volume\| < EPS_VOLUME` rejects. Forward-looking — the volume algorithms that consume it are not yet implemented. |
+| `EPS_VOLUME` | `1e-9` m³ | 3D degeneracy check for Solid volume, analogous to `EPS_AREA` for 2D polygons: `\|volume\| < EPS_VOLUME` rejects. Ball and Cylinder are gated on their radius and height instead. |
 
 Validation that a tangent point lies on its circle uses `|distance(point, center) - radius| < EPS_DISTANCE`. Parallel-line detection uses `|cross(d1, d2)| < EPS_ANGLE`.
 
@@ -422,7 +422,7 @@ Subsequent lines: easting northing (space-separated)
 **Output**: New Solid object (named `"[original_name]_convex_hull_3d"`) whose faces are the triangulated facets of the convex hull  
 **Method**: `scipy.spatial.ConvexHull` in 3D — the same QHull/Quickhull algorithm ([Barber et al. 1996](https://doi.org/10.1145/235815.235821)) applied to `(easting, northing, altitude)` coordinates. Returns triangular facets and vertex indices. The output Solid stores these hull facets as triangulated layers. O(n log r) expected complexity.  
 **GPU note**: For very large point sets (millions of points) the CudaHull parallel algorithm ([Stein, Geva & El-Sana 2012](https://doi.org/10.1016/j.cag.2012.02.012)) achieves 30–40× speedup over CPU QHull. GeoSketch uses CPU QHull (via scipy) at typical scene sizes; CudaHull is noted for future large-scale applications.  
-**Description**: Creates the smallest convex polyhedron containing all 3D vertices of the input. The output hull reuses existing Point IDs where possible. If all input points are coplanar the result degenerates to a flat polygon and the 2D hull is returned instead.
+**Description**: Creates the smallest convex polyhedron containing all 3D vertices of the input. The output hull reuses existing Point IDs where possible. If all input points are coplanar the result degenerates to a flat Solid: the 2D hull polygon, stored as two identical layers with zero volume.
 
 ### Convex Skull Calculation (Potato Peeling) — 2D only
 **Scope**: Applies to **2D polygons** (planar point sets in (E, N)) only. See Future Enhancements for the 3D case.
