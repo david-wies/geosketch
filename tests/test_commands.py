@@ -2011,7 +2011,7 @@ def test_reference_fields_set_matches_expected():
     # as a whitespace-split string to avoid duplicating commands.py's frozenset
     # block (which would otherwise trip pylint's duplicate-code check).
     expected = (
-        "point_a_id point_b_id point_ids origin_id endpoint_id "
+        "parent_ids point_a_id point_b_id point_ids origin_id endpoint_id "
         "center_id base_center_id shape_id point_id layers"
     )
     assert REFERENCE_FIELDS == frozenset(expected.split())

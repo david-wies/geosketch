@@ -221,10 +221,11 @@ MAX_HISTORY = 100
 #: any change whose key is in this set and steers callers to the create/delete or
 #: vertex commands, which keep the graph in sync. The set is the union of every
 #: reference field consumed by :func:`geometry.services.dep_graph.deps_for_type`
-#: (line, polygon, ray, vector, circle, ball, cylinder, solid, tangent); keep it
-#: in lockstep with that function if a new reference field is ever added.
+#: (all ten types); keep it in lockstep with that function if a new reference
+#: field is ever added.
 REFERENCE_FIELDS = frozenset(
     {
+        "parent_ids",  # Point
         "point_a_id",  # Line
         "point_b_id",  # Line
         "point_ids",  # Polygon
