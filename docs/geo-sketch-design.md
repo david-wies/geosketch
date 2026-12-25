@@ -595,12 +595,10 @@ The cascading delete and point-move-recompute logic involves the same reverse-re
 
 ## Next Steps
 
-The package structure, stubs, entry point, and CI gate are in place. Active work proceeds in this order:
+The package structure, entry point, CI gate, models, and the geometry, validation, dependency-graph and command services are in place. Active work proceeds in this order:
 
-1. Complete `services/geometry.py` — remaining operations: convex hull (2D + 3D), convex skull, polygon/polygon intersection, distance variants (point↔polygon, ray↔polygon, polygon↔polygon), Ball/Cylinder/Solid geometry.
-2. Complete `services/validation.py` — Ball tangent perpendicularity, sphere-surface membership, Cylinder axis-elevation guard, Solid layer-count compatibility check.
-3. Implement `services/dep_graph.py` with tests — reverse-reference graph, cascade delete and point-move-recompute traversals.
-4. Implement `services/commands.py` with tests — command protocol, ring-buffer history, all six undoable command classes.
-5. Implement `persistence/` with round-trip tests — serializer, version policy (1.1), unknown-type passthrough.
-6. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.
-7. Scaffold `ui/` main window, cards, and dialogs for all 10 object types per the wireframe.
+1. Complete `services/geometry.py` — remaining operations: convex skull, `polygon_area`, `polygon_perimeter`, `angle_between_directions`, circle area and circumference, and polygon prism volume.
+2. Implement `project.py`, `services/slice.py` and `services/render.py` with tests.
+3. Implement `persistence/` with round-trip tests — serializer, version policy (1.1), unknown-type passthrough.
+4. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.
+5. Scaffold `ui/` main window, cards, and dialogs for all 10 object types per the wireframe.
