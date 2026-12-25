@@ -15,13 +15,23 @@
 """Pure geometric calculations for GeoSketch.
 
 This module is the single home for every numeric geometry operation in the
-app: direction (azimuth), Euclidean distance, polygon signed area and
-convexity, convex hull, the direction unit vector, three intersection
+app, spanning both 2-D and 3-D/solid work.
+
+**2-D:** direction (azimuth), Euclidean distance, polygon signed area and
+convexity, the 2-D convex hull, the direction unit vector, three intersection
 functions (line–line, line–polygon, polygon–polygon), the ray-polygon
 distance, the point/polygon and polygon/polygon distances, the tangent
-direction, and the vector endpoint. It depends only on the model
-dataclasses (:mod:`geometry.models`) and the math utilities
-(:mod:`geometry.utils`); it imports neither ``tkinter`` nor ``matplotlib``.
+direction, and the vector endpoint.
+
+**3-D / solids:** the 3-D convex hull (:func:`convex_hull_3d`, with the
+coplanar/precision flat-Solid fallback), ball and cylinder measures, cylinder
+cross-section classification (:data:`CylinderCrossSection`), solid B-rep faces,
+solid volume + centroid (Mirtich 1996 polyhedral mass properties), and solid
+lateral/total surface area.
+
+It depends only on the model dataclasses (:mod:`geometry.models`) and the math
+utilities (:mod:`geometry.utils`); it imports neither ``tkinter`` nor
+``matplotlib``.
 
 Conventions
 -----------
@@ -38,9 +48,11 @@ Conventions
   and discarded, per the design doc, so stale wrappers cannot accumulate.
 * This module computes raw coordinates for intersections rather than minting
   new :class:`~geometry.models.point.Point` objects: ID allocation and object
-  creation belong to the command layer. :func:`convex_hull` is the one
-  exception — it returns a :class:`~geometry.models.polygon.Polygon` because
-  the hull reuses the *existing* vertex Point IDs (no new points are created).
+  creation belong to the command layer. The two hull functions are the
+  exceptions: :func:`convex_hull` returns a
+  :class:`~geometry.models.polygon.Polygon` under a caller-supplied ID, and
+  :func:`convex_hull_3d` mints its own Solid and Polygon IDs from an injected
+  factory. Both reuse the *existing* vertex Point IDs (no points are created).
 
 Notes
 -----
@@ -54,36 +66,63 @@ intersection), ``[]`` (no boundary crossings), or ``numpy.float64(inf)`` (a
 ray that misses) rather than raising. :func:`convex_hull` is the deliberate
 exception: it *propagates* :class:`scipy.spatial.QhullError` on degenerate
 input (collinear or too-few vertices), because a hull over a degenerate
-polygon is undefined. Do not assume every function here degrades silently.
+polygon is undefined. :func:`convex_hull_3d` never leaks that error: it returns
+a flagged flat Solid or raises ``ValueError``. The ball, cylinder and solid
+measures raise ``ValueError`` on corrupt input, with two non-raising signals:
+:func:`ball_cross_section_radius` returns ``None`` when the plane misses, and
+:func:`solid_volume_centroid` returns a ``nan`` centroid for a zero-volume Solid.
 
-Referenced IDs are resolved via ``points[pid]`` and are **fail-loud**: a
-function handed a polygon/line/ray that references a missing point ID raises
-``KeyError`` rather than guessing or skipping. This is intentional — upstream
-referential integrity (cascading delete, validation) is assumed to guarantee
-that every referenced ID is present, so a ``KeyError`` here signals a bug in
-that invariant, not a recoverable condition.
+Referenced IDs are **fail-loud**: a missing ID raises rather than being guessed
+or skipped. The 2-D functions let the ``KeyError`` from ``points[pid]``
+propagate; :func:`convex_hull_3d` and the ``solid_*`` functions raise a
+``ValueError`` naming the missing ID. Upstream referential integrity (cascading
+delete, validation) is assumed to guarantee that every referenced ID is present,
+so either error signals a bug in that invariant, not a recoverable condition.
 """
 
 from __future__ import annotations
 
+import enum
+import itertools
+import logging
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy.spatial import ConvexHull  # pylint: disable=no-name-in-module
+from scipy.spatial import ConvexHull, QhullError  # pylint: disable=no-name-in-module
 
-from geometry.models.common import DirectionMode, ElevatedObject
+from geometry.models.common import DirectionMode, ElevatedObject, GeoObject
+from geometry.models.cylinder import Cylinder
 from geometry.models.line import Line
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.models.ray import Ray
+from geometry.models.solid import Solid
 from geometry.utils.angles import azimuth_to_angle, normalize_to_2pi
-from geometry.utils.constants import EPS_ANGLE, EPS_DISTANCE, EPS_PARAM
+from geometry.utils.constants import EPS_ANGLE, EPS_AREA, EPS_DISTANCE, EPS_PARAM, EPS_VOLUME
+from geometry.utils.id_factory import IDFactory
 
 __all__ = [
+    "CircleSection",
+    "CylinderCrossSection",
+    "EllipseSection",
+    "HullFallback",
+    "RectangleSection",
     "azimuth",
+    "ball_cross_section_radius",
+    "ball_surface_area",
+    "ball_tangent_direction",
+    "ball_volume",
     "convex_hull",
+    "convex_hull_3d",
+    "cylinder_axis_vector",
+    "cylinder_cross_section",
+    "cylinder_lateral_surface_area",
+    "cylinder_total_surface_area",
+    "cylinder_volume",
     "distance",
     "elevation",
     "horizontal_unit_vector",
@@ -95,10 +134,16 @@ __all__ = [
     "polygon_polygon_intersections",
     "ray_polygon_distance",
     "signed_area",
+    "solid_faces",
+    "solid_lateral_surface_area",
+    "solid_total_surface_area",
+    "solid_volume_centroid",
     "tangent_direction",
     "three_point_azimuth_elevation",
     "vector_endpoint",
 ]
+
+_logger = logging.getLogger(__name__)
 
 _HALF_PI = math.pi / 2.0
 
@@ -359,6 +404,11 @@ def convex_hull(polygon: Polygon, points: Mapping[str, Point], new_id: str) -> P
 
     Raises
     ------
+    ValueError
+        If any vertex coordinate is non-finite (``nan``/``±inf``). Mirrors the
+        up-front screen in :func:`convex_hull_3d`: without it a poisoned vertex
+        would surface as an opaque QHull message rather than an actionable
+        error pinned to the input.
     scipy.spatial.QhullError
         If the input is degenerate for hull construction (fewer than three
         vertices, or all vertices collinear). Unlike the intersection/distance
@@ -369,6 +419,8 @@ def convex_hull(polygon: Polygon, points: Mapping[str, Point], new_id: str) -> P
         triggers this.
     """
     coords = _polygon_coords(polygon, points)
+    if not np.all(np.isfinite(coords)):
+        raise ValueError("convex_hull: input coordinates contain nan or ±inf")
     hull = ConvexHull(coords)
     hull_point_ids = [polygon.point_ids[i] for i in hull.vertices]
     return Polygon(
@@ -802,11 +854,10 @@ def vector_endpoint(origin: Point, length: float, az: float, el: float = 0.0) ->
     intentionally carries no ``math.isfinite`` guard — unlike
     :func:`horizontal_unit_vector`, which validates because it resolves a stored
     ``direction`` that may have been corrupted on deserialisation.
-    ``vector_endpoint`` takes plain scalar arguments that the command layer
-    computes locally, so the validation responsibility sits with the caller. A
-    non-finite argument propagates silently into a ``nan``/``inf`` endpoint
-    array; callers passing values from an untrusted source must check them
-    before calling.
+    ``vector_endpoint`` takes plain scalar arguments, so the validation
+    responsibility sits with the caller. A non-finite argument propagates
+    silently into a ``nan``/``inf`` endpoint array; callers passing values from
+    an untrusted source must check them before calling.
     """
     sin_az = math.sin(az)
     cos_az = math.cos(az)
@@ -884,3 +935,1003 @@ def three_point_azimuth_elevation(
         azimuth_turn = normalize_to_2pi(np.arctan2(bc_e, bc_n) - np.arctan2(ba_e, ba_n))
 
     return azimuth_turn, elevation(b, c) - elevation(b, a)
+
+
+# ---------------------------------------------------------------------------
+# 3-D convex hull → Solid
+# ---------------------------------------------------------------------------
+
+
+class HullFallback(enum.Enum):
+    """Which path :func:`convex_hull_3d` took to produce its Solid.
+
+    Returned as the third element of the :func:`convex_hull_3d` tuple so a
+    caller can tell a genuine 3-D hull apart from the two degenerate flat-Solid
+    fallbacks. Branch on this, not on the Solid's ``name``, which is a display
+    label. It is transient: it is not stored on the Solid or persisted.
+
+    Fields
+    ------
+    value : str
+        The machine-readable tag for this path (``"none"``, ``"coplanar"``,
+        ``"qhull_failure"``), suitable for logging.
+
+    Members
+    -------
+    NONE
+        A genuine rank-3 convex hull was built: the Solid is a B-rep facet shell.
+    COPLANAR
+        The points lie on one plane, so the Solid is a flat, zero-extent wrapper
+        around their 2-D hull (the expected flat-input outcome).
+    QHULL_FAILURE
+        A rank-3 point set that QHull nonetheless rejected on a
+        precision/degeneracy borderline, flattened onto its best-fit plane.
+    """
+
+    NONE = "none"
+    COPLANAR = "coplanar"
+    QHULL_FAILURE = "qhull_failure"
+
+
+def _principal_axes(centered: np.ndarray) -> tuple[int, np.ndarray]:
+    """Return ``(rank, axes)`` of a mean-centred 3-D point cloud.
+
+    ``rank`` counts the principal axes along which some point lies farther than
+    ``EPS_DISTANCE`` from the mean: 3 for a cloud with volume, 2 for a coplanar
+    one, 1 for a collinear one, 0 for coincident points. The absolute metre
+    tolerance keeps UTM rounding noise (~1e-9 m) from promoting a flat or
+    collinear set to a higher rank.
+
+    ``axes`` has shape ``(2, 3)``: an orthonormal basis of the best-fit plane.
+    SVD leaves the basis handedness arbitrary, so it is fixed here to have an
+    upward normal. A ring that is counter-clockwise in this basis is therefore
+    also counter-clockwise in ``(easting, northing)``, the polygon storage
+    convention. (For a vertical plane the ``(E, N)`` winding is undefined.)
+    """
+    _, _, axes = np.linalg.svd(centered, full_matrices=False)
+    extents = np.max(np.abs(centered @ axes.T), axis=0)
+    basis = axes[:2]
+    if _cross2d(basis[0, :2], basis[1, :2]) < 0.0:  # altitude of basis[0] × basis[1]
+        basis[1] = -basis[1]
+    return int(np.count_nonzero(extents > EPS_DISTANCE)), basis
+
+
+def _hull_solid(name: str, layers: tuple[str, ...], id_factory: IDFactory) -> Solid:
+    """Mint the hull Solid with the default hull appearance."""
+    return Solid(
+        id=id_factory.next_id("so"),
+        name=name,
+        layers=layers,
+        alpha=1.0,
+        visibility=True,
+        line_color="#000000",
+        fill_color="#808080",
+    )
+
+
+def _hull_polygon(name: str, point_ids: tuple[str, ...], id_factory: IDFactory) -> Polygon:
+    """Mint one hull Polygon with the default hull appearance."""
+    return Polygon(
+        id=id_factory.next_id("pg"),
+        name=name,
+        alpha=1.0,
+        visibility=True,
+        point_ids=point_ids,
+        is_convex=True,
+        line_color="#000000",
+        fill_color="#808080",
+    )
+
+
+def _hull_facets(
+    hull: ConvexHull,
+    coords: np.ndarray,
+    ids: Sequence[str],
+    id_factory: IDFactory,
+) -> list[Polygon]:
+    """Triangle :class:`Polygon` facets of a 3-D :class:`scipy.spatial.ConvexHull`.
+
+    Each QHull simplex becomes one triangle Polygon referencing the original
+    vertex Point IDs (``ids`` indexes into the input set, so no new points are
+    minted). The triangle is wound so its right-hand normal agrees with QHull's
+    outward facet normal (``hull.equations``); QHull's own simplex vertex order
+    is not consistently oriented.
+
+    Parameters
+    ----------
+    hull : scipy.spatial.ConvexHull
+        The computed 3-D hull.
+    coords : numpy.ndarray
+        Point cloud, shape ``(n, 3)``, aligned with ``ids``.
+    ids : Sequence[str]
+        Point IDs aligned with ``coords`` rows.
+    id_factory : IDFactory
+        Source of the new facet Polygon IDs.
+    """
+    facets: list[Polygon] = []
+    for simplex, equation in zip(hull.simplices, hull.equations):
+        tri = list(simplex)
+        normal = equation[:3]
+        # NOTE: hull facets are wound by 3-D OUTWARD NORMAL, deliberately NOT by
+        # 2-D CCW (invariant #3). Do not "fix" this by running facets through
+        # 2-D CCW normalization — that would corrupt the shell's orientation.
+        v0, v1, v2 = (coords[tri[0]], coords[tri[1]], coords[tri[2]])
+        if float(np.dot(np.cross(v1 - v0, v2 - v0), normal)) < 0.0:
+            tri = [tri[0], tri[2], tri[1]]
+        facets.append(_hull_polygon("hull_facet", tuple(ids[i] for i in tri), id_factory))
+    return facets
+
+
+def convex_hull_3d(
+    points_3d: Mapping[str, Point],
+    point_ids: Sequence[str],
+    id_factory: IDFactory,
+) -> tuple[Solid, list[Polygon], HullFallback]:
+    """Convex hull of a 3-D point set as a :class:`Solid` of triangular facets.
+
+    Runs :class:`scipy.spatial.ConvexHull` on the ``(easting, northing,
+    altitude)`` coordinates of the named points (QHull is the Quickhull
+    implementation, Barber et al. 1996). Each hull facet becomes a new triangle
+    :class:`Polygon` referencing the original vertex Point IDs (QHull's
+    ``simplices`` index into the input set, so no new points are minted); the
+    returned :class:`Solid` lists those facet polygons as its ``layers``.
+
+    .. warning::
+       The returned Solid is a **boundary-representation (B-rep) shell** of
+       triangular facets, *not* the ordered bottom-to-top cross-section *stack*
+       that :func:`solid_volume_centroid`, :func:`solid_faces`, and
+       :func:`solid_lateral_surface_area` consume. Its ``layers`` are facets,
+       not stacked cross-sections, so feeding this Solid to those functions is a
+       category error — they detect the facet shell and raise ``ValueError``
+       rather than return a wrong number. Use the per-facet geometry directly
+       (or a dedicated B-rep volume routine) to measure a hull.
+
+    This is the one service function permitted to mint IDs (design doc
+    ``docs/implementation-design.md`` §13.12):
+    the number of facets is unknown until QHull runs, so the function takes an
+    :class:`~geometry.utils.id_factory.IDFactory` and calls ``next_id`` for the
+    Solid (``so``) and each facet Polygon (``pg``). Callers pass their
+    ``project.id_factory``.
+
+    Facet triangles are wound so their right-hand normal points out of the hull.
+
+    Coplanar fallback (design doc ``docs/implementation-design.md`` §13.7):
+    coplanarity is detected up front from the rank of the mean-centred
+    coordinates rather than inferred from a QHull exception, which also fires for
+    unrelated precision failures. A coplanar set yields a *degenerate* Solid: the
+    2-D hull, taken within the points' own plane so vertical and sloped planes
+    work too, stored as two identical Polygon layers (hence zero volume). The
+    caller is expected to flag it via
+    :func:`geometry.services.validation.validate_solid_non_degenerate` against
+    :data:`~geometry.utils.constants.EPS_VOLUME` and warn the user rather than
+    silently storing an invisible zero-extent Solid.
+
+    The Solid carries a generic name. The caller renames it to the spec's
+    ``"[original_name]_convex_hull_3d"``, since only it knows the original object.
+
+    Parameters
+    ----------
+    points_3d : Mapping[str, Point]
+        Point lookup covering every ID in ``point_ids``.
+    point_ids : Sequence[str]
+        IDs of the input points (a subset of ``points_3d``). At least 4 distinct
+        IDs are required for a 3-D hull; repeats are ignored.
+    id_factory : IDFactory
+        Allocator for the new Solid and facet Polygon IDs.
+
+    Returns
+    -------
+    tuple[Solid, list[Polygon], HullFallback]
+        The hull Solid, the list of its facet Polygons (for the caller to insert
+        into the project store), and the :class:`HullFallback` naming which path
+        produced the Solid.
+
+    Raises
+    ------
+    ValueError
+        If fewer than 4 distinct point IDs are supplied, if a point ID is absent from
+        ``points_3d``, if any input coordinate is non-finite (``nan`` or
+        ``±inf``) or too large to centre, or if all points are collinear (or
+        coincident).
+    """
+    ids = list(dict.fromkeys(point_ids))
+    if len(ids) < 4:
+        raise ValueError(f"convex_hull_3d requires at least 4 distinct points; got {len(ids)}")
+    try:
+        coords = np.array([_xyz(points_3d[pid]) for pid in ids], dtype=np.float64)
+    except KeyError as exc:
+        raise ValueError(
+            f"convex_hull_3d: point ID {exc.args[0]!r} is not present in points_3d"
+        ) from exc
+
+    if not np.all(np.isfinite(coords)):
+        raise ValueError("convex_hull_3d: input coordinates contain nan or ±inf")
+
+    # Work relative to the mean: the rank test needs centred points, and QHull
+    # keeps more precision near the origin than at UTM magnitudes.
+    with np.errstate(over="ignore", invalid="ignore"):
+        coords = coords - coords.mean(axis=0)
+    if not np.all(np.isfinite(coords)):  # the SVD would not terminate on inf/nan
+        raise ValueError("convex_hull_3d: input coordinates are too large")
+
+    rank, plane_axes = _principal_axes(coords)
+    if rank < 2:
+        raise ValueError("convex_hull_3d: input points are collinear; no hull exists")
+    if rank == 2:
+        solid, facets = _flat_hull_solid(coords, ids, plane_axes, id_factory)
+        return solid, facets, HullFallback.COPLANAR
+
+    try:
+        hull = ConvexHull(coords)
+    except QhullError as exc:
+        _logger.warning(
+            "convex_hull_3d: a rank-3 point set failed QHull on a "
+            "precision/degeneracy borderline; routing to the flat 2-D fallback.",
+            exc_info=exc,
+        )
+        solid, facets = _flat_hull_solid(coords, ids, plane_axes, id_factory)
+        return solid, facets, HullFallback.QHULL_FAILURE
+
+    facets = _hull_facets(hull, coords, ids, id_factory)
+
+    solid = _hull_solid("Convex Hull 3D", tuple(f.id for f in facets), id_factory)
+    return solid, facets, HullFallback.NONE
+
+
+def _flat_hull_solid(
+    coords: np.ndarray,
+    ids: Sequence[str],
+    plane_axes: np.ndarray,
+    id_factory: IDFactory,
+) -> tuple[Solid, list[Polygon]]:
+    """Degenerate flat Solid for the two :func:`convex_hull_3d` fallbacks.
+
+    Takes the 2-D hull of the points projected onto ``plane_axes`` and wraps it
+    in a Solid with two identical Polygon layers (zero extent → zero volume).
+
+    Parameters
+    ----------
+    coords : numpy.ndarray
+        Mean-centred point cloud, shape ``(n, 3)`` in ``(easting, northing,
+        altitude)`` order.
+    ids : Sequence[str]
+        Point IDs aligned with ``coords`` rows.
+    plane_axes : numpy.ndarray
+        In-plane basis from :func:`_principal_axes`; its upward normal makes the
+        hull ring counter-clockwise in ``(E, N)`` (undefined for a vertical
+        plane, whose ``(E, N)`` area is zero).
+    id_factory : IDFactory
+        Source of the new Polygon and Solid IDs.
+
+    Returns
+    -------
+    tuple[Solid, list[Polygon]]
+        The flat Solid and its single hull Polygon.
+
+    Raises
+    ------
+    ValueError
+        If QHull rejects the projected points as too close to collinear.
+    """
+    try:
+        flat = ConvexHull(coords @ plane_axes.T)
+    except QhullError as exc:
+        raise ValueError("convex_hull_3d: input points are collinear; no hull exists") from exc
+    polygon = _hull_polygon("hull_polygon", tuple(ids[i] for i in flat.vertices), id_factory)
+    # The same polygon ID twice, on purpose: identical layers give zero extent. The
+    # object store / cascading delete must therefore tolerate a layer ID appearing
+    # more than once within a single Solid.
+    layers = (polygon.id, polygon.id)
+    return _hull_solid("Convex Hull 3D (degenerate)", layers, id_factory), [polygon]
+
+
+# ---------------------------------------------------------------------------
+# Ball geometry
+# ---------------------------------------------------------------------------
+
+
+def _require_non_negative(name: str, value: float) -> None:
+    """Reject a non-finite or negative dimension before a volume/area formula.
+
+    Without it a corrupt radius or height would turn into a wrong-signed or
+    ``nan`` measure with no error. Exactly ``0`` is permitted (a well-defined
+    zero measure), unlike the validators in :mod:`geometry.services.validation`,
+    which forbid *constructing* an object with a zero dimension.
+    """
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite; got {value!r}")
+    if value < 0.0:
+        raise ValueError(f"{name} must be >= 0; got {value!r}")
+
+
+def ball_volume(radius: float) -> np.float64:
+    """Volume of a ball of the given radius: ``(4/3)·π·r³``.
+
+    Raises
+    ------
+    ValueError
+        If ``radius`` is non-finite or negative (defense-in-depth: a corrupt
+        radius would otherwise yield a ``nan`` or negative volume silently).
+    """
+    _require_non_negative("Radius", radius)
+    return np.float64(4.0 / 3.0 * math.pi * radius**3)
+
+
+def ball_surface_area(radius: float) -> np.float64:
+    """Surface area of a ball of the given radius: ``4·π·r²``.
+
+    Raises
+    ------
+    ValueError
+        If ``radius`` is non-finite or negative.
+    """
+    _require_non_negative("Radius", radius)
+    return np.float64(4.0 * math.pi * radius**2)
+
+
+def ball_cross_section_radius(ball_radius: float, distance_to_plane: float) -> np.float64 | None:
+    """Radius of a ball's circular cross-section at a given plane distance.
+
+    The intersection of a ball (radius ``r``) with a plane at signed distance
+    ``d`` from its centre is a circle of radius ``√(r² − d²)`` when ``|d| ≤ r``.
+    Returns ``None`` when ``|d| > r`` (the plane misses the ball) so the Slice
+    renderer can skip the ball rather than feed a negative radicand to ``sqrt``
+    (``docs/implementation-design.md`` §13.3). A plane tangent to the ball
+    (``|d| = r``) yields ``0.0``.
+
+    Parameters
+    ----------
+    ball_radius : float
+        Ball radius in metres.
+    distance_to_plane : float
+        Signed distance from the ball centre to the cutting plane.
+
+    Returns
+    -------
+    numpy.float64 or None
+        The cross-section radius, or ``None`` if the plane does not meet the
+        ball.
+
+    Raises
+    ------
+    ValueError
+        If ``ball_radius`` is non-finite or negative. Without this guard a
+        negative radius would make ``abs(distance_to_plane) > ball_radius``
+        always true and the function would silently return ``None``, masking
+        the corrupt input instead of rejecting it (consistent with
+        :func:`ball_volume` and the other ball/cylinder measures).
+    ValueError
+        If ``distance_to_plane`` is non-finite. A ``nan`` distance makes the
+        miss-guard ``abs(distance_to_plane) > ball_radius`` evaluate ``False``,
+        so the function would return ``sqrt(r² − nan) = nan`` and corrupt the
+        ``None``-means-"plane misses ball" contract.
+    """
+    _require_non_negative("Radius", ball_radius)
+    if not math.isfinite(distance_to_plane):
+        raise ValueError(f"distance_to_plane must be finite; got {distance_to_plane!r}")
+    if abs(distance_to_plane) > ball_radius:
+        return None
+    return np.sqrt(np.float64(ball_radius) ** 2 - np.float64(distance_to_plane) ** 2)
+
+
+def ball_tangent_direction(center: Point, surface_point: Point) -> np.float64:
+    """Azimuth of the radius from a ball's centre to a point on its surface.
+
+    A ball tangent at ``surface_point`` must be perpendicular to this radius;
+    :func:`geometry.services.validation.validate_ball_tangent_perpendicular`
+    enforces that in 3-D. This returns only the horizontal bearing of the radius,
+    delegating to :func:`azimuth`. At the ball's poles (horizontal offset
+    ``< EPS_DISTANCE``) the radius is vertical and has no bearing; ``0.0`` is
+    returned there by convention.
+
+    Returns
+    -------
+    numpy.float64
+        Radius azimuth in radians in ``[0, 2π)``.
+
+    Raises
+    ------
+    ValueError
+        If the two points coincide (3-D distance ``< EPS_DISTANCE``), so there
+        is no radius.
+    """
+    if distance(center, surface_point) < EPS_DISTANCE:
+        raise ValueError("ball_tangent_direction: surface_point coincides with the ball's centre")
+    if np.hypot(*_delta(center, surface_point)) < EPS_DISTANCE:
+        return np.float64(0.0)
+    return azimuth(center, surface_point)
+
+
+# ---------------------------------------------------------------------------
+# Cylinder geometry
+# ---------------------------------------------------------------------------
+
+
+def cylinder_volume(radius: float, height: float) -> np.float64:
+    """Volume of a right cylinder: ``π·r²·h``.
+
+    Raises
+    ------
+    ValueError
+        If ``radius`` or ``height`` is non-finite or negative (defense-in-depth:
+        a corrupt input would otherwise yield a ``nan`` or negative volume).
+    """
+    _require_non_negative("Radius", radius)
+    _require_non_negative("Height", height)
+    return np.float64(math.pi * radius**2 * height)
+
+
+def cylinder_lateral_surface_area(radius: float, height: float) -> np.float64:
+    """Lateral (side) surface area of a cylinder: ``2·π·r·h``.
+
+    Raises
+    ------
+    ValueError
+        If ``radius`` or ``height`` is non-finite or negative.
+    """
+    _require_non_negative("Radius", radius)
+    _require_non_negative("Height", height)
+    return np.float64(2.0 * math.pi * radius * height)
+
+
+def cylinder_total_surface_area(radius: float, height: float) -> np.float64:
+    """Total surface area of a closed cylinder: ``2·π·r·h + 2·π·r²``.
+
+    Raises
+    ------
+    ValueError
+        If ``radius`` or ``height`` is non-finite or negative.
+    """
+    _require_non_negative("Radius", radius)
+    _require_non_negative("Height", height)
+    return np.float64(2.0 * math.pi * radius * height + 2.0 * math.pi * radius**2)
+
+
+def cylinder_axis_vector(cylinder: Cylinder) -> np.ndarray:
+    """Unit vector along a cylinder's axis in ``(easting, northing, altitude)``.
+
+    Vertical cylinders short-circuit to ``(0, 0, 1)`` without touching
+    ``axis_azimuth`` — which is meaningless in vertical mode and stored as
+    ``0.0`` (``docs/implementation-design.md`` §13.2). Inclined cylinders use
+    the azimuth + elevation
+    convention ``(sin(az)·cos(el), cos(az)·cos(el), sin(el))``, matching
+    :func:`vector_endpoint`.
+
+    Returns
+    -------
+    numpy.ndarray
+        Unit axis vector, shape ``(3,)``.
+    """
+    if cylinder.axis_mode == "vertical":
+        return np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    az = cylinder.axis_azimuth
+    el = cylinder.axis_elevation
+    cos_el = math.cos(el)
+    return np.array(
+        [math.sin(az) * cos_el, math.cos(az) * cos_el, math.sin(el)],
+        dtype=np.float64,
+    )
+
+
+def _require_positive_dimensions(*values: float) -> None:
+    """Reject a non-finite or non-positive cross-section dimension."""
+    if not all(math.isfinite(value) and value > 0.0 for value in values):
+        raise ValueError(f"cross-section dimensions must be finite and > 0; got {values!r}")
+
+
+@dataclass(frozen=True)
+class CircleSection:
+    """Circular slice of a cylinder: a cut perpendicular to its axis.
+
+    Fields
+    ------
+    radius : float
+        The cylinder radius. Must be finite and ``> 0`` (``ValueError``).
+    """
+
+    radius: float
+
+    def __post_init__(self) -> None:
+        _require_positive_dimensions(self.radius)
+
+
+@dataclass(frozen=True)
+class EllipseSection:
+    """Elliptical slice of a cylinder: a cut oblique to its axis.
+
+    Fields
+    ------
+    semi_major : float
+        ``radius / cos(θ)`` for the angle ``θ`` between the plane normal and the
+        cylinder axis. Must be ``>= semi_minor`` (``ValueError``).
+    semi_minor : float
+        The cylinder radius. Must be finite and ``> 0`` (``ValueError``).
+    """
+
+    semi_major: float
+    semi_minor: float
+
+    def __post_init__(self) -> None:
+        _require_positive_dimensions(self.semi_major, self.semi_minor)
+        if self.semi_major < self.semi_minor:
+            raise ValueError(
+                "ellipse semi_major must be >= semi_minor; "
+                f"got {self.semi_major!r} < {self.semi_minor!r}"
+            )
+
+
+@dataclass(frozen=True)
+class RectangleSection:
+    """Rectangular slice of a cylinder: a cut parallel to its axis.
+
+    Fields
+    ------
+    width : float
+        ``2 · radius``, the chord for a plane containing the axis. Must be
+        finite and ``> 0`` (``ValueError``).
+    height : float
+        The cylinder height. Must be finite and ``> 0`` (``ValueError``).
+    """
+
+    width: float
+    height: float
+
+    def __post_init__(self) -> None:
+        _require_positive_dimensions(self.width, self.height)
+
+
+CylinderCrossSection = CircleSection | EllipseSection | RectangleSection
+"""Any planar slice of a cylinder; dispatch on the concrete class."""
+
+
+def cylinder_cross_section(cylinder: Cylinder, plane_normal: np.ndarray) -> CylinderCrossSection:
+    """Classify and size the cross-section of a cylinder cut by a plane.
+
+    The shape is governed by the angle ``θ`` between the cutting plane's normal
+    and the cylinder axis:
+
+    * normal **parallel** to the axis (cut perpendicular to the axis) → a
+      **circle** of radius ``r``;
+    * normal **perpendicular** to the axis (cut parallel to the axis) → a
+      **rectangle** ``2r`` wide and ``h`` tall;
+    * otherwise → an **ellipse** with semi-minor axis ``r`` and semi-major axis
+      ``r / cos(θ)``.
+
+    Classification tests ``cos θ`` directly — **circle** when
+    ``(1 − cos θ) < EPS_ANGLE``, **rectangle** when ``cos θ < EPS_ANGLE`` — and
+    **not** the ``acos`` output. ``acos`` is ill-conditioned as ``cos θ → 1``, so
+    a tolerance of ``EPS_ANGLE`` on ``θ`` would demand ``cos θ`` within ~5e-19 of
+    1.0, finer than float64 resolves, and a trig-derived normal along the axis
+    would misclassify as an ellipse.
+
+    Parameters
+    ----------
+    cylinder : Cylinder
+        Source cylinder (provides ``radius``, ``height``, and axis).
+    plane_normal : numpy.ndarray
+        Normal vector of the cutting plane, shape ``(3,)``. Need not be unit
+        length; it is normalised internally.
+
+    Returns
+    -------
+    CylinderCrossSection
+        A :class:`CircleSection`, :class:`EllipseSection` or
+        :class:`RectangleSection`.
+
+    Raises
+    ------
+    ValueError
+        If ``plane_normal`` contains a non-finite component, or is the zero
+        vector so that the cut angle is undefined.
+
+    Notes
+    -----
+    Only the plane's *normal* is consumed, not its position, so the sizes are
+    idealised in two ways:
+
+    * **Rectangle** — the width assumes a plane containing the axis. A parallel
+      plane at perpendicular distance ``d`` cuts the narrower chord
+      ``2·√(r² − d²)``.
+    * **Ellipse** — the axes are those of the *infinite* cylinder, and do not
+      depend on where the plane crosses the axis. On a finite cylinder a steep
+      cut runs into the end caps, which truncate the ellipse; a near-parallel
+      cut can report a ``semi_major`` far longer than the cylinder.
+
+    The circle is exact for any perpendicular plane that meets the cylinder.
+    """
+    axis = cylinder_axis_vector(cylinder)
+    normal = np.asarray(plane_normal, dtype=np.float64)
+    if not np.all(np.isfinite(normal)):
+        raise ValueError(
+            f"cylinder_cross_section: plane_normal contains nan or ±inf; got {plane_normal!r}"
+        )
+    largest = float(np.max(np.abs(normal)))
+    if largest == 0.0:
+        raise ValueError("cylinder_cross_section: plane_normal has zero length")
+    normal = normal / largest  # keeps the norm from over- or underflowing
+    cos_theta = abs(float(np.dot(axis, normal))) / float(np.linalg.norm(normal))
+    r = float(cylinder.radius)
+    if (1.0 - cos_theta) < EPS_ANGLE:  # normal ∥ axis → perpendicular cut
+        return CircleSection(r)
+    if cos_theta < EPS_ANGLE:  # normal ⊥ axis → parallel cut
+        return RectangleSection(2.0 * r, float(cylinder.height))
+    return EllipseSection(r / cos_theta, r)
+
+
+# ---------------------------------------------------------------------------
+# Solid geometry (Mirtich 1996 polyhedral mass properties)
+# ---------------------------------------------------------------------------
+
+
+def _is_facet_shell(rings: Sequence[Sequence[str]]) -> bool:
+    """Whether polygon layers form a closed facet shell rather than a stack.
+
+    ``Solid.layers`` normally holds an ordered bottom-to-top stack of
+    cross-sections, but :func:`convex_hull_3d` stores the triangular *facets* of
+    a closed shell there. Integrating a shell as a stack would pair facet *i*
+    with facet *i+1* and return a meaningless volume, so callers reject it.
+
+    In a closed shell the facets are all different and every edge joins exactly
+    two of them. A cross-section stack never satisfies that, even when layers
+    share vertices or edges; the flat hull fallback does not either, because its
+    two layers are the same polygon. Edge direction is ignored on purpose: a
+    facet may be re-wound to counter-clockwise when its polygon is edited.
+    """
+    edges = Counter(frozenset(edge) for ring in rings for edge in zip(ring, (*ring[1:], *ring[:1])))
+    distinct = {frozenset(ring) for ring in rings}
+    return len(distinct) == len(rings) and all(count == 2 for count in edges.values())
+
+
+def _solid_layer_rings(
+    solid: Solid,
+    objects: Mapping[str, GeoObject],
+    points: Mapping[str, Point],
+) -> list[list[np.ndarray]]:
+    """Resolve a Solid's layer stack to one ring of ``(3,)`` vertices per layer.
+
+    Vertices are in stored order. A one-vertex ring is a point (apex/nadir)
+    layer; polygon layers always have at least three.
+
+    Raises
+    ------
+    ValueError
+        If a layer or vertex ID does not resolve, if the layers form a
+        convex-hull facet shell (see :func:`_is_facet_shell`), or if any vertex
+        is non-finite.
+    """
+    id_rings: list[tuple[str, ...]] = []
+    for layer_id in solid.layers:
+        if layer_id.startswith("pt_"):
+            id_rings.append((layer_id,))
+            continue
+        polygon = objects.get(layer_id)
+        if not isinstance(polygon, Polygon):
+            raise ValueError(  # noqa: TRY004 - a dangling reference, not a bad argument
+                f"Solid {solid.id!r}: layer {layer_id!r} does not resolve to a stored Polygon"
+            )
+        id_rings.append(polygon.point_ids)
+    if _is_facet_shell(id_rings):
+        raise ValueError(
+            f"Solid {solid.id!r} is a convex-hull facet shell, not a bottom-to-top "
+            "cross-section stack; measure the hull's facets directly"
+        )
+    try:
+        rings = [[_xyz(points[pid]) for pid in ids] for ids in id_rings]
+    except KeyError as exc:
+        raise ValueError(
+            f"Solid {solid.id!r}: point ID {exc.args[0]!r} is not present in points"
+        ) from exc
+    if not all(np.all(np.isfinite(ring)) for ring in rings):
+        raise ValueError(f"Solid {solid.id!r}: layer vertices contain nan or ±inf")
+    return rings
+
+
+def _reversed_ring(ring: Sequence[np.ndarray]) -> list[np.ndarray]:
+    """Reverse a ring's winding while keeping its first vertex first.
+
+    Keeping the first vertex means a fan triangulation of the reversed ring uses
+    the same diagonals as the original, so the two describe the same surface even
+    when the ring is not planar.
+    """
+    return [ring[0], *reversed(ring[1:])]
+
+
+def _align_ring(low: list[np.ndarray], up: list[np.ndarray]) -> list[np.ndarray]:
+    """Rotate ``up`` so its vertices correspond positionally to ``low``.
+
+    Equal-size rings may start at different vertices. Of the ``n`` cyclic
+    rotations this returns the one with the smallest total squared distance
+    between ``low[i]`` and ``up[i]`` (the earliest on a tie). Winding is never
+    changed; the caller has already made it agree.
+    """
+    n = len(low)
+    low_coords = np.array(low)
+    doubled = np.array(up + up)
+    scores = [np.sum((low_coords - doubled[k : k + n]) ** 2) for k in range(n)]
+    k = int(np.argmin(scores))
+    return up[k:] + up[:k]
+
+
+def _match_rings(rings: list[list[np.ndarray]]) -> list[list[np.ndarray]]:
+    """Make each polygon ring agree with the one below in winding, then in start.
+
+    The first polygon ring is made counter-clockwise in ``(E, N)``. Each later
+    one is reversed if its 3-D normal opposes the ring below. Judging every ring
+    by its own ``(E, N)`` winding is not enough: two near-vertical cross-sections
+    that lean opposite ways are both counter-clockwise there, yet wind oppositely
+    around the solid, and joining them would fold the shell through itself.
+
+    Comparing normals identifies the right winding only while adjacent layers
+    turn by less than 90° (see :func:`solid_faces`).
+
+    Raises
+    ------
+    ValueError
+        If two adjacent polygon rings have differing vertex counts, for which no
+        vertex correspondence is defined.
+    """
+    matched: list[list[np.ndarray]] = []
+    below: list[np.ndarray] | None = None
+    for ring in rings:
+        if len(ring) > 1:  # a point layer has no winding or start to match
+            normal = _face_area_vector(ring)
+            if below is None:
+                if normal[2] < -EPS_AREA:
+                    ring = _reversed_ring(ring)
+            else:
+                if len(below) != len(ring):
+                    raise ValueError(
+                        "solid lateral band between polygons of differing vertex counts "
+                        "is not supported"
+                    )
+                if float(np.dot(normal, _face_area_vector(below))) < 0.0:
+                    ring = _reversed_ring(ring)
+                ring = _align_ring(below, ring)
+            below = ring
+        matched.append(ring)
+    return matched
+
+
+def _lateral_faces(low: list[np.ndarray], up: list[np.ndarray]) -> list[list[np.ndarray]]:
+    """Lateral faces between two adjacent layers from :func:`_match_rings`.
+
+    Two polygon layers yield one quad per edge; a point layer on either side
+    yields a triangle fan.
+    """
+    n = max(len(low), len(up))
+    if len(up) == 1:
+        return [[low[i], low[(i + 1) % n], up[0]] for i in range(n)]
+    if len(low) == 1:
+        return [[low[0], up[(i + 1) % n], up[i]] for i in range(n)]
+    return [[low[i], low[(i + 1) % n], up[(i + 1) % n], up[i]] for i in range(n)]
+
+
+def solid_faces(
+    solid: Solid,
+    objects: Mapping[str, GeoObject],
+    points: Mapping[str, Point],
+) -> list[list[np.ndarray]]:
+    """Closed B-rep of a Solid as a list of consistently wound polygon faces.
+
+    Builds the boundary representation from the layer stack
+    (``docs/implementation-design.md`` §13.8): a bottom cap (first layer,
+    reversed so its normal faces down), a top cap (last layer, counter-clockwise
+    so its normal faces up), and the lateral faces between every pair of adjacent
+    layers. Point (apex/nadir) end layers have no cap; their band is a triangle
+    fan. Normals point outward for a stack ordered bottom to top. If the stack
+    runs downward (or sideways, away from the first layer's upward normal), every
+    face points inward instead; the winding is uniform either way.
+
+    .. warning::
+       Adjacent polygon layers must turn by less than 90° relative to each other.
+       At or beyond a right angle their relative winding is ambiguous: the shell
+       still closes, but it is folded and its volume and areas are wrong, with no
+       error raised. Insert an intermediate layer to split a sharper bend.
+
+    Adjacent polygon layers are matched by the cyclic rotation that brings their
+    vertices closest together, whichever vertex each polygon is stored from. The
+    stored starting vertices matter in two cases only:
+
+    * two rotations are equally close (a square under the same square turned by
+      exactly 45°), so the correspondence is ambiguous;
+    * an end layer is not planar, so its cap has no unique surface: it is split
+      along the diagonals from its first vertex. For the top cap that is the
+      vertex matched to the first vertex of the first polygon layer.
+
+    A deliberate twist beyond the nearest match cannot be expressed.
+
+    Parameters
+    ----------
+    solid : Solid
+        The solid whose layer stack is converted.
+    objects : Mapping[str, GeoObject]
+        Object lookup resolving each polygon layer ID to its Polygon.
+    points : Mapping[str, Point]
+        Point lookup resolving every vertex ID.
+
+    Returns
+    -------
+    list[list[numpy.ndarray]]
+        Faces, each a list of ``(3,)`` vertex arrays. A face need not be planar
+        (for example a lateral quad between twisted layers); read it as the
+        triangle fan from its first vertex.
+
+    Raises
+    ------
+    ValueError
+        If a layer or vertex ID does not resolve, a vertex is non-finite, the
+        layers are a convex-hull facet shell rather than a cross-section stack,
+        or adjacent polygon layers have differing vertex counts.
+    """
+    caps, laterals = _solid_brep(solid, objects, points)
+    return caps + laterals
+
+
+def _solid_brep(
+    solid: Solid,
+    objects: Mapping[str, GeoObject],
+    points: Mapping[str, Point],
+) -> tuple[list[list[np.ndarray]], list[list[np.ndarray]]]:
+    """Return ``(cap_faces, lateral_faces)`` of a Solid's closed B-rep.
+
+    Each ring is matched *once* (:func:`_match_rings`), and the caps and both
+    neighbouring bands all use that ring. Matching per band instead would let
+    faces disagree about a shared ring and leave the shell open. Raises as
+    documented on :func:`solid_faces`.
+    """
+    rings = _match_rings(_solid_layer_rings(solid, objects, points))
+    caps: list[list[np.ndarray]] = []
+    if len(rings[0]) > 1:
+        caps.append(_reversed_ring(rings[0]))
+    if len(rings[-1]) > 1:
+        caps.append(rings[-1])
+    laterals = [face for low, up in itertools.pairwise(rings) for face in _lateral_faces(low, up)]
+    return caps, laterals
+
+
+def _face_area_vector(face: Sequence[np.ndarray]) -> np.ndarray:
+    """Newell area vector of a polygon face (½·Σ vᵢ × vᵢ₊₁).
+
+    Accumulated relative to the first vertex. The sum is translation-invariant,
+    but at absolute UTM coordinates its terms reach ~1e12 and cancel down to the
+    face area, costing small faces most of their significant digits.
+    """
+    fan = np.asarray(face) - face[0]
+    return 0.5 * np.cross(fan[1:-1], fan[2:]).sum(axis=0)
+
+
+def _planar_area(face: Sequence[np.ndarray]) -> float:
+    """Area of a planar face, convex or concave.
+
+    A non-planar ring yields its area projected along its area vector.
+    """
+    return float(np.linalg.norm(_face_area_vector(face)))
+
+
+def _lateral_area(face: Sequence[np.ndarray]) -> float:
+    """Area of a lateral triangle or quad, summed over its fan triangles.
+
+    A quad between twisted or lofted layers is not planar, and its Newell vector
+    would give only the projected area. The triangles are the same ones
+    :func:`solid_volume_centroid` integrates, so area and volume describe one
+    surface.
+    """
+    return sum(_planar_area((face[0], b, c)) for b, c in itertools.pairwise(face[1:]))
+
+
+def solid_volume_centroid(
+    solid: Solid,
+    objects: Mapping[str, GeoObject],
+    points: Mapping[str, Point],
+) -> tuple[np.float64, np.ndarray]:
+    """Volume and centroid of a Solid (Mirtich 1996 polyhedral mass properties).
+
+    Builds the closed B-rep via :func:`solid_faces`, fan-triangulates each face,
+    and accumulates the signed-tetrahedron decomposition — the divergence-theorem
+    surface integral underlying Mirtich's method. The volume is
+    ``Σ (p₀ · (p₁ × p₂)) / 6`` over the triangles; the centroid is the
+    volume-weighted mean of the tetra centroids ``(p₀+p₁+p₂)/4``.
+
+    The sum is accumulated relative to a reference vertex rather than the UTM
+    origin. The decomposition is translation-invariant, but at E~5e5, N~4e6 the
+    unshifted products reach ~1e13 for a metre-scale solid and the volume would
+    emerge as their tiny difference. The offset is added back to the centroid.
+
+    Because every face is consistently wound, the signed volume's sign is
+    uniform: the reported volume is its magnitude, and the centroid ``ΣC / ΣV``
+    is correct whether the shell is globally outward- or inward-oriented.
+
+    A degenerate (zero-extent) Solid returns volume ``0.0`` paired with a
+    **nan-filled centroid**, not a fabricated ``(0, 0, 0)``, which in UTM metres
+    is a real place far from the geometry. Callers gate on volume via
+    :func:`geometry.services.validation.validate_solid_non_degenerate` against
+    :data:`~geometry.utils.constants.EPS_VOLUME`. Identical layers, and flat
+    layers at one constant altitude, cancel exactly. Distinct layers in one
+    *tilted* plane may leave a rounding residue slightly above the threshold.
+
+    Parameters
+    ----------
+    solid : Solid
+        The solid to measure.
+    objects : Mapping[str, GeoObject]
+        Object lookup resolving polygon layers.
+    points : Mapping[str, Point]
+        Point lookup resolving vertices.
+
+    Returns
+    -------
+    tuple[numpy.float64, numpy.ndarray]
+        ``(volume, centroid)`` — non-negative volume in cubic metres and the
+        ``(easting, northing, altitude)`` centroid, shape ``(3,)``. When
+        ``|volume| < EPS_VOLUME`` the result is ``(0.0, np.full(3, nan))``.
+
+    Raises
+    ------
+    ValueError
+        For any reason documented on :func:`solid_faces`, or if the accumulation
+        overflows (extents of roughly 1e77 m and beyond).
+    """
+    faces = solid_faces(solid, objects, points)
+    ref = faces[0][0]
+    signed_v = 0.0
+    moment = np.zeros(3, dtype=np.float64)
+    for face in faces:
+        v0 = face[0] - ref
+        for b, c in itertools.pairwise(face[1:]):
+            # Edge vectors from face[0] make a zero-area triangle contribute
+            # exactly 0, so a Solid of two identical layers (the flat hull
+            # fallback) cancels exactly instead of leaving a rounding residue
+            # above EPS_VOLUME.
+            tetra = float(np.dot(v0, np.cross(b - face[0], c - face[0]))) / 6.0
+            signed_v += tetra
+            moment += tetra * (v0 + (b - ref) + (c - ref)) / 4.0
+    # Fail loud on overflow: ``nan < EPS_VOLUME`` is False, so a corrupt sum would
+    # otherwise be returned as if it were a volume.
+    if not (math.isfinite(signed_v) and np.all(np.isfinite(moment))):
+        raise ValueError(
+            "solid_volume_centroid: non-finite accumulation "
+            f"(signed volume {signed_v!r}); the coordinates are too large"
+        )
+    if abs(signed_v) < EPS_VOLUME:
+        return np.float64(0.0), np.full(3, np.nan, dtype=np.float64)
+    return np.float64(abs(signed_v)), moment / signed_v + ref
+
+
+def solid_lateral_surface_area(
+    solid: Solid,
+    objects: Mapping[str, GeoObject],
+    points: Mapping[str, Point],
+) -> np.float64:
+    """Total area of a Solid's lateral faces (the bands between layers).
+
+    A non-planar quad (twisted or lofted layers) is measured as its two
+    triangles, the same surface :func:`solid_volume_centroid` integrates.
+
+    Raises
+    ------
+    ValueError
+        For any reason documented on :func:`solid_faces`.
+    """
+    _, laterals = _solid_brep(solid, objects, points)
+    return np.float64(sum(_lateral_area(face) for face in laterals))
+
+
+def solid_total_surface_area(
+    solid: Solid,
+    objects: Mapping[str, GeoObject],
+    points: Mapping[str, Point],
+) -> np.float64:
+    """Total surface area of a Solid: lateral bands plus the cap faces.
+
+    Caps are measured as planar polygons; a cap whose vertices are not coplanar
+    contributes its projected area onto its mean plane.
+
+    Raises
+    ------
+    ValueError
+        For any reason documented on :func:`solid_faces`.
+    """
+    caps, laterals = _solid_brep(solid, objects, points)
+    return np.float64(
+        sum(_planar_area(face) for face in caps) + sum(_lateral_area(face) for face in laterals)
+    )

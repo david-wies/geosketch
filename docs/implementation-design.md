@@ -33,13 +33,13 @@ All floating-point comparisons use named constants from this module. No service 
 | `EPS_DISTANCE` | `1e-6` | m | Point-on-circle, segment-coincident, polygon-touch |
 | `EPS_ANGLE` | `1e-9` | rad | Parallelism (cross-product zero test), convexity |
 | `EPS_AREA` | `1e-9` | m² | Signed-area sign check, polygon degeneracy |
-| `EPS_VOLUME` | `1e-9` | m³ | Solid/Ball/Cylinder degeneracy: `|volume| < EPS_VOLUME` rejects (3D analog of `EPS_AREA`) |
+| `EPS_VOLUME` | `1e-9` | m³ | Solid degeneracy: `|volume| < EPS_VOLUME` rejects (3D analog of `EPS_AREA`) |
 | `EPS_PARAM` | `1e-9` | dimensionless | Parametric `t` clipping on segment intersection |
 | `EPS_ALTITUDE` | `1e-6` | m | Slice-plane membership: `|aE+bN+cZ−d| ≤ EPS_ALTITUDE + slab_thickness` when normal is unit-length |
 
 **Delta from current**: `EPS_ALTITUDE` and `EPS_VOLUME` are both new. Add them to `__all__`. The four existing constants are correct.
 
-`EPS_VOLUME` is the 3D counterpart of `EPS_AREA`: just as a polygon with `|signed_area| < EPS_AREA` is degenerate (zero extent in 2D), a Solid/Ball/Cylinder with `|volume| < EPS_VOLUME` is degenerate (zero extent in 3D — e.g. a coplanar-layer Solid, a zero-radius Ball, or a zero-height/zero-radius Cylinder). It is the floor for the "is this volume effectively zero?" test that the coplanar-hull fallback and the volume measurements rely on; without it those paths would have to compare against a bare `0.0` or an inline literal, which the no-bare-literals rule forbids.
+`EPS_VOLUME` is the 3D counterpart of `EPS_AREA`: just as a polygon with `|signed_area| < EPS_AREA` is degenerate (zero extent in 2D), a Solid with `|volume| < EPS_VOLUME` is degenerate (zero extent in 3D — e.g. a coplanar-layer Solid). Ball and Cylinder are gated on their radius and height instead. It is the floor for the "is this volume effectively zero?" test that the coplanar-hull fallback and the volume measurements rely on; without it those paths would have to compare against a bare `0.0` or an inline literal, which the no-bare-literals rule forbids.
 
 ---
 
@@ -451,9 +451,9 @@ def _xyz(point: Point) -> np.ndarray:
     return np.array([point.easting, point.northing, point.altitude], dtype=np.float64)
 ```
 
-**`convex_hull(polygon, points, new_id)`** — unchanged. Operates on `(E, N)` only.
+**`convex_hull(polygon, points, new_id)`** — operates on `(E, N)` only. Raises `ValueError` for non-finite coordinates.
 
-**`tangent_direction(center, point)`** — unchanged. Circle tangent is 2D and horizontal; it calls the existing `distance()` which now uses 3D. The zero-radius guard `distance(center, point) < EPS_DISTANCE` still works correctly because the 3D distance to a coincident point is also zero.
+**`tangent_direction(center, point)`** — unchanged. Circle tangent is 2D and horizontal, so its zero-radius guard compares the horizontal offset (not the 3D `distance()`) with `EPS_DISTANCE`.
 
 #### 5.1.2 New functions
 
@@ -468,46 +468,43 @@ def elevation(pt_a: Point, pt_b: Point) -> np.float64:
 
 # --- 3D hull → Solid ---
 
+class HullFallback(enum.Enum):
+    """Which path convex_hull_3d took: NONE (real hull), COPLANAR (flat input),
+    or QHULL_FAILURE (rank-3 input QHull rejected, flattened)."""
+
 def convex_hull_3d(
     points_3d: Mapping[str, Point],
-    point_ids: list[str],
-    new_solid_id: str,
-    new_polygon_ids: list[str],
-    new_point_ids: list[str],
-) -> Solid:
+    point_ids: Sequence[str],
+    id_factory: IDFactory,
+) -> tuple[Solid, list[Polygon], HullFallback]:
     """Convex hull of 3D points via scipy.spatial.ConvexHull on (E,N,Z).
 
-    Returns a Solid whose layers are the triangulated facets of the hull.
-    Each facet is a new Polygon (triangle) referencing existing or new Point IDs.
-    If all input points are coplanar (QhullError on 3D hull), falls back to
-    calling convex_hull() on (E,N) and returns a Polygon wrapped in a Solid
-    with two identical layers (degenerate flat solid — caller must handle).
+    Returns a Solid whose layers are the triangulated facets of the hull, wound
+    outward. Each facet is a new Polygon (triangle) referencing existing Point
+    IDs; no points are created. If all input points are coplanar, returns the 2D
+    hull taken within their own plane, wrapped in a Solid with two identical
+    layers (degenerate flat solid — caller must handle; see §13.7).
 
     Parameters
     ----------
     points_3d : Mapping[str, Point]
         Full point lookup.
-    point_ids : list[str]
+    point_ids : Sequence[str]
         IDs of the input points (subset of points_3d).
-    new_solid_id : str
-        ID for the returned Solid.
-    new_polygon_ids : list[str]
-        Pre-allocated IDs for each facet Polygon (len = number of hull facets).
-    new_point_ids : list[str]
-        Pre-allocated IDs for any new Points needed (hull vertices that are
-        not in the original point set; in practice QhullHull always returns
-        indices into the input, so this list is typically empty).
+    id_factory : IDFactory
+        Source of the Solid and facet Polygon IDs (see §13.12).
 
     Returns
     -------
-    tuple[Solid, list[Polygon]]
-        The Solid and the list of its constituent facet Polygons (to be
-        inserted into the project store by the command layer).
+    tuple[Solid, list[Polygon], HullFallback]
+        The Solid, its constituent Polygons (to be inserted into the project
+        store by the command layer), and the path taken.
 
     Raises
     ------
     ValueError
-        If fewer than 4 non-coplanar points are provided.
+        If fewer than 4 distinct point IDs are given, a point ID is missing, a coordinate is
+        non-finite, or all points are collinear.
     """
 
 # --- Ball geometry ---
@@ -559,6 +556,18 @@ def cylinder_axis_vector(cylinder: "Cylinder") -> np.ndarray:
     For inclined: (sin(az)*cos(el), cos(az)*cos(el), sin(el)).
     """
 
+CylinderCrossSection = CircleSection | EllipseSection | RectangleSection
+# CircleSection(radius), EllipseSection(semi_major, semi_minor),
+# RectangleSection(width, height) — frozen dataclasses.
+
+def cylinder_cross_section(cylinder: "Cylinder", plane_normal: np.ndarray) -> CylinderCrossSection:
+    """Classify a planar cut by the angle θ between plane normal and axis.
+
+    θ = 0 → circle of radius r; θ = π/2 → rectangle 2r × h; otherwise an ellipse
+    with semi-axes r/cos(θ) and r. Only the normal is used: the rectangle assumes
+    a plane containing the axis, and the ellipse is not clipped by the end caps.
+    """
+
 # --- Solid geometry (Mirtich 1996) ---
 
 def solid_faces(
@@ -566,9 +575,12 @@ def solid_faces(
     objects: Mapping[str, "GeoObject"],
     points: Mapping[str, Point],
 ) -> list[list[np.ndarray]]:
-    """Convert a Solid's layer stack to a list of triangle/quad face vertex lists.
+    """Convert a Solid's layer stack to a closed list of face vertex lists
+    (polygon caps plus triangle/quad lateral faces). See §13.8, including the
+    layer stacks it rejects with ValueError.
 
-    Used by solid_volume_centroid and solid_surface_areas.
+    Used by solid_volume_centroid; solid_lateral_surface_area and
+    solid_total_surface_area measure the same faces.
     Returns list of faces, each face being a list of (E,N,Z) numpy arrays.
     """
 
@@ -582,7 +594,8 @@ def solid_volume_centroid(
     Converts the layer stack to a closed B-rep (base face + top face +
     lateral triangulated faces), then runs the O(n) divergence-theorem
     surface-integral pass. Returns (volume, centroid) where centroid is
-    a (3,) float64 array (E, N, Z).
+    a (3,) float64 array (E, N, Z). A degenerate solid (|volume| < EPS_VOLUME)
+    returns (0.0, nan-filled centroid). Raises ValueError as solid_faces does.
 
     Cross-check formula (Wuttke 2021, Eq. 22):
         Vol = (1/3) * Σ_k Ar(face_k) * r_perp_k
@@ -1912,11 +1925,31 @@ All existing polygon operations (CCW winding, signed area, convexity, simplicity
 ### 13.6 Tangent `shape_type` dispatch
 `Tangent` binds to a Circle or a Ball, distinguished only by `shape_type`. Every consumer must branch on it: validation (`validate_circle_tangent_point` vs `validate_ball_tangent_point`/`validate_ball_tangent_perpendicular`), the geometry that computes/redraws the tangent line, and the properties panel. A `shape_type` that disagrees with the actual type of `shape_id` (e.g. `shape_type="ball"` pointing at a `ci_` ID) is a corrupt object — load validation must verify `objects[shape_id].type == shape_type` and reject the file otherwise. There is no `circle_id` field anywhere in the schema (pre-release; removed outright), so no legacy-key handling is needed.
 
-### 13.7 3D convex hull open problem — coplanar degenerate case
-`scipy.spatial.ConvexHull` (QHull — the Quickhull algorithm, Barber et al. 1996; §14) raises `QhullError` if all input points are coplanar in 3D. `convex_hull_3d()` must catch this and fall back to 2D hull + degenerate Solid. The degenerate Solid (two identical Polygon layers at the same altitude) has zero volume — detected via `validate_solid_non_degenerate(volume)` against `EPS_VOLUME` (`|volume| < EPS_VOLUME`). This is a recognized, correct outcome rather than a crash, but it should be surfaced to the user with a warning dialog rather than silently creating an invisible zero-extent Solid.
+### 13.7 3D convex hull — coplanar degenerate case
+`scipy.spatial.ConvexHull` (QHull — the Quickhull algorithm, Barber et al. 1996; §14) raises `QhullError` if all input points are coplanar in 3D, but it raises the same error for unrelated precision failures. `convex_hull_3d()` therefore checks the rank of the mean-centred coordinates first (the largest point extent along each principal axis against `EPS_DISTANCE`) and reports the outcome in the returned `HullFallback`:
+
+- **Rank 3** — a real hull (`NONE`). If QHull still rejects the set, a warning is logged and the points are flattened onto their best-fit plane (`QHULL_FAILURE`).
+- **Rank 2** — a degenerate Solid (`COPLANAR`): the 2D hull, taken in the points' own plane so that vertical and sloped planes work, stored as two identical Polygon layers. The ring is CCW in `(E, N)`, except that a vertical plane has no `(E, N)` winding. (Rank-3 hull facets are instead wound outward.)
+- **Rank below 2** — collinear or coincident points; raises `ValueError`.
+
+The degenerate Solid has zero volume — detected via `validate_solid_non_degenerate(volume)` against `EPS_VOLUME` (`|volume| < EPS_VOLUME`). This is a recognized, correct outcome rather than a crash, but it should be surfaced to the user with a warning dialog rather than silently creating an invisible zero-extent Solid.
 
 ### 13.8 Solid Mirtich algorithm — winding order for B-rep faces
-The Mirtich (1996) algorithm (§14) requires consistent outward-facing normals on all faces of the closed B-rep. When building the B-rep from the layer stack: bottom cap faces use the polygon's CCW order (as stored); top cap faces reverse the winding (to face upward/outward); lateral faces are wound from the correspondence between adjacent layer vertices. If adjacent polygon layers have different vertex counts, the fan triangulation must also produce consistent outward normals. A sign error in any face normal flips the contribution of that face and produces a wrong volume. Test with a unit cube (known volume = 1) and a tetrahedron (volume = base_area * height / 3).
+The Mirtich (1996) algorithm (§14) requires consistent outward-facing normals on all faces of the closed B-rep. When building the B-rep from the layer stack: the top cap uses the polygon's CCW order (as stored, facing upward); the bottom cap reverses the winding (to face downward); lateral faces are wound from the correspondence between adjacent layer vertices. A sign error in any face normal flips the contribution of that face and produces a wrong volume. Test with a unit cube (known volume = 1) and a tetrahedron (volume = base_area * height / 3).
+
+Adjacent rings are matched in two separate steps, each done once per ring:
+
+1. **Winding.** The first polygon ring is made CCW in `(E, N)`; each later one is reversed if its 3D normal opposes the ring below. `(E, N)` winding alone is not enough: two near-vertical layers leaning opposite ways are both CCW there but wind oppositely around the solid. **Limit:** adjacent layers must turn by less than 90° relative to each other. At or beyond a right angle the relative winding is ambiguous, and the closed but folded shell gives a wrong volume without an error. Split a sharper bend with an intermediate layer.
+2. **Start vertex.** The ring is rotated to the closest match with the ring below. Closeness must never decide winding.
+
+The caps and both neighbouring bands must all use that same matched ring; otherwise the shell is left open and the volume is silently wrong. A non-planar lateral quad is split along the diagonal from its first vertex, for both volume and area. A non-planar cap is split the same way for volume (the top cap from the vertex matched to the first layer's first vertex), but total surface area counts its projected (Newell) area.
+
+**Not yet implemented**, although `spec/MVP.md` promises measures for any solid. Both cases currently raise `ValueError`:
+
+- Adjacent polygon layers with different vertex counts, for which the spec calls for triangulated fan faces. When added, that triangulation must also produce consistent outward normals.
+- A Solid from a rank-3 `convex_hull_3d()`. Its `layers` hold hull facets, not cross-sections, so the `solid_*` functions detect and reject it.
+
+`convex_hull_3d()` also deviates from `spec/MVP.md` on input size: the spec offers the 3D hull from 3 points, while the function requires at least 4 distinct point IDs, since 3 points can only give a flat Solid.
 
 ### 13.9 EventBus listener retention
 The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. `CanvasTabController.teardown()` calls `teardown()` on all three canvas views; `MainWindow` calls `canvas_tabs.teardown()` on window close. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
