@@ -21,7 +21,9 @@ app, spanning both 2-D and 3-D/solid work.
 convexity, the 2-D convex hull, the direction unit vector, three intersection
 functions (line–line, line–polygon, polygon–polygon), the ray-polygon
 distance, the point/polygon and polygon/polygon distances, the tangent
-direction, and the vector endpoint.
+direction, the vector endpoint, and the scalar measurements (polygon and circle
+area and perimeter, the two extruded volumes, and the angle between
+directions).
 
 **3-D / solids:** the 3-D convex hull (:func:`convex_hull_3d`, with the
 coplanar/precision flat-Solid fallback), ball and cylinder measures, cylinder
@@ -71,6 +73,9 @@ a flagged flat Solid or raises ``ValueError``. The ball, cylinder and solid
 measures raise ``ValueError`` on corrupt input, with two non-raising signals:
 :func:`ball_cross_section_radius` returns ``None`` when the plane misses, and
 :func:`solid_volume_centroid` returns a ``nan`` centroid for a zero-volume Solid.
+Among the 2-D scalar measurements, the circle measures, the two extruded volumes
+and :func:`angle_between_directions` likewise raise ``ValueError`` on a bad
+radius, height or direction.
 
 Referenced IDs are **fail-loud**: a missing ID raises rather than being guessed
 or skipped. The 2-D functions let the ``KeyError`` from ``points[pid]``
@@ -111,11 +116,15 @@ __all__ = [
     "EllipseSection",
     "HullFallback",
     "RectangleSection",
+    "angle_between_directions",
     "azimuth",
     "ball_cross_section_radius",
     "ball_surface_area",
     "ball_tangent_direction",
     "ball_volume",
+    "circle_area",
+    "circle_circumference",
+    "circle_cylinder_volume",
     "convex_hull",
     "convex_hull_3d",
     "cylinder_axis_vector",
@@ -130,8 +139,11 @@ __all__ = [
     "line_intersection",
     "line_polygon_intersections",
     "point_polygon_distance",
+    "polygon_area",
+    "polygon_perimeter",
     "polygon_polygon_distance",
     "polygon_polygon_intersections",
+    "polygon_prism_volume",
     "ray_polygon_distance",
     "signed_area",
     "solid_faces",
@@ -329,6 +341,9 @@ def signed_area(polygon: Polygon, points: Mapping[str, Point]) -> np.float64:
         Signed area in square metres.
     """
     coords = _polygon_coords(polygon, points)
+    # Area does not depend on the origin. Raw UTM products reach ~1e13, where
+    # float64 resolves only ~2e-3 m², so measure from the first vertex instead.
+    coords = coords - coords[0]
     e = coords[:, 0]
     n = coords[:, 1]
     return np.float64(0.5) * (np.dot(e, np.roll(n, -1)) - np.dot(n, np.roll(e, -1)))
@@ -764,6 +779,154 @@ def polygon_polygon_distance(
     if shapely.intersects(sp_a, sp_b):
         return np.float64(0.0)
     return np.float64(shapely.distance(sp_a, sp_b))
+
+
+# ---------------------------------------------------------------------------
+# 2-D measurements
+# ---------------------------------------------------------------------------
+
+
+def _require_positive_height(height: float) -> None:
+    """Reject a non-finite or non-positive extrusion height.
+
+    Stricter than :func:`_require_non_negative`: the height of an extruded
+    measurement is typed by the user for that one query, and the spec requires a
+    positive value, so ``0`` is a mistake rather than a flat shape to report.
+    """
+    if not math.isfinite(height) or height <= 0.0:
+        raise ValueError(f"Height must be finite and > 0; got {height!r}")
+
+
+def polygon_area(polygon: Polygon, points: Mapping[str, Point]) -> np.float64:
+    """Unsigned area of ``polygon`` from ``(easting, northing)``; altitude is ignored.
+
+    Returns
+    -------
+    numpy.float64
+        Area in square metres.
+
+    Raises
+    ------
+    KeyError
+        If a referenced point ID is missing from ``points``.
+    """
+    return np.abs(signed_area(polygon, points))
+
+
+def polygon_perimeter(polygon: Polygon, points: Mapping[str, Point]) -> np.float64:
+    """Total edge length of the closed ring of ``polygon``.
+
+    Lengths are measured in ``(easting, northing)`` only; altitude is ignored.
+
+    Returns
+    -------
+    numpy.float64
+        Perimeter in metres.
+
+    Raises
+    ------
+    KeyError
+        If a referenced point ID is missing from ``points``.
+    """
+    coords = _polygon_coords(polygon, points)
+    edges = np.roll(coords, -1, axis=0) - coords
+    return np.sum(np.hypot(edges[:, 0], edges[:, 1]))
+
+
+def circle_area(radius: float) -> np.float64:
+    """Area of a circle of the given radius: ``π·r²``.
+
+    Raises
+    ------
+    ValueError
+        If ``radius`` is non-finite or negative.
+    """
+    _require_non_negative("Radius", radius)
+    return np.float64(math.pi * radius**2)
+
+
+def circle_circumference(radius: float) -> np.float64:
+    """Circumference of a circle of the given radius: ``2·π·r``.
+
+    Raises
+    ------
+    ValueError
+        If ``radius`` is non-finite or negative.
+    """
+    _require_non_negative("Radius", radius)
+    return np.float64(2.0 * math.pi * radius)
+
+
+def polygon_prism_volume(
+    polygon: Polygon, points: Mapping[str, Point], height: float
+) -> np.float64:
+    """Volume of the vertical prism extruded from ``polygon``: ``area · height``.
+
+    ``height`` is supplied by the user and is independent of the vertex
+    altitudes.
+
+    Returns
+    -------
+    numpy.float64
+        Volume in cubic metres.
+
+    Raises
+    ------
+    ValueError
+        If ``height`` is non-finite or not strictly positive.
+    KeyError
+        If a referenced point ID is missing from ``points``.
+    """
+    _require_positive_height(height)
+    return np.float64(polygon_area(polygon, points) * height)
+
+
+def circle_cylinder_volume(radius: float, height: float) -> np.float64:
+    """Volume of the vertical cylinder extruded from a circle: ``π·r²·h``.
+
+    Unlike :func:`cylinder_volume`, which measures a stored Cylinder's height
+    and permits ``0`` as a well-defined zero measure, ``height`` here is typed
+    by the user for this measurement and must be strictly positive.
+
+    Returns
+    -------
+    numpy.float64
+        Volume in cubic metres.
+
+    Raises
+    ------
+    ValueError
+        If ``radius`` is non-finite or negative, or ``height`` is non-finite or
+        not strictly positive.
+    """
+    _require_positive_height(height)
+    return cylinder_volume(radius, height)
+
+
+def angle_between_directions(obj_a: ElevatedObject, obj_b: ElevatedObject) -> np.float64:
+    """Unsigned angle between the horizontal lines two objects lie on.
+
+    Each object is read as an infinite line, so opposite directions give ``0``.
+    The two objects may use different direction modes; elevation is ignored.
+
+    The spec states the result as ``arccos(|cos(d₁ − d₂)|)``. That form is
+    ill-conditioned near parallel, where rounding in the cosine yields about
+    ``1e-8`` rad instead of ``0``, so the mathematically equal
+    ``atan2(|cross|, |dot|)`` of the two unit vectors is computed instead.
+
+    Returns
+    -------
+    numpy.float64
+        Angle in radians, in ``[0, π/2]``.
+
+    Raises
+    ------
+    ValueError
+        If either direction is not finite.
+    """
+    u = horizontal_unit_vector(obj_a)
+    v = horizontal_unit_vector(obj_b)
+    return np.arctan2(np.abs(_cross2d(u, v)), np.abs(np.dot(u, v)))
 
 
 # ---------------------------------------------------------------------------
