@@ -40,7 +40,7 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 | -- | -- | -- |
 | #106 Fix the wheel build | S | **Done.** Packages are declared explicitly and CI builds the wheel |
 | #107 Refresh `README.md` | S | **Done** |
-| Add the missing test for #81, then close it | S | Deleting the polygon behind a flat hull already removes the Solid, and undo restores it (checked by running it). Only a test is missing |
+| #81 Cascade delete with a duplicated layer ID | S | **Done.** The code already handled it; a test now covers delete, undo and redo |
 | Settle #82 | S | Rotated and reversed rings are now matched and tested. What remains is the documented limit for layers that turn 90° or more; move that to the Solid form (#68) |
 | Merge #79 into #80, #81 and #82 | S | It repeats them. Keep its one extra item, rejecting degenerate Solids, in #80 |
 
@@ -50,12 +50,12 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 
 | Order | Issue | Size | Notes |
 | -- | -- | -- | -- |
-| 1 | #73 `Literal` type names | S | Do first; the serializer dispatches on these names |
+| 1 | #73 `Literal` type names | S | **Done** |
 | 2 | #108 Parent IDs on intersection points | M | Decision 1. #41 needs it, no model field exists, and it changes the JSON schema |
 | 3 | #12 Project coordinator | M | Everything after this depends on it |
 | 4 | #17 + #51 Serializer | L | One PR; #51 is a constraint on #17, not separate work |
 | 5 | #18 Schema versioning | M | Design the unknown-key storage together with #17. Must also keep unknown object *types* |
-| any | #109 2D scalar measurements | S | Polygon area and perimeter, circle area and circumference, angle between directions, prism and cylinder-by-height volume. Can go in alongside anything else |
+| any | #109 2D scalar measurements | S | **Done** |
 
 Settle one layering conflict in #12: the design says `Project.load()` calls the serializer, yet its layer rules do not let `project.py` import `persistence/`.
 
@@ -156,9 +156,6 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 ## Next pull requests
 
-1. #73, plus the missing #81 test.
-2. #108, after Decision 1.
-3. #12 Project coordinator.
-4. #17 + #51 serializer, designed together with #18.
-
-#109 can go in alongside any of these.
+1. #108, after Decision 1.
+2. #12 Project coordinator.
+3. #17 + #51 serializer, designed together with #18.

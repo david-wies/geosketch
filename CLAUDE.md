@@ -52,7 +52,7 @@ When adding a third-party dependency, verify it carries a license compatible wit
 
 ## Repository status
 
-The foundation layers are implemented and tested: `models/`, `utils/`, and in `services/` the `geometry`, `validation`, `commands` and `dep_graph` modules (`geometry` still lacks convex skull and a few measurements). Still empty stubs: `project.py`, `services/render.py`, `canvas/`, `ui/` and `persistence/`. The entry point is wired and runnable but only prints a placeholder (`geometry/__main__.py`).
+The foundation layers are implemented and tested: `models/`, `utils/`, and in `services/` the `geometry`, `validation`, `commands` and `dep_graph` modules (`geometry` still lacks convex skull). Still empty stubs: `project.py`, `services/render.py`, `canvas/`, `ui/` and `persistence/`. The entry point is wired and runnable but only prints a placeholder (`geometry/__main__.py`).
 
 The real entry point is `geometry/__main__.py` (declared in `pyproject.toml`). `main.py` at the repo root is a convenience shim for `python main.py` during development; keep all startup logic in `geometry/__main__.py`.
 
