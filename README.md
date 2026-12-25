@@ -39,7 +39,7 @@ python -m geometry
 ## Development
 
 ```bash
-# All CI checks: lint, format, pylint, yamllint, pyright, tests with coverage
+# All CI checks: lint, format, pylint, YAML, Markdown, pyright, tests with coverage
 ./scripts/check.sh
 
 # Tests only
@@ -51,7 +51,7 @@ python -m geometry
 
 ## Project layout
 
-```
+```text
 geometry/       main package (models, services, canvas, ui, persistence, utils)
 spec/           product spec (MVP.md) and UI/UX wireframes
 docs/           architecture and design notes

@@ -1,0 +1,6 @@
+# Keep consecutive numbers in ordered lists instead of "1." on every item.
+number = true
+
+[plugin.tables]
+# Do not pad table cells to the widest one.
+compact_tables = true

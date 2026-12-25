@@ -1,13 +1,13 @@
 # GeoSketch - MVP Specification
 
-**Version**: 1.0  
-**Date**: May 16, 2026  
-**Target Platform**: Desktop Application (Python with tkinter + matplotlib)  
-**Coordinate System**: UTM (Universal Transverse Mercator) in meters  
-**Precision**: NumPy float64 (IEEE 754 double precision)  
-**Persistence**: JSON file format  
+**Version**: 1.0\
+**Date**: May 16, 2026\
+**Target Platform**: Desktop Application (Python with tkinter + matplotlib)\
+**Coordinate System**: UTM (Universal Transverse Mercator) in meters\
+**Precision**: NumPy float64 (IEEE 754 double precision)\
+**Persistence**: JSON file format
 
----
+______________________________________________________________________
 
 ## Executive Summary
 
@@ -15,19 +15,21 @@ GeoSketch is a desktop application that enables users to create, visualize, mani
 
 The application supports multiple input methods (clicking on canvas, form inputs, file imports), real-time visualization, and project persistence via JSON files.
 
----
+______________________________________________________________________
 
 ## Core Concepts
 
 ### Coordinate System
+
 - **System**: Universal Transverse Mercator (UTM)
 - **Units**: Meters
 - **Notation**: All coordinates expressed as (Easting, Northing) pairs
 - **Altitude (Z)**: Every Point has an altitude (Z) value in meters above datum, defaulting to 0.0. Altitude enables the 3D view tab and the Slice view tab. The domain's 2D geometric calculations (direction, area, intersection, distance) always use only (Easting, Northing) and are unaffected by altitude.
-- **Azimuth Convention**: Measured clockwise from North, range [0, 2π) radians
-- **Angle Convention**: Standard mathematical angles, measured counter-clockwise from East, range [0, 2π) radians or [0°, 360°)
+- **Azimuth Convention**: Measured clockwise from North, range \[0, 2π) radians
+- **Angle Convention**: Standard mathematical angles, measured counter-clockwise from East, range \[0, 2π) radians or \[0°, 360°)
 
 ### Precision & Numeric Handling
+
 - The application uses NumPy float64 as the reference precision level for all geometry results, even though not every operation must be implemented with NumPy.
 - Calculations may use NumPy, Python math, or other numeric libraries, but outputs must be consistent with NumPy float64 semantics.
 - Distance calculations: 3D Euclidean (√[(Δeast)² + (Δnorth)² + (Δaltitude)²])
@@ -35,11 +37,12 @@ The application supports multiple input methods (clicking on canvas, form inputs
 - Polygon vertex ordering: Counter-clockwise (CCW)
 
 ### Mode Enumerations
+
 Selection and creation modes use enumerated values rather than free-form strings.
 The in-memory enum and the JSON wire format are deliberately different so they can evolve independently:
 
 | Concept | In-memory enum (Python) | JSON string (on disk) |
-|---|---|---|
+| -- | -- | -- |
 | Direction mode | `DirectionMode.AZIMUTH`, `DirectionMode.ANGLE` | `"azimuth"`, `"angle"` |
 | Direction units | `DirectionUnits.RADIANS`, `DirectionUnits.DEGREES` | `"radians"`, `"degrees"` |
 | Input mode (UI) | `InputMode.CLICK`, `InputMode.FORM` | not persisted |
@@ -47,10 +50,11 @@ The in-memory enum and the JSON wire format are deliberately different so they c
 Serialization MUST lowercase the enum name; deserialization MUST be case-insensitive but produce canonical lowercase on re-save.
 
 ### Numerical Tolerances
+
 All comparisons that involve floating-point geometry use named tolerances, not bare literals. These are the reference values; implementations may centralize them in a constants module:
 
 | Name | Value | Use |
-|---|---|---|
+| -- | -- | -- |
 | `EPS_DISTANCE` | `1e-6` m | "is point on circle", "are segments coincident", "do polygons touch" |
 | `EPS_ANGLE` | `1e-9` rad | "are lines parallel", "is cross product zero" |
 | `EPS_AREA` | `1e-9` m² | signed-area sign check for CCW reorder |
@@ -61,12 +65,13 @@ All comparisons that involve floating-point geometry use named tolerances, not b
 Validation that a tangent point lies on its circle uses `|distance(point, center) - radius| < EPS_DISTANCE`. Parallel-line detection uses `|cross(d1, d2)| < EPS_ANGLE`.
 
 ### Object Identity
+
 - Each object has a unique ID (string format: "type_NNN")
 - IDs are immutable and persist across save/load cycles
 - References between objects use ID strings, not memory pointers
 
 | Object type | ID prefix | Example |
-|---|---|---|
+| -- | -- | -- |
 | Point | `pt` | `pt_001` |
 | Line | `ln` | `ln_001` |
 | Polygon | `pg` | `pg_001` |
@@ -78,14 +83,16 @@ Validation that a tangent point lies on its circle uses `|distance(point, center
 | Solid | `so` | `so_001` |
 | Tangent | `tg` | `tg_001` |
 
----
+______________________________________________________________________
 
 ## Object Types
 
 ### 1. Point
+
 **Description**: A single location in UTM space.
 
 **Properties**:
+
 - `name`: string (user-assigned identifier)
 - `id`: string (system-generated unique ID)
 - `type`: "point"
@@ -97,22 +104,25 @@ Validation that a tangent point lies on its circle uses `|distance(point, center
 - `visibility`: boolean
 
 **Creation Methods**:
+
 - **Click Mode**: User clicks on canvas; coordinates captured from click location
 - **Form Input**: User enters easting, northing, name, color, and optionally altitude (Z) in dialog. Leaving altitude blank defaults to 0.0.
 - **Relative Coordinates**: User selects reference point + delta easting/northing; absolute coordinates calculated as: `absolute = reference + delta`
 - **Text Import**: User provides text; regex extracts name, northing, easting. The import dialog includes a `Use reference point` checkbox; when checked, a combobox of existing points becomes enabled and the parsed `(northing, easting)` values are interpreted as **deltas** from the selected reference point (absolute = reference + delta). When unchecked, values are absolute UTM coordinates and the combobox is disabled.
 
-**Regex Pattern for Text Import**: `(\w+)\s+([\d.-]+)\s+([\d.-]+)`  
+**Regex Pattern for Text Import**: `(\w+)\s+([\d.-]+)\s+([\d.-]+)`\
 Captures: [1] name, [2] northing, [3] easting
 
 > ⚠️ **Axis-order foot-gun**: the text-import format is `name northing easting`, but the polygon file format and every internal API use `easting northing`. The order is reversed *only* for point text import (it matches a common survey-export convention). Do not "normalize" this without changing the spec.
 
----
+______________________________________________________________________
 
 ### 2. Line
+
 **Description**: An infinite line through two points in 3D space.
 
 **Properties**:
+
 - `name`: string
 - `id`: string
 - `type`: "line"
@@ -128,19 +138,23 @@ Captures: [1] name, [2] northing, [3] easting
 - `visibility`: boolean
 
 **Creation Methods**:
+
 - **Click Mode**: User selects 2 distinct points via clicks or dropdown; direction and elevation computed from their 3D coordinates
 - **Form Input**: User selects point A and point B from dropdowns
 
 **Automatic Calculations**:
-- Direction (azimuth): `atan2(Δeast, Δnorth)`, normalized to [0, 2π)
+
+- Direction (azimuth): `atan2(Δeast, Δnorth)`, normalized to \[0, 2π)
 - Elevation: `atan2(Δaltitude, √(Δeast² + Δnorth²))`, range [-π/2, π/2]
 
----
+______________________________________________________________________
 
 ### 3. Polygon
+
 **Description**: A closed shape defined by 3 or more points in counter-clockwise order.
 
 **Properties**:
+
 - `name`: string
 - `id`: string
 - `type`: "polygon"
@@ -152,6 +166,7 @@ Captures: [1] name, [2] northing, [3] easting
 - `visibility`: boolean
 
 **Creation Methods**:
+
 - **Click Mode**: User selects 3+ points in sequence; CCW ordering automatically applied
 - **Form Input**: User multi-selects points from list; CCW ordering automatically applied
 - **File Import**: User selects polygon file with coordinate lines. The import dialog exposes two controls:
@@ -163,26 +178,31 @@ Captures: [1] name, [2] northing, [3] easting
 - **Simple Polygon Validation**: Polygon must be simple (no self-intersections); the system verifies simplicity before approval using segment-segment intersection tests over all non-adjacent edge pairs.
 
 **File Import Format**:
-```
+
+```text
 4
 123456.789 4567890.123
 123457.456 4567891.456
 123458.123 4567892.789
 123457.890 4567891.234
 ```
-First line: number of vertices  
+
+First line: number of vertices\
 Subsequent lines: easting northing (space-separated)
 
 **Automatic Calculations**:
+
 - Vertex ordering: the user's input order is preserved. The system computes the signed shoelace area; if it is negative (CW), the vertex list is **reversed in place**. Centroid-based angle sorting is **not** used — it mangles concave polygons. If `|signed_area| < EPS_AREA`, the polygon is degenerate and rejected.
 - Convexity: Cached on creation; uses cross-product method for all consecutive vertex triplets. Sign of every cross product must agree.
 
----
+______________________________________________________________________
 
 ### 4. Ray
+
 **Description**: An infinite half-line in 3D space with an origin point, horizontal direction, and elevation angle.
 
 **Properties**:
+
 - `name`: string
 - `id`: string
 - `type`: "ray"
@@ -197,15 +217,18 @@ Subsequent lines: easting northing (space-separated)
 - `visibility`: boolean
 
 **Creation Methods**:
+
 - **Click Mode**: User clicks origin point, then secondary point; direction and elevation computed from origin to secondary point using their 3D coordinates
 - **Form Input**: User selects origin point and enters direction (azimuth or angle, radians or degrees) and elevation angle
 
----
+______________________________________________________________________
 
 ### 5. Vector
+
 **Description**: A directed line segment in 3D space with origin, direction, elevation, and length.
 
 **Properties**:
+
 - `name`: string
 - `id`: string
 - `type`: "vector"
@@ -223,26 +246,31 @@ Subsequent lines: easting northing (space-separated)
 - `visibility`: boolean
 
 **Creation Methods**:
+
 - **Click Mode**: User clicks origin point, then endpoint point; direction and length calculated from origin to endpoint
 - **Form Input**: User may create by either:
   - length + direction (azimuth or angle, radians or degrees)
   - origin + endpoint point selection
 
 **Direction Input Modes**:
+
 - **Azimuth Mode**: Angle in radians or degrees, measured clockwise from North
 - **Angle Mode**: Standard math angle in radians or degrees, measured counter-clockwise from East
 
 **Automatic Calculations**:
+
 - Endpoint 3D: `(origin_e + L·sin(az)·cos(el), origin_n + L·cos(az)·cos(el), origin_z + L·sin(el))`; the `sin(az)/cos(az)` swap is the azimuth convention — do not change
 - Horizontal distance (2D projected length): `L·cos(el)`
 - Direction and elevation conversion: bidirectional between azimuth/angle and radians/degrees
 
----
+______________________________________________________________________
 
 ### 6. Circle
+
 **Description**: A 2D flat circle (horizontal disk) with center point and radius. Always rendered in the horizontal plane at the center point's altitude. For a 3D sphere use Ball; for a cylindrical shape use Cylinder.
 
 **Properties**:
+
 - `name`: string
 - `id`: string
 - `type`: "circle"
@@ -254,15 +282,18 @@ Subsequent lines: easting northing (space-separated)
 - `visibility`: boolean
 
 **Creation Methods**:
+
 - **Click Mode**: User clicks center point, then secondary point; radius calculated as Euclidean distance from center to secondary point
 - **Form Input**: User selects center point and enters radius value
 
----
+______________________________________________________________________
 
 ### 7. Ball
+
 **Description**: A 3D sphere defined by a center point and radius. In the 2D flat view it projects as a circle; in the 3D view it renders as a wireframe sphere; in the Slice view the cross-section is a circle whose radius depends on the plane's distance from the center.
 
 **Properties**:
+
 - `name`: string
 - `id`: string (format: `ba_NNN`)
 - `type`: "ball"
@@ -274,20 +305,24 @@ Subsequent lines: easting northing (space-separated)
 - `visibility`: boolean
 
 **Creation Methods**:
+
 - **Click Mode**: User clicks center point, then secondary point; radius calculated as 3D Euclidean distance from center to secondary point
 - **Form Input**: User selects center point and enters radius value
 
 **Rendering**:
+
 - **2D flat**: circle at `(center.easting, center.northing)` with radius `r` (same appearance as Circle)
 - **3D**: wireframe sphere at the center's 3D position
 - **Slice**: if the cutting plane is within radius of the center, shows the circular cross-section of radius `√(r² − d²)` where `d` is the signed distance from the center to the plane; otherwise not shown
 
----
+______________________________________________________________________
 
 ### 8. Cylinder
+
 **Description**: A 3D cylinder with a circular cross-section, defined by a base-center point, radius, height, and axis orientation. The axis can be vertical (pointing straight up) or inclined at any azimuth and elevation angle.
 
 **Properties**:
+
 - `name`: string
 - `id`: string (format: `cy_NNN`)
 - `type`: "cylinder"
@@ -307,22 +342,26 @@ Subsequent lines: easting northing (space-separated)
 > **Note**: When `axis_mode = "vertical"`, `axis_azimuth` is stored as 0 and `axis_elevation` as π/2 but neither is shown in the form. The rendered cylinder is a right-circular cylinder pointing straight up from the base center.
 
 **Creation Methods**:
+
 - **Form Input**: User selects base center point; enters radius and height; chooses axis mode (`Vertical` / `Inclined`). In Inclined mode: enters azimuth (direction mode + units radios) and elevation angle (same units). No click mode — a cylinder requires multiple numeric parameters that cannot be captured by two canvas clicks.
 
 **Rendering**:
+
 - **2D flat**: base circle at `(base_center.easting, base_center.northing)` with radius `r`; a dashed line indicates the projected axis direction for inclined cylinders
 - **3D**: cylinder surface (base circle + top circle + lateral surface) positioned along the axis vector from the base center
 - **Slice**: cross-section shape depends on cutting angle relative to axis — a plane perpendicular to the axis gives a circle; oblique planes give an ellipse; a plane parallel to the axis gives a rectangle
 
----
+______________________________________________________________________
 
 ### 9. Tangent
+
 **Description**: A line that is tangent (perpendicular to the radius) to a Circle or a Ball at a point on its surface.
 
 - **Circle tangent**: the tangent line lies in the horizontal plane of the circle. Its direction is uniquely determined by the point on the circumference — no extra input required.
 - **Ball tangent**: the tangent line lies in the plane tangent to the sphere at the given point. Any direction in that plane is valid; the user must supply both azimuth and elevation. Validation requires that the direction vector is perpendicular to the radius vector at that point (dot product < EPS_ANGLE).
 
 **Properties**:
+
 - `name`: string
 - `id`: string
 - `type`: "tangent"
@@ -341,23 +380,28 @@ Subsequent lines: easting northing (space-separated)
 > ⚠️ **JSON migration note**: Files written before this schema change used `circle_id` instead of `shape_id` + `shape_type`. The loader treats a present `circle_id` key as `shape_id = circle_id, shape_type = "circle"` for backward compatibility.
 
 **Creation Methods**:
+
 - **Click Mode**: User clicks a point on a circle's circumference; tangent direction is computed automatically. Click mode is available for Circle only — Ball tangents require an explicit direction and must use Form Input.
 - **Form Input**: User selects shape type (Circle / Ball radio), then selects the shape and a Point. For Circle the direction is computed automatically. For Ball the user also enters azimuth and elevation.
 
 **Validation**:
+
 - Circle: `|distance(point, center) − radius| < EPS_DISTANCE`
 - Ball: same distance check; additionally `|direction_vector · radius_unit_vector| < EPS_ANGLE` (perpendicularity)
 
 **Automatic Calculations**:
+
 - **Circle tangent direction**: `tangent_azimuth = (radius_azimuth + π/2) mod 2π`, `elevation = 0`. The opposite direction `(tangent_azimuth + π) mod 2π` is geometrically equivalent and may be exposed via a "Flip" action.
 - **Ball tangent direction**: user-supplied; validated as perpendicular to radius; Flip action available.
 
----
+______________________________________________________________________
 
 ### 10. Solid
+
 **Description**: A general 3D solid defined by an ordered stack of cross-section **layers**. Each layer is either a Polygon (a cross-section at some altitude) or a single Point (a pyramid apex/nadir). The solid's surface is the closed shell formed by connecting adjacent layers. This covers boxes (two rectangles), pyramids (polygon + apex point), frustums (two differently-sized polygons), lofted blades (any sequence of polygons), and more.
 
 **Properties**:
+
 - `name`: string
 - `id`: string (format: `so_NNN`)
 - `type`: "solid"
@@ -368,6 +412,7 @@ Subsequent lines: easting northing (space-separated)
 - `visibility`: boolean
 
 **Layer rules**:
+
 - Adjacent Polygon layers should have the same vertex count so that corresponding vertices can be connected into quadrilateral lateral faces. If vertex counts differ, the solid uses triangulated fan faces between the layers (with a warning shown on creation).
 - A Point layer produces a triangulated fan from that apex point to all edges of the adjacent polygon.
 - Polygons do not need to be horizontally flat — each polygon's vertices carry their own 3D altitudes via the Point model. The layer order is the user's declared bottom-to-top sequence, not derived from altitude.
@@ -375,9 +420,11 @@ Subsequent lines: easting northing (space-separated)
 **Cascade note**: Deleting any Polygon or Point that appears in a Solid's `layers` list cascades to delete the Solid.
 
 **Creation Methods**:
+
 - **Form Input**: User builds an ordered list of layers. Each row in the list specifies a shape type (`Polygon` / `Point`) and selects an existing object from a combobox. Rows can be reordered and added/removed. No click mode.
 
 > **Shape examples:**
+>
 > - **Box**: two rectangular Polygons at different altitudes
 > - **Pyramid**: one base Polygon + one apex Point
 > - **Frustum**: two similar Polygons of different sizes
@@ -385,232 +432,268 @@ Subsequent lines: easting northing (space-separated)
 > - **Wedge**: a triangle polygon + a line segment — use a degenerate 2-vertex "polygon" if needed, or place two vertices of the top layer at the same point
 
 **Rendering**:
+
 - **2D flat**: outline of the bottom-layer polygon projected to (E, N)
 - **3D**: wireframe shell — each polygon layer drawn, plus lateral edges connecting corresponding vertices of adjacent layers
 - **Slice**: the plane intersects each lateral face (a triangle or quad); collect all intersection line segments and render as a 2D polygon cross-section
 
 **Mass properties** (auto-shown in right panel when a Solid is selected):
+
 - **Volume**: exact, computed by [Mirtich (1996)](https://www.cs.uaf.edu/2015/spring/cs482/lecture/02_20_boundary/Fast%20and%20accurate%20computation%20of%20polyhedral%20mass%20properties.pdf) algorithm — the layer stack is converted to a closed B-rep (base face + top face + lateral triangulated faces) and the single O(n) traversal runs over all faces
-- **Centroid**: `(Tx/V, Ty/V, Tz/V)` from the same Mirtich pass; displayed as `(E, N, Z)` in meters. Cross-check: [Wuttke (2021)](https://journals.iucr.org/j/issues/2021/02/00/vg5135/vg5135.pdf) Eq. 22 — Vol = ⅓ Σₖ Ar(Γₖ)·r_⊥ₖ
+- **Centroid**: `(Tx/V, Ty/V, Tz/V)` from the same Mirtich pass; displayed as `(E, N, Z)` in meters. Cross-check: [Wuttke (2021)](https://journals.iucr.org/j/issues/2021/02/00/vg5135/vg5135.pdf) Eq. 22 — Vol = ⅓ Σₖ Ar(Γₖ)·r\_⊥ₖ
 - **Lateral Surface Area**: sum of all lateral face areas (triangles and quads between layers)
 - **Total Surface Area**: lateral area + area of any polygon cap faces (first and last layers if they are polygons)
 
----
+______________________________________________________________________
 
 ## Calculations & Operations
 
 ### Direction Calculation
-**Input**: Line object (or two points)  
-**Output**: Azimuth (float, radians [0, 2π))  
-**Formula**: `azimuth = atan2(Δeast, Δnorth)`, normalized to [0, 2π)  
+
+**Input**: Line object (or two points)\
+**Output**: Azimuth (float, radians \[0, 2π))\
+**Formula**: `azimuth = atan2(Δeast, Δnorth)`, normalized to \[0, 2π)\
 **Description**: Determines the compass direction a line points, measured clockwise from North. Direction calculation is also relevant for tangent objects and for all geometry objects that store an orientation.
 
 ### Convexity Check
-**Input**: Polygon object  
-**Output**: Boolean (True = convex, False = concave)  
-**Method**: Cross-product method for all consecutive vertex triplets  
+
+**Input**: Polygon object\
+**Output**: Boolean (True = convex, False = concave)\
+**Method**: Cross-product method for all consecutive vertex triplets\
 **Description**: Determines if all interior angles are less than 180°.
 
 ### Convex Hull Calculation — 2D
-**Input**: Polygon object  
-**Output**: New Polygon object (named `"[original_name]_convex_hull"`)  
-**Method**: `scipy.spatial.ConvexHull` — the QHull implementation of the [Quickhull algorithm (Barber, Dobkin & Huhdanpaa 1996)](https://doi.org/10.1145/235815.235821). Returns vertex indices into the original point array; hull polygon reuses existing Point IDs without creating new points. O(n log r) for n input points, r hull vertices.  
+
+**Input**: Polygon object\
+**Output**: New Polygon object (named `"[original_name]_convex_hull"`)\
+**Method**: `scipy.spatial.ConvexHull` — the QHull implementation of the [Quickhull algorithm (Barber, Dobkin & Huhdanpaa 1996)](https://doi.org/10.1145/235815.235821). Returns vertex indices into the original point array; hull polygon reuses existing Point IDs without creating new points. O(n log r) for n input points, r hull vertices.\
 **Description**: Creates the smallest convex polygon containing all vertices of the input polygon. Operates on `(easting, northing)` only — altitude is ignored.
 
 ### Convex Hull Calculation — 3D
-**Input**: Solid object (uses all 3D vertex positions across all layers) OR a user-selected set of 3 or more Points with non-trivial altitude variation  
-**Output**: New Solid object (named `"[original_name]_convex_hull_3d"`) whose faces are the triangulated facets of the convex hull  
-**Method**: `scipy.spatial.ConvexHull` in 3D — the same QHull/Quickhull algorithm ([Barber et al. 1996](https://doi.org/10.1145/235815.235821)) applied to `(easting, northing, altitude)` coordinates. Returns triangular facets and vertex indices. The output Solid stores these hull facets as triangulated layers. O(n log r) expected complexity.  
-**GPU note**: For very large point sets (millions of points) the CudaHull parallel algorithm ([Stein, Geva & El-Sana 2012](https://doi.org/10.1016/j.cag.2012.02.012)) achieves 30–40× speedup over CPU QHull. GeoSketch uses CPU QHull (via scipy) at typical scene sizes; CudaHull is noted for future large-scale applications.  
+
+**Input**: Solid object (uses all 3D vertex positions across all layers) OR a user-selected set of 3 or more Points with non-trivial altitude variation\
+**Output**: New Solid object (named `"[original_name]_convex_hull_3d"`) whose faces are the triangulated facets of the convex hull\
+**Method**: `scipy.spatial.ConvexHull` in 3D — the same QHull/Quickhull algorithm ([Barber et al. 1996](https://doi.org/10.1145/235815.235821)) applied to `(easting, northing, altitude)` coordinates. Returns triangular facets and vertex indices. The output Solid stores these hull facets as triangulated layers. O(n log r) expected complexity.\
+**GPU note**: For very large point sets (millions of points) the CudaHull parallel algorithm ([Stein, Geva & El-Sana 2012](https://doi.org/10.1016/j.cag.2012.02.012)) achieves 30–40× speedup over CPU QHull. GeoSketch uses CPU QHull (via scipy) at typical scene sizes; CudaHull is noted for future large-scale applications.\
 **Description**: Creates the smallest convex polyhedron containing all 3D vertices of the input. The output hull reuses existing Point IDs where possible. If all input points are coplanar the result degenerates to a flat Solid: the 2D hull polygon, stored as two identical layers with zero volume.
 
 ### Convex Skull Calculation (Potato Peeling) — 2D only
+
 **Scope**: Applies to **2D polygons** (planar point sets in (E, N)) only. See Future Enhancements for the 3D case.
 
-**Input**: Polygon object  
-**Output**: New Polygon object (named `"[original_name]_skull"`)  
-**Method**: Maximum inscribed convex polygon — also known as the *potato peeling problem* ([Goodman 1981](https://doi.org/10.1007/BF00183192)). [Chang and Yap (1986)](https://doi.org/10.1007/BF02187692) gave the best known exact algorithm in **O(n^7)** time; no better general bound is known (as of 2004 this remained an open question). Skull vertices are unconstrained: they may lie anywhere on the input boundary or interior, not only at the input's vertices. Implementation strategy: for convex polygons (detected via `is_convex`) return the polygon itself immediately. For concave polygons with small vertex counts (≤ 12) consider the O(n^7) exact algorithm; for larger polygons use a documented approximation (e.g. iterative half-plane refinement or vertex-subset DP) with a note in the result dialog that the answer is approximate.  
+**Input**: Polygon object\
+**Output**: New Polygon object (named `"[original_name]_skull"`)\
+**Method**: Maximum inscribed convex polygon — also known as the *potato peeling problem* ([Goodman 1981](https://doi.org/10.1007/BF00183192)). [Chang and Yap (1986)](https://doi.org/10.1007/BF02187692) gave the best known exact algorithm in **O(n^7)** time; no better general bound is known (as of 2004 this remained an open question). Skull vertices are unconstrained: they may lie anywhere on the input boundary or interior, not only at the input's vertices. Implementation strategy: for convex polygons (detected via `is_convex`) return the polygon itself immediately. For concave polygons with small vertex counts (≤ 12) consider the O(n^7) exact algorithm; for larger polygons use a documented approximation (e.g. iterative half-plane refinement or vertex-subset DP) with a note in the result dialog that the answer is approximate.\
 **Description**: Computes the **convex skull** of the polygon: the largest-area convex polygon that lies entirely inside the input polygon. Contrasted with convex hull (smallest convex polygon *containing* the input), the convex skull is the largest convex polygon *contained within* the input. The exact solution is O(n^7) and practical only for small polygons; the implementation transparently flags whether the result is exact or approximate.
 
 ### Intersection Point (Line ↔ Line)
-**Input**: Two Line objects  
-**Output**: Point object or "No Intersection" (for parallel lines)  
-**Method**: Parametric line equation solving  
+
+**Input**: Two Line objects\
+**Output**: Point object or "No Intersection" (for parallel lines)\
+**Method**: Parametric line equation solving\
 **Description**: Finds point where two lines cross. Returns None for parallel lines.
 
 ### Intersection Points (Line ↔ Polygon)
-**Input**: Line object, Polygon object  
-**Output**: List of Point objects (ordered along line)  
+
+**Input**: Line object, Polygon object\
+**Output**: List of Point objects (ordered along line)\
 **Description**: Finds all points where line crosses polygon boundary.
 
 ### Intersection Distance (Ray ↔ Polygon)
-**Input**: Ray object, Polygon object  
-**Output**: Float (distance in meters) or Infinity  
+
+**Input**: Ray object, Polygon object\
+**Output**: Float (distance in meters) or Infinity\
 **Description**: Returns distance from ray origin to nearest intersection point on polygon. If ray doesn't intersect polygon, returns Infinity.
 
 ### Intersection Points (Polygon ↔ Polygon)
-**Input**: Two Polygon objects  
-**Output**: List of Point objects (ordered)  
+
+**Input**: Two Polygon objects\
+**Output**: List of Point objects (ordered)\
 **Description**: Finds all points where polygon boundaries cross.
 
 ### Distance (Point ↔ Point)
 
-**Input**: Two Point objects  
-**Output**: Float (distance in meters)  
-**Formula**: `distance = √[(Δeast)² + (Δnorth)² + (Δaltitude)²]`  
+**Input**: Two Point objects\
+**Output**: Float (distance in meters)\
+**Formula**: `distance = √[(Δeast)² + (Δnorth)² + (Δaltitude)²]`\
 **Description**: 3D Euclidean distance between two points. Matches the `length` property of a Vector defined by the same two points. When altitude is 0.0 for both points the result equals the 2D formula.
 
 ### Distance (Point ↔ Polygon)
-**Input**: Point object, Polygon object  
-**Output**: Float (distance in meters)  
+
+**Input**: Point object, Polygon object\
+**Output**: Float (distance in meters)\
 **Rules**:
+
 - If point is inside polygon: distance = 0
 - If point is outside polygon: distance = minimum distance to any polygon edge
-**Description**: Shortest distance from point to polygon boundary or interior.
+  **Description**: Shortest distance from point to polygon boundary or interior.
 
 ### Distance (Ray ↔ Polygon)
-**Input**: Ray object, Polygon object  
-**Output**: Float (distance in meters) or Infinity  
+
+**Input**: Ray object, Polygon object\
+**Output**: Float (distance in meters) or Infinity\
 **Description**: Same as "Intersection Distance" - distance from ray origin to nearest intersection point.
 
 ### Distance (Polygon ↔ Polygon)
-**Input**: Two Polygon objects  
-**Output**: Float (distance in meters)  
+
+**Input**: Two Polygon objects\
+**Output**: Float (distance in meters)\
 **Rules**:
+
 - If polygons intersect or touch: distance = 0
 - Otherwise: distance = minimum distance between any edge of one polygon and any edge of the other polygon
-**Description**: Shortest distance between two polygon boundaries.
+  **Description**: Shortest distance between two polygon boundaries.
 
----
+______________________________________________________________________
 
 ## Measurements
 
 Measurement tools compute scalar properties of existing objects. They are read-only operations: invoking a measurement does **not** create a new persisted object — the result is shown in a result panel and may be copied to the clipboard.
 
 ### Polygon Area
-**Input**: Polygon object  
-**Output**: Float (square meters)  
-**Formula**: shoelace — `area = 0.5 · |Σᵢ (eᵢ · nᵢ₊₁ − eᵢ₊₁ · nᵢ)|`, indices mod n  
+
+**Input**: Polygon object\
+**Output**: Float (square meters)\
+**Formula**: shoelace — `area = 0.5 · |Σᵢ (eᵢ · nᵢ₊₁ − eᵢ₊₁ · nᵢ)|`, indices mod n\
 **Description**: Signed shoelace magnitude. Always non-negative because polygons are stored CCW; the sign of the raw shoelace is also used internally by the CCW-reverse step but the user-facing value is the absolute area.
 
 ### Polygon Perimeter
-**Input**: Polygon object  
-**Output**: Float (meters)  
-**Formula**: `perimeter = Σᵢ √[(eᵢ₊₁ − eᵢ)² + (nᵢ₊₁ − nᵢ)²]`, indices mod n  
+
+**Input**: Polygon object\
+**Output**: Float (meters)\
+**Formula**: `perimeter = Σᵢ √[(eᵢ₊₁ − eᵢ)² + (nᵢ₊₁ − nᵢ)²]`, indices mod n\
 **Description**: Sum of edge lengths.
 
 ### Circle Area
-**Input**: Circle object  
-**Output**: Float (square meters)  
-**Formula**: `area = π · r²`  
+
+**Input**: Circle object\
+**Output**: Float (square meters)\
+**Formula**: `area = π · r²`\
 **Description**: Disk area enclosed by the circle.
 
 ### Circle Circumference
-**Input**: Circle object  
-**Output**: Float (meters)  
-**Formula**: `circumference = 2 · π · r`  
+
+**Input**: Circle object\
+**Output**: Float (meters)\
+**Formula**: `circumference = 2 · π · r`\
 **Description**: Perimeter of the circle. Surfaced under the same "perimeter" mental model as polygons so a user looking at the Measurements card finds both in one place.
 
 ### Polygon Prism Volume
-**Input**: Polygon object + height (meters, positive float)  
-**Output**: Float (cubic meters)  
-**Formula**: `volume = area · height`  
+
+**Input**: Polygon object + height (meters, positive float)\
+**Output**: Float (cubic meters)\
+**Formula**: `volume = area · height`\
 **Description**: Volume of the vertical prism formed by extruding the polygon by the given height. "Area" is the 2D shoelace area computed from (Easting, Northing). Height is a user-supplied scalar (e.g. the elevation extent of the formation). This measurement does **not** require altitude to be set on the polygon's points — the height is entered independently.
 
 ### Circle Cylinder Volume
-**Input**: Circle object + height (meters, positive float)  
-**Output**: Float (cubic meters)  
-**Formula**: `volume = π · r² · height`  
+
+**Input**: Circle object + height (meters, positive float)\
+**Output**: Float (cubic meters)\
+**Formula**: `volume = π · r² · height`\
 **Description**: Volume of the vertical cylinder formed by extruding the circle by the given height. Height is a user-supplied scalar. Same independence from altitude as Polygon Prism Volume.
 
 ### Ball Volume
-**Input**: Ball object  
-**Output**: Float (cubic meters)  
-**Formula**: `volume = (4/3) · π · r³`  
+
+**Input**: Ball object\
+**Output**: Float (cubic meters)\
+**Formula**: `volume = (4/3) · π · r³`\
 **Description**: Volume of the sphere.
 
 ### Ball Surface Area
-**Input**: Ball object  
-**Output**: Float (square meters)  
-**Formula**: `surface_area = 4 · π · r²`  
+
+**Input**: Ball object\
+**Output**: Float (square meters)\
+**Formula**: `surface_area = 4 · π · r²`\
 **Description**: Total surface area of the sphere.
 
 ### Cylinder Volume
-**Input**: Cylinder object  
-**Output**: Float (cubic meters)  
-**Formula**: `volume = π · r² · height`  
+
+**Input**: Cylinder object\
+**Output**: Float (cubic meters)\
+**Formula**: `volume = π · r² · height`\
 **Description**: Volume of the cylinder (height is the stored axis length, not a user-supplied value).
 
 ### Cylinder Lateral Surface Area
-**Input**: Cylinder object  
-**Output**: Float (square meters)  
-**Formula**: `lateral_area = 2 · π · r · height`  
+
+**Input**: Cylinder object\
+**Output**: Float (square meters)\
+**Formula**: `lateral_area = 2 · π · r · height`\
 **Description**: Area of the curved lateral surface only (excluding the two circular base faces).
 
 ### Cylinder Total Surface Area
-**Input**: Cylinder object  
-**Output**: Float (square meters)  
-**Formula**: `total_area = 2 · π · r · height + 2 · π · r²`  
+
+**Input**: Cylinder object\
+**Output**: Float (square meters)\
+**Formula**: `total_area = 2 · π · r · height + 2 · π · r²`\
 **Description**: Total surface area including both circular base faces.
 
 ### Solid Volume
-**Input**: Solid object  
-**Output**: Float (cubic meters)  
+
+**Input**: Solid object\
+**Output**: Float (cubic meters)\
 **Algorithm**: **[Mirtich (1996)](https://www.cs.uaf.edu/2015/spring/cs482/lecture/02_20_boundary/Fast%20and%20accurate%20computation%20of%20polyhedral%20mass%20properties.pdf)** — "Fast and Accurate Computation of Polyhedral Mass Properties". The prism is treated as a closed polyhedron (base face + top face + lateral faces). Volume integrals are reduced via the divergence theorem to surface integrals, then to line integrals via Green's theorem. The projection axis per face is chosen adaptively for numerical accuracy. This handles inclined prisms exactly; `base_area × height` is only valid for vertical prisms.
 
-**Cross-check formula** ([Wuttke 2021](https://journals.iucr.org/j/issues/2021/02/00/vg5135/vg5135.pdf), Eq. 22): Vol = ⅓ Σₖ Ar(Γₖ)·r_⊥ₖ where r_⊥ₖ is the signed distance from the coordinate origin to face k. This coordinate-free formula (from the divergence theorem) can serve as a fast cross-check. For a vertical prism it reduces to `base_area × height`.
+**Cross-check formula** ([Wuttke 2021](https://journals.iucr.org/j/issues/2021/02/00/vg5135/vg5135.pdf), Eq. 22): Vol = ⅓ Σₖ Ar(Γₖ)·r\_⊥ₖ where r\_⊥ₖ is the signed distance from the coordinate origin to face k. This coordinate-free formula (from the divergence theorem) can serve as a fast cross-check. For a vertical prism it reduces to `base_area × height`.
 
-**Uniform-layer simplification** ([Wuttke 2021](https://journals.iucr.org/j/issues/2021/02/00/vg5135/vg5135.pdf), §3.5): For a two-layer solid where both layers are congruent and parallel (the classic prism case), the form factor separates as F(**q**, Π) = h·sinc(q_⊥·h/2)·f(**q**_∥, Γ). For general multi-layer solids the full polyhedral algorithm is required. This separability is a useful property if scattering analysis is ever added.
+**Uniform-layer simplification** ([Wuttke 2021](https://journals.iucr.org/j/issues/2021/02/00/vg5135/vg5135.pdf), §3.5): For a two-layer solid where both layers are congruent and parallel (the classic prism case), the form factor separates as F(**q**, Π) = h·sinc(q\_⊥·h/2)·f(**q**\_∥, Γ). For general multi-layer solids the full polyhedral algorithm is required. This separability is a useful property if scattering analysis is ever added.
 
 **Description**: Exact volume for any solid layer configuration. Auto-shown in right panel.
 
 ### Solid Centroid (Center of Mass)
-**Input**: Solid object (assumed uniform density)  
-**Output**: `(easting, northing, altitude)` triple — the centroid of the prism volume  
-**Algorithm**: [Mirtich (1996)](https://www.cs.uaf.edu/2015/spring/cs482/lecture/02_20_boundary/Fast%20and%20accurate%20computation%20of%20polyhedral%20mass%20properties.pdf) — the same single pass that computes volume also computes the three first-moment integrals `(Tx, Ty, Tz)`. Centroid = `(Tx/V, Ty/V, Tz/V)`.  
+
+**Input**: Solid object (assumed uniform density)\
+**Output**: `(easting, northing, altitude)` triple — the centroid of the prism volume\
+**Algorithm**: [Mirtich (1996)](https://www.cs.uaf.edu/2015/spring/cs482/lecture/02_20_boundary/Fast%20and%20accurate%20computation%20of%20polyhedral%20mass%20properties.pdf) — the same single pass that computes volume also computes the three first-moment integrals `(Tx, Ty, Tz)`. Centroid = `(Tx/V, Ty/V, Tz/V)`.\
 **Description**: The 3D centroid of the solid. For a simple vertical solid with uniform layers, this approximates the midpoint between layers. For general multi-layer solids the Mirtich pass computes it exactly. Auto-shown in right panel.
 
 ### Solid Lateral Surface Area
-**Input**: Solid object  
-**Output**: Float (square meters)  
-**Formula**: Sum of all lateral face areas. Each lateral face is a triangle (fan from apex) or a quadrilateral (corresponding edges of adjacent polygon layers); area computed via cross product.  
+
+**Input**: Solid object\
+**Output**: Float (square meters)\
+**Formula**: Sum of all lateral face areas. Each lateral face is a triangle (fan from apex) or a quadrilateral (corresponding edges of adjacent polygon layers); area computed via cross product.\
 **Description**: Area of all lateral faces, excluding any polygon cap faces (first/last layers). Auto-shown in right panel.
 
 ### Solid Total Surface Area
-**Input**: Solid object  
-**Output**: Float (square meters)  
-**Formula**: lateral area + area of any polygon cap faces (first layer if it is a polygon + last layer if it is a polygon)  
+
+**Input**: Solid object\
+**Output**: Float (square meters)\
+**Formula**: lateral area + area of any polygon cap faces (first layer if it is a polygon + last layer if it is a polygon)\
 **Description**: All faces of the closed shell. Auto-shown in right panel.
 
 ### Segment / Vector Length
-**Input**: Vector object **or** two Points  
-**Output**: Float (meters)  
-**Formula**: 3D Euclidean — `√[(Δe)² + (Δn)² + (Δz)²]`  
+
+**Input**: Vector object **or** two Points\
+**Output**: Float (meters)\
+**Formula**: 3D Euclidean — `√[(Δe)² + (Δn)² + (Δz)²]`\
 **Description**: For a Vector this is exactly its `length` property (no recomputation needed); for two selected Points it is the same as `Distance(Point ↔ Point)`. Surfaced as a measurement so the user has a single discoverable entry point.
 
 ### Angle Between Directions
-**Input**: Two direction-bearing objects (any combination of Line, Ray, Vector, Tangent)  
-**Output**: Float, displayed in both radians and degrees, range `[0, π/2]` (unsigned angle between the lines they define)  
-**Formula**: `θ = arccos(|cos(d₁ − d₂)|)` where `d₁`, `d₂` are the stored radian directions. Using the absolute value collapses the 180°-supplementary pair so a line and its 180°-flipped twin measure as 0, not π.  
+
+**Input**: Two direction-bearing objects (any combination of Line, Ray, Vector, Tangent)\
+**Output**: Float, displayed in both radians and degrees, range `[0, π/2]` (unsigned angle between the lines they define)\
+**Formula**: `θ = arccos(|cos(d₁ − d₂)|)` where `d₁`, `d₂` are the stored radian directions. Using the absolute value collapses the 180°-supplementary pair so a line and its 180°-flipped twin measure as 0, not π.\
 **Description**: The unsigned acute/obtuse angle between two oriented objects, treating each as the infinite line it lies on. Parallel directions return 0; perpendicular returns π/2. Both `direction_mode` settings are normalized to radians before comparison, so the result is convention-independent.
 
 ### Angle at Vertex (Three-Point Azimuth & Elevation)
-**Input**: Three Point objects in fixed order — A, B, C. The vertex is B; the two arms are the segments B→A and B→C.  
-**Output**: Azimuth (float, radians normalized to `[0, 2π)`) **and** Elevation (float, radians, range `[−π, π]`), each displayed in the user's selected direction units (radians/degrees).  
-**Formulas**:  
-- **Azimuth** — the directed horizontal turn from arm BA to arm BC, *altitude ignored* (computed in the (Easting, Northing) plane):  
-  `az_BA = atan2(A.easting − B.easting, A.northing − B.northing)`  
-  `az_BC = atan2(C.easting − B.easting, C.northing − B.northing)`  
-  `azimuth = normalize_2pi(az_BC − az_BA)`  
-- **Elevation** — the difference between the two arms' elevation angles:  
-  `el_BA = atan2(A.altitude − B.altitude, √((A.easting − B.easting)² + (A.northing − B.northing)²))`  
-  `el_BC = atan2(C.altitude − B.altitude, √((C.easting − B.easting)² + (C.northing − B.northing)²))`  
-  `elevation = el_BC − el_BA`  
-**Order matters**: the triple is ordered — `ABC ≠ CBA`. Reversing to `C, B, A` yields the explementary azimuth (`2π − azimuth`) and the negated elevation (`−elevation`).  
-**Degenerate cases**: if either arm has zero 3D length (A coincides with B, or C coincides with B — distance `< EPS_DISTANCE`) the measurement is rejected. The azimuth term is undefined for a purely vertical arm (horizontal length `< EPS_DISTANCE`) and is reported as `undefined` while the elevation difference remains valid.  
-**Description**: Measures the angle subtended at B by the arms to A and C — the horizontal opening between them (altitude ignored) plus the vertical tilt difference between the two arms. Unlike *Angle Between Directions* (which compares two existing direction-bearing objects and returns a single unsigned angle), this takes three freely chosen points and returns a signed, order-dependent azimuth/elevation pair.
+
+**Input**: Three Point objects in fixed order — A, B, C. The vertex is B; the two arms are the segments B→A and B→C.\
+**Output**: Azimuth (float, radians normalized to `[0, 2π)`) **and** Elevation (float, radians, range `[−π, π]`), each displayed in the user's selected direction units (radians/degrees).\
+**Formulas**:
+
+- **Azimuth** — the directed horizontal turn from arm BA to arm BC, *altitude ignored* (computed in the (Easting, Northing) plane):\
+  `az_BA = atan2(A.easting − B.easting, A.northing − B.northing)`\
+  `az_BC = atan2(C.easting − B.easting, C.northing − B.northing)`\
+  `azimuth = normalize_2pi(az_BC − az_BA)`
+- **Elevation** — the difference between the two arms' elevation angles:\
+  `el_BA = atan2(A.altitude − B.altitude, √((A.easting − B.easting)² + (A.northing − B.northing)²))`\
+  `el_BC = atan2(C.altitude − B.altitude, √((C.easting − B.easting)² + (C.northing − B.northing)²))`\
+  `elevation = el_BC − el_BA`\
+  **Order matters**: the triple is ordered — `ABC ≠ CBA`. Reversing to `C, B, A` yields the explementary azimuth (`2π − azimuth`) and the negated elevation (`−elevation`).\
+  **Degenerate cases**: if either arm has zero 3D length (A coincides with B, or C coincides with B — distance `< EPS_DISTANCE`) the measurement is rejected. The azimuth term is undefined for a purely vertical arm (horizontal length `< EPS_DISTANCE`) and is reported as `undefined` while the elevation difference remains valid.\
+  **Description**: Measures the angle subtended at B by the arms to A and C — the horizontal opening between them (altitude ignored) plus the vertical tilt difference between the two arms. Unlike *Angle Between Directions* (which compares two existing direction-bearing objects and returns a single unsigned angle), this takes three freely chosen points and returns a signed, order-dependent azimuth/elevation pair.
 
 ### Measurement UI
+
 - Measurements are invoked from a `Measurements` collapsible card in the left panel, alongside the existing creation/calculation cards.
 - Each measurement opens a small dialog with object pickers matching its input signature. The dialog has a `Compute` button; results render in the dialog and persist in the right panel under a `Last measurement` field until cleared or a new measurement is taken.
 - Polygon Area and Polygon Perimeter are *also* shown automatically in the right-panel properties whenever a Polygon is selected — these are cheap and free of ambiguity.
@@ -621,7 +704,7 @@ Measurement tools compute scalar properties of existing objects. They are read-o
 - Solid Volume, Solid Centroid, Solid Lateral Surface Area, and Solid Total Surface Area are auto-shown in the right panel whenever a Solid is selected.
 - Angle at Vertex (Three-Point Azimuth & Elevation) is invoked from the Measurements card with three ordered Point pickers (A = first arm, B = vertex, C = second arm); it is never auto-shown in the right panel because it requires a user-chosen ordered triple. The dialog notes that order is significant (`A-B-C ≠ C-B-A`).
 
----
+______________________________________________________________________
 
 ## Visualization
 
@@ -658,6 +741,7 @@ Lines and Rays are infinite in the model but finite on screen. In the 2D and Sli
 Displays cursor coordinates in UTM format as the mouse moves over the active canvas. In the 2D and Slice tabs: `E, N`. In the 3D tab: `E, N, Z` (reads the Z of the last clicked 3D artist or the scene floor). The read-out updates continuously and is exempt from render-on-demand.
 
 ### Object Rendering
+
 - **Point**: Marker/dot at (easting, northing)
 - **Line**: Line segment extending through both points to canvas edges
 - **Ray**: Line extending from origin through secondary point to canvas edge
@@ -670,17 +754,19 @@ Displays cursor coordinates in UTM format as the mouse moves over the active can
 - **Tangent**: Line perpendicular to circle at point on circumference
 
 ### Visual Properties
+
 - **Point** rendered in its assigned `color` (marker color).
 - All other objects rendered using `line_color` for stroke/outline and `fill_color` for interior fill. Circle, Ball, Cylinder, Polygon, and Solid use both; 1D objects (Line, Ray, Vector, Tangent) use only `line_color` at render time — `fill_color` is stored in the schema but ignored.
 - Each object uses its assigned `alpha` transparency level (applies to both `line_color` and `fill_color`) so overlapping objects can be layered and visually distinguished
 - Objects with `visibility = false` are not rendered
 - Selected objects highlighted/emphasized on canvas
 
----
+______________________________________________________________________
 
 ## UI/UX Requirements
 
 ### Main Window Layout
+
 - **Window icon**: `GeoSketch.png` (project root), set on the root `Tk` window via `iconphoto()` at startup.
 - The app uses a three-column layout:
   - Left panel for object creation, import/export, and calculation tools
@@ -690,6 +776,7 @@ Displays cursor coordinates in UTM format as the mouse moves over the active can
 - Forms open in the center panel or as a modal panel with the same structural layout.
 
 ### Shared Form Patterns
+
 - Every object form starts with `Name` on the top row, spanning full width.
 - **Point** form: second row contains a single `Color` (marker) picker + alpha slider. All other forms: second row contains `Line color` + `Fill color` pickers; third row contains the alpha slider.
 - Mode selection uses radio buttons, not dropdowns.
@@ -698,6 +785,7 @@ Displays cursor coordinates in UTM format as the mouse moves over the active can
 - The form prevents submission until required fields are valid.
 
 ### Object Form Guidelines
+
 - Object edit uses the same add-dialog layout, with form fields prefilled from the selected object.
 - Modes are presented as enum-based radio button groups, including:
   - Input mode: `Click` / `Form`
@@ -705,11 +793,13 @@ Displays cursor coordinates in UTM format as the mouse moves over the active can
   - Units mode: `Radians` / `Degrees`
 
 ### Vector Form
+
 - Vector creation uses two tabs: `Origin + Endpoint` and `Length + Direction`.
 - `Origin + Endpoint` tab includes origin selector, endpoint selector, and read-only computed direction and length.
 - `Length + Direction` tab includes origin selector, length field, direction mode radio buttons, units radio buttons, and direction input.
 
 ### Polygon Form
+
 - Polygon creation offers two options: `Select Points` or `Enter Vertices`.
 - These options are presented as tabs and as a clear mode choice in the polygon form.
 - `Select Points` tab allows multi-select of existing points with selection order visible.
@@ -718,24 +808,26 @@ Displays cursor coordinates in UTM format as the mouse moves over the active can
 - Polygon validation checks for minimum vertex count and self-intersection before creation.
 
 ### Interaction Behavior
+
 - Clicking an object on the canvas selects it and updates the right panel.
 - Selected objects are visually emphasized on the canvas.
 - The properties panel reflects the current selection immediately.
 - Tabs keep complex workflows discoverable and manageable.
 
 ### Accessibility
+
 - Use clear labels and grouped radio button sets.
 - Ensure keyboard navigation works across tabs and form inputs.
 - Maintain sufficient contrast between left/center/right panels.
 - Provide visible focus outlines for interactive controls.
 
----
+______________________________________________________________________
 
 ## Data Persistence
 
 ### Project Save Format (JSON)
 
-**Versioning policy**
+**Versioning policy:**
 
 - The current schema version is `"1.1"`. This version added Ball, Cylinder, and Solid object types and changed the Tangent schema from `circle_id` to `shape_id` + `shape_type`.
 - The version field uses semantic-versioning major.minor. The loader rule:
@@ -925,18 +1017,20 @@ Displays cursor coordinates in UTM format as the mouse moves over the active can
 
 ### Polygon Import File Format
 
-**File Format**: Plain text, space-separated values  
-**First Line**: Integer count of vertices  
+**File Format**: Plain text, space-separated values\
+**First Line**: Integer count of vertices\
 **Subsequent Lines**: Easting Northing pairs (space-separated floats). The file format itself is **order-agnostic** — rows may be in boundary order or unordered. The import dialog requires the user to declare which case applies via the `Vertex ordering` radio buttons (see §Polygon → Creation Methods → File Import).
 
 **Ordering resolution at import time**:
+
 - **Boundary order**: rows are treated as a boundary traversal. Apply signed-area reverse if needed to canonicalize to CCW. This is the only path that supports concave polygons.
 - **Sort (centroid + polar angle)**: rows are treated as an unordered point set. Compute the centroid `(Σe / n, Σn / n)`, sort vertices by `atan2(n_i − n_c, e_i − e_c)` ascending, then reverse if needed to canonicalize to CCW. Result is always a simple polygon **only if the input is convex-positioned**; non-convex point sets will produce a different shape than the user may have intended, which is why this mode is opt-in.
 
 Both modes finish by validating: (1) `|signed_area| ≥ EPS_AREA`, (2) simplicity via segment-segment intersection tests on non-adjacent edges, (3) vertex count ≥ 3. Any failure rejects the import with the failing rule named in the error dialog.
 
 **Example**:
-```
+
+```text
 3
 123456.789 4567890.123
 123500.000 4567950.000
@@ -944,6 +1038,7 @@ Both modes finish by validating: (1) `|signed_area| ≥ EPS_AREA`, (2) simplicit
 ```
 
 **Error Handling**:
+
 - If vertex count < 3: Error (minimum polygon size)
 - If polygon is not simple (self-intersecting): Error and import rejected
 - If line cannot be parsed as valid floats: Error with line number
@@ -954,39 +1049,45 @@ Both modes finish by validating: (1) `|signed_area| ≥ EPS_AREA`, (2) simplicit
 
 ### Point Import from Text
 
-**Method**: Regex-based extraction from user-provided text  
-**Regex Pattern**: `(\w+)\s+([\d.-]+)\s+([\d.-]+)`  
+**Method**: Regex-based extraction from user-provided text\
+**Regex Pattern**: `(\w+)\s+([\d.-]+)\s+([\d.-]+)`\
 **Capture Groups**:
+
 - [1] Point name (word characters)
 - [2] Northing coordinate (number with optional decimal/negative)
 - [3] Easting coordinate (number with optional decimal/negative)
 
 **Relative Point Option**:
+
 - User may choose an existing reference point and specify delta northing/easting offsets instead of absolute coordinates
 
 **Example Text**:
-```
+
+```text
 PointA 4567890.123 123456.789
 PointB 4567950.000 123500.000
 PointC 4567920.000 123450.000
 ```
 
 **Error Handling**:
+
 - If regex extraction fails for a line: Display error with line content
 - Invalid floats: Display error message
 - Successful points: Create and add to scene
 
----
+______________________________________________________________________
 
 ## User Workflows
 
 ### Workflow 1: Create Basic Geometry
+
 1. User adds 3+ points (via clicks or form)
 2. User selects points and creates polygon
 3. User checks polygon convexity
 4. User saves project to JSON
 
 ### Workflow 2: Import and Analyze
+
 1. User imports polygon from file
 2. User calculates convex hull
 3. User adds test points
@@ -994,6 +1095,7 @@ PointC 4567920.000 123450.000
 5. User saves project
 
 ### Workflow 3: Line Intersection Study
+
 1. User creates multiple lines
 2. User requests intersection calculations
 3. System creates intersection points
@@ -1001,12 +1103,14 @@ PointC 4567920.000 123450.000
 5. User saves project
 
 ### Workflow 4: Vector Analysis
+
 1. User creates vectors with specific directions and lengths
 2. User creates rays to test intersection with geometric shapes
 3. User calculates intersection distances
 4. User visualizes results
 
 ### Workflow 5: Malformed Import Recovery (failure path)
+
 1. User opens the polygon-import dialog and selects a file.
 2. File parsing fails on line 4 (non-numeric token).
 3. System aborts the import — **no partial polygon is created** — and shows an error dialog naming the file, the offending line number, and the raw line content.
@@ -1015,45 +1119,52 @@ PointC 4567920.000 123450.000
 6. User adjusts the file once more, import succeeds, polygon is added and the canvas is marked stale.
 
 ### Workflow 6: Recovering from an Accidental Cascading Delete (failure path)
+
 1. User selects a Point that is referenced by 3 Lines and 1 Polygon and presses Delete.
 2. The confirmation dialog enumerates the 5 objects (1 Point + 3 Lines + 1 Polygon) that will be removed.
 3. User clicks Cancel — nothing is deleted.
 4. (If user had instead confirmed and only then realized the mistake, `Ctrl+Z` restores all 5 objects with their original IDs — the cascade is a single command.)
 
----
+______________________________________________________________________
 
 ## File Operations
 
 ### New Project
+
 - Clear all objects from scene
 - Reset to blank state
 - Prompt to save if unsaved changes exist
 
 ### Open Project
+
 - Display file browser
 - Load JSON project file
 - Reconstruct all objects in scene
 - Display project title in application
 
 ### Save Project
+
 - Write current state to JSON file
 - Preserve all object properties and IDs
 - Update "lastModified" timestamp
 - If save location not specified: prompt user for file location
 
 ### Export Project
+
 - Write current state to new JSON file (user specifies filename)
 - Preserve all data
 
 ### Close Project
+
 - Clear scene
 - Prompt to save if unsaved changes
 
----
+______________________________________________________________________
 
 ## Object Interaction Rules
 
 ### Deletion
+
 - User can delete any object.
 - **Cascading delete** follows the full reference DAG, not just point→dependents. Every object stores the IDs it depends on; deleting object `X` deletes every object whose dependency set contains `X`, recursively. Specifically:
   - Delete a **Point** → deletes every Line / Ray / Vector / Circle / Ball / Cylinder that references it, every Polygon whose vertex list contains it (which in turn cascades to any Solid referencing that Polygon), every Tangent whose `point_id` matches, and any intersection-derived Point that has it as a parent.
@@ -1067,12 +1178,14 @@ PointC 4567920.000 123450.000
 - Deletion triggers a refresh of the dependent-object list and (if visible) the right-panel properties.
 
 ### Modification
+
 - User can modify object properties: name, color, alpha, visibility
 - Modifying a point position (easting, northing) updates all dependent objects (direction calculations, distances, etc.)
 - Modifying an object opens the same form dialog used to add that object type, with all fields pre-filled using the object's current properties
 - Modifying a polygon's point list reorders CCW, validates that the polygon is simple, and updates the convexity flag
 
 ### Reference Integrity
+
 - When object is deleted, all references must be cleaned up.
 - Cannot create object with references to non-existent objects.
 - Load validation: ensure all referenced objects exist before load completes.
@@ -1082,6 +1195,7 @@ PointC 4567920.000 123450.000
 Undo/redo is an **MVP-scope feature**, not deferred. Without it, a misclick that cascades through a deeply-referenced point is unrecoverable except by re-opening the last saved file, which is unacceptable for an interactive geometry tool.
 
 **Coverage** — every state-mutating operation is undoable as a single command:
+
 - Create object (any type, any input mode — click, form, file/text import).
 - Delete object, **including the full cascade**. Redoing a cascade-delete deletes the same set; undoing it restores every removed object with its original IDs.
 - Modify object properties (name, color, alpha, visibility, direction_mode, direction_units, etc.).
@@ -1090,35 +1204,39 @@ Undo/redo is an **MVP-scope feature**, not deferred. Without it, a misclick that
 - Bulk imports (point text import, polygon file import) are recorded as a **single command** so one Undo removes the whole batch.
 
 **Non-coverage** — pure-view operations are not in the history:
+
 - Selection changes.
 - Canvas pan / zoom / Refresh.
 - Property-panel scroll, dialog open/close.
 - Save / Open / New / Close project. Opening a project **clears** the history; the loaded state is the new baseline.
 
 **Implementation contract**:
+
 - Command-pattern, each command stores `do()` and `undo()` closures plus the object state required to reverse the action.
 - History is a bounded ring buffer of **100 commands**. Pushing onto a full buffer drops the oldest command (it becomes permanent).
 - Doing a new action while the redo stack is non-empty **discards the redo stack** (standard linear history).
 - The history is *not* persisted — it lives only for the lifetime of the in-memory scene.
 
 **Keyboard shortcuts** (and matching `Edit` menu items):
+
 - `Ctrl+Z` → Undo
 - `Ctrl+Y` and `Ctrl+Shift+Z` → Redo
 
 The cascade-delete **confirmation dialog from §Deletion is still required** even with undo available — undo is a recovery mechanism, not a substitute for showing the user what is about to happen.
 
 ### ID Allocation and Collisions
+
 - The application maintains a per-type counter so new IDs are always `<type>_<next>` with `<next>` strictly greater than every existing same-type ID in the scene.
 - **Opening a project** (`Open Project`) replaces the scene; loaded IDs are preserved verbatim. The counters are reseeded from the loaded data.
 - **Importing into an existing scene** (point text import, polygon file import) never reuses IDs from the import payload, because those formats do not carry IDs — new IDs are minted from the current counters.
 - **Merging two project files is out of MVP scope.** If a future merge feature is added, the spec must define a collision policy (renumber-with-mapping is the expected choice); until then, the loader rejects any payload whose ID format violates `<type>_<positive int>` or whose IDs duplicate within the file.
 
----
+______________________________________________________________________
 
 ## Input Validation Rules
 
 | Input | Validation Rule |
-|-------|-----------------|
+| -- | -- |
 | Coordinate (easting/northing) | Must be valid float; typically > 0 for UTM |
 | Altitude (Z) | Must be a finite float (no NaN, no ±Infinity); blank or absent defaults to 0.0 |
 | Height (volume measurements) | Must be a positive finite float > 0 |
@@ -1136,28 +1254,28 @@ The cascade-delete **confirmation dialog from §Deletion is still required** eve
 | Tangent point | Must be on or near circle circumference (within tolerance) |
 | Alpha | Must be float between 0.0 and 1.0 |
 
----
+______________________________________________________________________
 
 ## Success Criteria for MVP
 
-✅ User can create all 10 object types (points, lines, polygons, rays, vectors, circles, balls, cylinders, solids, tangents)  
-✅ User can input objects via clicking, forms, and file imports  
-✅ User can visualize all objects across three canvas tabs: 2D flat (altitude ignored), 3D (altitude-aware), and Slice (cross-section at a user-chosen cutting plane)  
-✅ All calculation categories produce correct results: **(1) Direction**, **(2) Convexity, 2D Convex Hull (polygon→polygon), 3D Convex Hull (solid/points→solid), Convex Skull 2D (potato peeling, polygon only)**, **(3) Intersection (line↔line, line↔polygon, ray↔polygon, polygon↔polygon)**, **(4) Distance (point↔point, point↔polygon, ray↔polygon, polygon↔polygon)**  
-✅ Data persists correctly via JSON save/load  
-✅ Application handles invalid input gracefully  
-✅ Coordinate system displays correctly in UTM  
-✅ All object properties (name, color, visibility) work as specified  
-✅ Relative point coordinates calculated correctly  
-✅ Polygon CCW ordering applied automatically  
-✅ Convexity calculation correct  
-✅ Intersection calculations return correct results  
-✅ Distance calculations use proper Euclidean formula  
-✅ Polygon-to-polygon distance calculation available and correct  
-✅ Undo/redo reverses every mutating operation (create, delete-with-cascade, property edit, point move with auto-recompute, bulk imports), bounded to 100 commands  
-✅ Measurement tools available: polygon area, polygon perimeter, circle area/circumference, polygon prism volume (area × h), circle cylinder volume (πr²h), ball volume (4/3πr³), ball surface area (4πr²), cylinder volume/lateral/total surface area, solid volume/centroid/lateral/total surface area (Mirtich 1996), segment/vector length, unsigned angle between direction-bearing objects  
+✅ User can create all 10 object types (points, lines, polygons, rays, vectors, circles, balls, cylinders, solids, tangents)\
+✅ User can input objects via clicking, forms, and file imports\
+✅ User can visualize all objects across three canvas tabs: 2D flat (altitude ignored), 3D (altitude-aware), and Slice (cross-section at a user-chosen cutting plane)\
+✅ All calculation categories produce correct results: **(1) Direction**, **(2) Convexity, 2D Convex Hull (polygon→polygon), 3D Convex Hull (solid/points→solid), Convex Skull 2D (potato peeling, polygon only)**, **(3) Intersection (line↔line, line↔polygon, ray↔polygon, polygon↔polygon)**, **(4) Distance (point↔point, point↔polygon, ray↔polygon, polygon↔polygon)**\
+✅ Data persists correctly via JSON save/load\
+✅ Application handles invalid input gracefully\
+✅ Coordinate system displays correctly in UTM\
+✅ All object properties (name, color, visibility) work as specified\
+✅ Relative point coordinates calculated correctly\
+✅ Polygon CCW ordering applied automatically\
+✅ Convexity calculation correct\
+✅ Intersection calculations return correct results\
+✅ Distance calculations use proper Euclidean formula\
+✅ Polygon-to-polygon distance calculation available and correct\
+✅ Undo/redo reverses every mutating operation (create, delete-with-cascade, property edit, point move with auto-recompute, bulk imports), bounded to 100 commands\
+✅ Measurement tools available: polygon area, polygon perimeter, circle area/circumference, polygon prism volume (area × h), circle cylinder volume (πr²h), ball volume (4/3πr³), ball surface area (4πr²), cylinder volume/lateral/total surface area, solid volume/centroid/lateral/total surface area (Mirtich 1996), segment/vector length, unsigned angle between direction-bearing objects
 
----
+______________________________________________________________________
 
 ## Future Enhancements (Out of MVP Scope)
 
@@ -1174,12 +1292,12 @@ The cascade-delete **confirmation dialog from §Deletion is still required** eve
 - Export to CAD formats (DXF, DWG)
 - Different rendering backends (OpenGL, WebGL, etc.)
 
----
+______________________________________________________________________
 
 ## Glossary
 
 | Term | Definition |
-|------|-----------|
+| -- | -- |
 | **Azimuth** | Compass direction measured clockwise from North (0-2π radians) |
 | **UTM** | Universal Transverse Mercator coordinate system in meters |
 | **CCW** | Counter-Clockwise vertex ordering for polygons |
@@ -1202,4 +1320,4 @@ The cascade-delete **confirmation dialog from §Deletion is still required** eve
 | **Perimeter** | Sum of the edge lengths of a polygon |
 | **Circumference** | Perimeter of a circle; `2 · π · r` |
 
----
+______________________________________________________________________

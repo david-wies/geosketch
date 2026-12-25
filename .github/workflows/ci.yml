@@ -51,6 +51,16 @@ jobs:
       - name: Lint (yamllint)
         run: yamllint --strict .
 
+      - name: Lint (pymarkdown)
+        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 pymarkdown scan
+
+      # Before mdformat, which deletes the cells this step reports.
+      - name: Lint (Markdown tables)
+        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 python scripts/check_tables.py
+
+      - name: Format check (mdformat)
+        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 mdformat --check
+
       - name: Type check (pyright)
         run: pyright
 
