@@ -73,6 +73,17 @@ include = ["geometry", "tests", "main.py"]
 pythonVersion = "3.14"
 typeCheckingMode = "standard"
 
+[tool.pymarkdown]
+# Runs on our own Markdown only; the gate skips .claude/ and .github/, which hold
+# third-party skill packs and issue templates. mdformat covers layout
+# (.mdformat.toml).
+# MD013: paragraphs are kept on one line rather than wrapped.
+plugins.md013.enabled = false
+# MD018: lines may start with an issue reference such as #110.
+plugins.md018.enabled = false
+# MD024: the same heading may appear under different parents.
+plugins.md024.siblings_only = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

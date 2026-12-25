@@ -6,14 +6,14 @@ GeoSketch is a Python desktop geometry application for creating, visualizing, an
 
 This design targets an Apache 2.0-compatible Python stack. All libraries are permissively licensed and selected for correctness, performance, and low maintenance cost at expected scene sizes (tens to low hundreds of objects).
 
----
+______________________________________________________________________
 
 ## Technology Stack
 
 ### Chosen libraries
 
 | Library | Version | Role | License |
-|---------|---------|------|---------|
+| -- | -- | -- | -- |
 | `numpy` | `>=2.0` | float64 arithmetic, vectorized operations | BSD-3 |
 | `matplotlib` | `>=3.8` | embedded 2D canvas, navigation toolbar | PSF |
 | `tkinter` / `ttk` | stdlib | desktop UI, forms, dialogs | Python stdlib |
@@ -26,7 +26,7 @@ This design targets an Apache 2.0-compatible Python stack. All libraries are per
 
 **scipy for convex hull**: `scipy.spatial.ConvexHull` uses QHull (C library, O(n log n) expected). Critically, it returns vertex indices into the original point array, making it trivial to build the hull polygon from existing Point IDs without creating new point objects. `shapely.convex_hull` computes the same geometry but returns a new coordinate array that must then be matched back to existing Point objects — expensive and error-prone. Use `scipy` here.
 
-**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (all non-selected geometry) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. This reduces selection-highlight latency to <5 ms.
+**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (all non-selected geometry) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. This reduces selection-highlight latency to \<5 ms.
 
 **No numba**: JIT warm-up cost (~1 s for the first call per function) would hurt responsiveness on first use. Scene sizes never justify it. Use NumPy vectorization for any tight loops.
 
@@ -36,11 +36,11 @@ This design targets an Apache 2.0-compatible Python stack. All libraries are per
 
 All selected libraries carry BSD-3 or equivalent licenses, which are compatible with Apache 2.0 for application distribution.
 
----
+______________________________________________________________________
 
 ## Package Layout
 
-```
+```text
 geometry/               ← main package
   __init__.py
   __main__.py           ← entry point (geometry.__main__:main per pyproject.toml)
@@ -102,18 +102,18 @@ tests/                  ← pytest suite
 main.py                 ← thin shim for `python main.py` during development only
 pyproject.toml
 requirements.txt        ← numpy, matplotlib, shapely, scipy
-requirements-dev.txt    ← adds ruff, pytest, pytest-cov, flake8, pylint, pyright, yamllint
+requirements-dev.txt    ← adds ruff, pytest, pytest-cov, flake8, pylint, pyright, yamllint, pymarkdownlnt, mdformat
 ```
 
 > **Entry-point note**: `pyproject.toml` declares `geosketch = "geometry.__main__:main"`, so the real entry point is `geometry/__main__.py`. The root `main.py` is a convenience shim (`from geometry.__main__ import main; main()`) for running with `python main.py` during development. Do not move startup logic into `main.py`.
 
----
+______________________________________________________________________
 
 ## Architecture
 
 ### Layer rules
 
-```
+```text
 ┌─────────────────────────────────────────┐
 │  ui/  +  canvas/                        │  calls services; never imports shapely/numpy directly
 ├─────────────────────────────────────────┤
@@ -141,7 +141,7 @@ requirements-dev.txt    ← adds ruff, pytest, pytest-cov, flake8, pylint, pyrig
 4. **Cascade delete**: command calls `dep_graph.dependents_of(id)` to collect full closure → confirmation dialog lists them → user confirms → single command removes all; undo restores all
 5. **Persistence**: save/load uses `persistence/serializer.py` ↔ `project.py`; no UI involvement
 
----
+______________________________________________________________________
 
 ## Dependency Graph (`services/dep_graph.py`)
 
@@ -166,6 +166,7 @@ When creating an object, register its dependencies (e.g., a Line depends on `poi
 - `dependents_of(obj_id) → set[str]` — returns all objects transitively dependent on `obj_id`
 
 Dependency edges by type:
+
 - Point → none
 - Line → {point_a_id, point_b_id}
 - Polygon → set(point_ids)
@@ -174,11 +175,11 @@ Dependency edges by type:
 - Circle → {center_id}
 - Ball → {center_id}
 - Cylinder → {base_center_id}
-- Solid → set(layers)  (all referenced Polygon and Point IDs)
+- Solid → set(layers) (all referenced Polygon and Point IDs)
 - Tangent → {shape_id, point_id}
 - Intersection-derived Point → the two parent object IDs that generated it
 
----
+______________________________________________________________________
 
 ## Event Bus (`utils/events.py`)
 
@@ -195,7 +196,7 @@ bus.fire("canvas_stale")
 ### Defined events
 
 | Event | Payload | Fired by |
-|-------|---------|---------|
+| -- | -- | -- |
 | `object_created` | `obj_id: str` | create command |
 | `object_modified` | `obj_id: str` | modify command |
 | `object_deleted` | `obj_ids: list[str]` | delete command (full cascade set) |
@@ -206,7 +207,7 @@ bus.fire("canvas_stale")
 
 Keep the bus synchronous. Async dispatch is not needed; tkinter is single-threaded and all handlers run in the main loop.
 
----
+______________________________________________________________________
 
 ## Model Design
 
@@ -243,7 +244,7 @@ In-memory: `DirectionMode.AZIMUTH`. JSON wire: `"azimuth"`. Serialization lowerc
 ### Object specifics
 
 | Type | Key fields |
-|------|-----------|
+| -- | -- |
 | Point | `easting: float`, `northing: float`, `altitude: float` (default 0.0), `color: str` |
 | Line | `point_a_id`, `point_b_id`, direction + elevation metadata |
 | Polygon | `point_ids: list[str]` (CCW by 2D projection), `is_convex: bool` (cached) |
@@ -269,15 +270,15 @@ In particular, `Polygon.point_ids` is a plain mutable `list[str]`. It must only 
 
 `Polygon.is_convex` follows the same single-writer convention as `point_ids`: it must only be updated by the services layer (specifically `PolygonService.create()` and `ModifyPolygonVerticesCommand.do()`/`undo()`). Nothing else should write to it directly — UI code and other commands must treat it as read-only and let the services layer re-cache it after any vertex change.
 
----
+______________________________________________________________________
 
 ## Geometry Services (`services/geometry.py`)
 
 ### Core operations and implementation choices
 
 | Operation | Implementation | Notes |
-|-----------|---------------|-------|
-| Azimuth | `np.arctan2(Δe, Δn)` normalized to [0,2π) | NumPy for float64 semantics |
+| -- | -- | -- |
+| Azimuth | `np.arctan2(Δe, Δn)` normalized to \[0,2π) | NumPy for float64 semantics |
 | Euclidean distance | `np.hypot(Δe, Δn)` | Numerically stable |
 | Point-in-polygon | `shapely.contains` | GEOS; handles edge cases |
 | Polygon simplicity | `shapely.is_simple` | GEOS Bentley-Ottmann; O(n log n) |
@@ -287,7 +288,7 @@ In particular, `Polygon.point_ids` is a plain mutable `list[str]`. It must only 
 | 3D convex hull | `scipy.spatial.ConvexHull` on (E, N, Z) | Returns triangular facets → hull stored as a Solid. Same Quickhull implementation. CudaHull (Stein et al. 2012) noted for GPU-scale future use. |
 | 2D convex skull | O(n^7) exact for n ≤ 12; approximation for larger | Chang & Yap 1986. **2D planar polygons only.** 3D skull: open problem, to be added. |
 | Cylinder volume | `π r² h` | Exact for any axis orientation |
-| Solid volume + centroid | Mirtich (1996) O(n) polyhedral mass algorithm | Layer stack → closed B-rep (polygon caps + triangulated lateral faces) → divergence theorem reduction. Cross-check: Vol = ⅓ Σₖ Ar(Γₖ)·r_⊥ₖ (Wuttke 2021, Eq. 22). For two congruent parallel layers the volume simplifies to base_area × height (Wuttke 2021, §3.5). |
+| Solid volume + centroid | Mirtich (1996) O(n) polyhedral mass algorithm | Layer stack → closed B-rep (polygon caps + triangulated lateral faces) → divergence theorem reduction. Cross-check: Vol = ⅓ Σₖ Ar(Γₖ)·r\_⊥ₖ (Wuttke 2021, Eq. 22). For two congruent parallel layers the volume simplifies to base_area × height (Wuttke 2021, §3.5). |
 | Line-line intersection | Parametric solve with `np.linalg.solve` | Returns None for parallel |
 | Line-polygon intersections | `shapely.intersection` on each edge | GEOS handles all edge cases |
 | Polygon-polygon intersections | `shapely.intersection` on boundary geometries | GEOS |
@@ -309,12 +310,12 @@ def polygon_contains_point(pg: Polygon, pt: Point, points: dict[str, Point]) -> 
     return shapely.contains(shapely.Polygon(coords), shapely.Point(pt.easting, pt.northing))
 ```
 
----
+______________________________________________________________________
 
 ## Validation (`services/validation.py`)
 
 | Rule | Method | Threshold |
-|------|--------|-----------|
+| -- | -- | -- |
 | Tangent point on circle | `abs(dist(pt, center) - radius) < EPS_DISTANCE` | `1e-6` m |
 | Ball tangent point on sphere | `abs(distance_3d(pt, center) - radius) < EPS_DISTANCE` | `1e-6` m |
 | Ball tangent perpendicular to radius | `abs(np.dot(dir_unit, rad_unit)) < EPS_ANGLE` | `1e-9` rad |
@@ -326,7 +327,7 @@ def polygon_contains_point(pg: Polygon, pt: Point, points: dict[str, Point]) -> 
 
 All tolerance constants are imported from `utils/constants.py`; no bare literals in service code.
 
----
+______________________________________________________________________
 
 ## Canvas Design (`canvas/`)
 
@@ -335,7 +336,7 @@ All tolerance constants are imported from `utils/constants.py`; no bare literals
 The center column hosts a `CanvasTabController` (`ui/canvas_tabs.py`, a `ttk.Notebook` subclass) that owns three independent canvas views. Each view has its own `matplotlib.figure.Figure`, `FigureCanvasTkAgg`, and `NavigationToolbar2Tk`. Only the active tab renders; inactive tabs are marked stale and redraw on activation.
 
 | Tab | Class | Axes type | Blit support |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 2D flat | `CanvasView` | `matplotlib.axes.Axes` | Yes — full blit strategy |
 | 3D | `CanvasView3D` | `mpl_toolkits.mplot3d.Axes3D` | No — full redraw always |
 | Slice | `CanvasViewSlice` | `matplotlib.axes.Axes` | Yes — same blit path as 2D |
@@ -347,6 +348,7 @@ The center column hosts a `CanvasTabController` (`ui/canvas_tabs.py`, a `ttk.Not
 The full redraw path and the selection-highlight path are distinct:
 
 **Full redraw** (trigger: Refresh button, pan/zoom, project load, window resize, tab activation when stale):
+
 1. Clear the axes.
 2. Fetch `RenderInstruction` list from `services/render.py` (2D or slice builder).
 3. Draw all visible objects (respecting `visibility`, `alpha`, colors).
@@ -356,6 +358,7 @@ The full redraw path and the selection-highlight path are distinct:
 7. Clear stale indicator.
 
 **Selection-highlight update only** (trigger: selection changes):
+
 1. `canvas.restore_region(bg)` — restore saved background.
 2. Draw highlight artists for the newly selected object.
 3. `canvas.blit(ax.bbox)` — push just the highlight to screen.
@@ -370,6 +373,7 @@ This keeps selection latency under 10 ms regardless of scene complexity.
 ### Slice tab controls (`ui/slice_controls.py`)
 
 `SliceControlsFrame` is a `ttk.Frame` docked above the slice canvas. It exposes:
+
 - **Plane mode** radio group: `Horizontal (Z=c)` / `Easting (E=c)` / `Northing (N=c)` / `Custom (aE+bN+cZ=d)`
 - **Offset** numeric entry (the constant `c` or `d`) + slider auto-ranged to scene extents along that axis
 - **Thickness** numeric entry (metres; default 0 = exact plane). Positive values include objects within ±thickness of the plane.
@@ -397,7 +401,7 @@ Three builder functions: `build_2d_instructions(objects, points)`, `build_3d_ins
 
 ### Click interaction state machine (`canvas/interaction.py`)
 
-```
+```text
 IDLE
   ↓ user selects "Create Point" in click mode
 AWAITING_1  (expecting first canvas click)
@@ -421,7 +425,7 @@ IDLE
 
 The state machine is owned by `canvas_view.py`. On state transitions it updates cursor shape and a status-bar hint. The `ESC` key always returns to `IDLE` and discards the partial input.
 
----
+______________________________________________________________________
 
 ## Undo/Redo (`services/commands.py`)
 
@@ -455,7 +459,7 @@ Pushing a new command while `_redo` is non-empty discards the redo stack. When t
 - `ModifyPolygonVerticesCommand` (vertex list change + cached `is_convex`)
 - `BulkImportCommand` (point text import, polygon file import — entire batch is one command)
 
----
+______________________________________________________________________
 
 ## Project (`project.py`)
 
@@ -477,7 +481,7 @@ class Project:
 
 `Project` depends on `services/` and `utils/events.py`. It does not import `tkinter` or `matplotlib`.
 
----
+______________________________________________________________________
 
 ## Persistence (`persistence/`)
 
@@ -487,6 +491,7 @@ class Project:
 - `load(data: dict) -> Project` — validates version, rebuilds objects, reseeds ID counters
 
 Version policy:
+
 - **Same major, same-or-lower minor** → load directly.
 - **Same major, higher minor** → load with warning; unknown keys in objects are passed through verbatim on re-save (round-trip safety).
 - **Different major** → reject with clear error.
@@ -498,7 +503,7 @@ Version policy:
 - `next_id(type_prefix) → str` — atomically increments and returns the formatted ID
 - `reseed(ids: list[str])` — on project load, finds the max `N` per type and sets counters above it
 
----
+______________________________________________________________________
 
 ## UI Architecture (`ui/`)
 
@@ -506,7 +511,7 @@ Version policy:
 
 Three-column layout with PanedWindow or grid weights:
 
-```
+```text
 ┌──────────────┬─────────────────────────┬──────────────┐
 │  Left panel  │  [2D] [3D] [Slice]      │ Right panel  │
 │  (280px)     │  ─────────────────────  │  (320px)     │
@@ -525,6 +530,7 @@ Three-column layout with PanedWindow or grid weights:
 ### Dialog pattern
 
 All 10 object-type dialogs share a common `ObjectFormDialog` base that provides:
+
 - `Name` entry (full width, row 0)
 - Color + alpha row(s) — Point gets one color picker; all others get `line_color` + `fill_color`
 - Validation loop: validate-on-keystroke, inline error labels, Submit disabled until valid
@@ -535,20 +541,22 @@ Dialogs are modal (`grab_set()`) and live in `ui/dialogs.py`. The same class han
 ### Reusable reference-point subcomponent
 
 `ui/cards.py` contains `ReferencePointWidget(ttk.Frame)`: a checkbox labeled "Use reference point" + a combobox. When the checkbox is unchecked the combobox is disabled. Used in:
+
 - Point text import dialog
 - Polygon file import dialog
 - Polygon `Enter Vertices` tab
 
 This is the single source of truth; do not duplicate the logic.
 
----
+______________________________________________________________________
 
 ## Deployment
 
 ### Requirements files
 
 `requirements.txt`:
-```
+
+```text
 numpy>=2.0
 matplotlib>=3.8
 shapely>=2.0
@@ -568,23 +576,23 @@ dependencies = ["numpy>=2.0", "matplotlib>=3.8", "shapely>=2.0", "scipy>=1.13"]
 
 For standalone executables: `briefcase` (cross-platform, PyPI-compatible) preferred over `pyinstaller` because it integrates with `pyproject.toml` and handles the tkinter/matplotlib dependency bundle cleanly.
 
----
+______________________________________________________________________
 
 ## Rationale for Key Choices
 
-**Why `scipy` for convex hull and not `shapely`?**  
+**Why `scipy` for convex hull and not `shapely`?**\
 `shapely.convex_hull` returns a new geometry with new coordinates; to build the GeoSketch hull Polygon we need to map those coordinates back to existing Point IDs (or create new Point objects and reference them). `scipy.spatial.ConvexHull` returns indices into the original array directly — the hull Polygon is `[point_ids[i] for i in hull.vertices]` in one step, with no coordinate-matching roundtrip.
 
-**Why a render-instruction intermediary (`services/render.py`)?**  
+**Why a render-instruction intermediary (`services/render.py`)?**\
 Separating geometry-to-instruction translation from instruction-to-matplotlib rendering makes the geometry engine testable without a display, allows swapping the rendering backend in the future, and keeps `services/` free of matplotlib imports.
 
-**Why a synchronous event bus rather than direct callbacks?**  
+**Why a synchronous event bus rather than direct callbacks?**\
 Direct callbacks couple publishers to subscriber interfaces. With the bus, `project.py` fires `"canvas_stale"` without knowing that `canvas_view.py` or `status_bar` subscribes. This lets UI components be added, removed, or replaced without touching the model layer.
 
-**Why `dep_graph.py` as a separate module?**  
+**Why `dep_graph.py` as a separate module?**\
 The cascading delete and point-move-recompute logic involves the same reverse-reference traversal. Centralizing it avoids duplicating the graph walk in both the delete command and the modify-point command, and makes it straightforward to unit-test the traversal independently.
 
----
+______________________________________________________________________
 
 ## Next Steps
 

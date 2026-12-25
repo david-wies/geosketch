@@ -4,7 +4,7 @@
 **Date**: 2026-06-01
 **Author**: Architecture pass for the 10-type, 3D-capable spec
 
----
+______________________________________________________________________
 
 ## Preamble
 
@@ -20,7 +20,7 @@ The existing GitHub issue backlog (#12–#44) was written against the old **7-ty
 - Two new service files must be created: `services/slice.py`, `models/slice_plane.py`.
 - `ui/canvas_tabs.py` and `ui/slice_controls.py` are net-new.
 
----
+______________________________________________________________________
 
 ## 1. Tolerance Constants
 
@@ -29,26 +29,26 @@ File: `geometry/utils/constants.py`
 All floating-point comparisons use named constants from this module. No service or model file may use a bare numeric literal for a tolerance.
 
 | Constant | Value | Unit | Use |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | `EPS_DISTANCE` | `1e-6` | m | Point-on-circle, segment-coincident, polygon-touch |
 | `EPS_ANGLE` | `1e-9` | rad | Parallelism (cross-product zero test), convexity |
 | `EPS_AREA` | `1e-9` | m² | Signed-area sign check, polygon degeneracy |
-| `EPS_VOLUME` | `1e-9` | m³ | Solid degeneracy: `|volume| < EPS_VOLUME` rejects (3D analog of `EPS_AREA`) |
+| `EPS_VOLUME` | `1e-9` | m³ | Solid degeneracy: `\|volume\| < EPS_VOLUME` rejects (3D analog of `EPS_AREA`) |
 | `EPS_PARAM` | `1e-9` | dimensionless | Parametric `t` clipping on segment intersection |
-| `EPS_ALTITUDE` | `1e-6` | m | Slice-plane membership: `|aE+bN+cZ−d| ≤ EPS_ALTITUDE + slab_thickness` when normal is unit-length |
+| `EPS_ALTITUDE` | `1e-6` | m | Slice-plane membership: `\|aE+bN+cZ−d\| ≤ EPS_ALTITUDE + slab_thickness` when normal is unit-length |
 
 **Delta from current**: `EPS_ALTITUDE` and `EPS_VOLUME` are both new. Add them to `__all__`. The four existing constants are correct.
 
 `EPS_VOLUME` is the 3D counterpart of `EPS_AREA`: just as a polygon with `|signed_area| < EPS_AREA` is degenerate (zero extent in 2D), a Solid with `|volume| < EPS_VOLUME` is degenerate (zero extent in 3D — e.g. a coplanar-layer Solid). Ball and Cylinder are gated on their radius and height instead. It is the floor for the "is this volume effectively zero?" test that the coplanar-hull fallback and the volume measurements rely on; without it those paths would have to compare against a bare `0.0` or an inline literal, which the no-bare-literals rule forbids.
 
----
+______________________________________________________________________
 
 ## 2. Object Identity & ID Prefixes
 
 The `IDFactory` in `geometry/utils/id_factory.py` is correct as-is. The full prefix table:
 
 | Object type | ID prefix | Example |
-|---|---|---|
+| -- | -- | -- |
 | Point | `pt` | `pt_001` |
 | Line | `ln` | `ln_001` |
 | Polygon | `pg` | `pg_001` |
@@ -62,14 +62,14 @@ The `IDFactory` in `geometry/utils/id_factory.py` is correct as-is. The full pre
 
 No changes to `IDFactory` itself. The serializer must call `reseed()` with all loaded IDs, including the three new prefixes.
 
----
+______________________________________________________________________
 
 ## 3. Models Package (`geometry/models/`)
 
 ### 3.1 Ten-type model matrix
 
 | Type | Base class | Key type-specific fields | `type` literal | Has `fill_color` rendered |
-|---|---|---|---|---|
+| -- | -- | -- | -- | -- |
 | Point | `GeoObject` | `easting`, `northing`, `altitude`, `color` | `"point"` | N/A (single `color`) |
 | Line | `ElevatedObject` | `point_a_id`, `point_b_id`, `line_color`, `fill_color` | `"line"` | No |
 | Polygon | `GeoObject` | `point_ids`, `is_convex`, `line_color`, `fill_color` | `"polygon"` | Yes |
@@ -364,7 +364,7 @@ __all__ = [
 ]
 ```
 
----
+______________________________________________________________________
 
 ## 4. Utils Package (`geometry/utils/`)
 
@@ -384,7 +384,7 @@ No changes. The new prefixes (`ba`, `cy`, `so`) work automatically.
 
 No changes. The seven event constants cover all new functionality.
 
----
+______________________________________________________________________
 
 ## 5. Services Package (`geometry/services/`)
 
@@ -843,7 +843,7 @@ def project_to_plane_axes(
 Currently a stub. The dependency edge table for all 10 types:
 
 | Object type | Direct dependencies (forward edges) |
-|---|---|
+| -- | -- |
 | Point | ∅ |
 | Line | `{point_a_id, point_b_id}` |
 | Polygon | `set(point_ids)` |
@@ -1069,7 +1069,7 @@ class RenderInstruction:
 #### RenderInstruction kinds per tab
 
 | `kind` | 2D flat | 3D | Slice |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | `"point"` | scatter marker | scatter3D | scatter marker |
 | `"line"` | infinite line (clipped to viewport) | 3D line between two points | infinite line in plane coords |
 | `"ray"` | half-line (clipped) | 3D half-line | half-line in plane coords |
@@ -1104,7 +1104,7 @@ def build_slice_instructions(
 
 **Selection highlight**: The selected object's instruction gets an additional entry in `style` with `linewidth` doubled and an accent color overlay. The blitting strategy uses this — the non-selected background is saved, then only the highlight instruction is drawn on top.
 
----
+______________________________________________________________________
 
 ## 6. Project Coordinator (`geometry/project.py`)
 
@@ -1177,7 +1177,7 @@ class Project:
 
 `Project` does not import `tkinter` or `matplotlib`. It subscribes to no events itself — it fires them.
 
----
+______________________________________________________________________
 
 ## 7. Persistence Package (`geometry/persistence/`)
 
@@ -1210,7 +1210,7 @@ Currently a stub. The JSON envelope structure: top-level fields `id`, `type`, `n
 #### JSON properties split per type
 
 | Type | Top-level color fields | `properties` keys |
-|---|---|---|
+| -- | -- | -- |
 | Point | `"color"` | `easting`, `northing`, `altitude` |
 | Line | `"line_color"`, `"fill_color"` | `point_a_id`, `point_b_id`, `direction`, `elevation`, `direction_mode`, `direction_units` |
 | Polygon | `"line_color"`, `"fill_color"` | `point_ids`, `is_convex` |
@@ -1257,6 +1257,7 @@ def load(data: dict) -> "Project":
 #### JSON examples
 
 **Point with altitude**:
+
 ```json
 {
   "id": "pt_001",
@@ -1274,6 +1275,7 @@ def load(data: dict) -> "Project":
 ```
 
 **Ball**:
+
 ```json
 {
   "id": "ba_001",
@@ -1291,6 +1293,7 @@ def load(data: dict) -> "Project":
 ```
 
 **Cylinder (inclined)**:
+
 ```json
 {
   "id": "cy_001",
@@ -1314,6 +1317,7 @@ def load(data: dict) -> "Project":
 ```
 
 **Solid (pyramid)**:
+
 ```json
 {
   "id": "so_001",
@@ -1330,6 +1334,7 @@ def load(data: dict) -> "Project":
 ```
 
 **Tangent (new schema)**:
+
 ```json
 {
   "id": "tg_001",
@@ -1351,8 +1356,7 @@ def load(data: dict) -> "Project":
 }
 ```
 
-
----
+______________________________________________________________________
 
 ## 8. Canvas Package (`geometry/canvas/`)
 
@@ -1507,7 +1511,7 @@ class InteractionController:
         """ESC → disarm(). Enter → emit completion in AWAITING_N."""
 ```
 
----
+______________________________________________________________________
 
 ## 9. UI Package (`geometry/ui/`)
 
@@ -1553,7 +1557,7 @@ class MainWindow:
 **Keyboard shortcuts** wired at the root window level:
 
 | Shortcut | Action |
-|---|---|
+| -- | -- |
 | `F1` | Switch to 2D tab |
 | `F2` | Switch to 3D tab |
 | `F3` | Switch to Slice tab |
@@ -1791,11 +1795,11 @@ class PropertiesPanel(ttk.Frame):
         """Fires a ModifyObjectCommand for inline Name/color edits."""
 ```
 
----
+______________________________________________________________________
 
 ## 10. Layer Rules and Import Graph
 
-```
+```text
 ┌──────────────────────────────────────────────────────┐
 │  ui/    (tkinter widgets)                            │
 │  canvas/ (matplotlib)    ← NO import from ui/        │
@@ -1812,6 +1816,7 @@ class PropertiesPanel(ttk.Frame):
 ```
 
 Enforced rules:
+
 - `services/` imports only `models/` and `utils/`. Never `tkinter`, never `matplotlib`.
 - `persistence/` imports only `models/` and `utils/`.
 - `canvas/` imports `services/`, `models/`, `utils/`, `project.py`. Never `ui/`.
@@ -1822,36 +1827,38 @@ Enforced rules:
 
 **The canvas↛ui cycle prevention**: `SliceControlsFrame` knows nothing about `CanvasViewSlice`. The Apply button's `command=` callback is `lambda: canvas_view_slice.apply_plane(slice_controls.build_plane())`, set in `CanvasTabController._build_tabs()`. This is the only wiring point; it lives in `ui/canvas_tabs.py` which is in `ui/` and is allowed to import both.
 
----
+______________________________________________________________________
 
 ## 11. Dependency Graph Edge Table (full, all 10 types)
 
 | Object type | Forward edges (`_deps[obj_id]`) | Cascade note |
-|---|---|---|
+| -- | -- | -- |
 | Point | `∅` | Deleting a Point cascades to all dependents |
-| Line | `{point_a_id, point_b_id}` | |
+| Line | `{point_a_id, point_b_id}` |  |
 | Polygon | `set(point_ids)` | Deleting a Polygon cascades to any Solid referencing it |
-| Ray | `{origin_id}` | |
-| Vector | `{origin_id}` ∪ (`{endpoint_id}` if set) | |
+| Ray | `{origin_id}` |  |
+| Vector | `{origin_id}` ∪ (`{endpoint_id}` if set) |  |
 | Circle | `{center_id}` | Deleting a Circle cascades to Tangents with shape_type="circle" |
 | Ball | `{center_id}` | Deleting a Ball cascades to Tangents with shape_type="ball" |
 | Cylinder | `{base_center_id}` | No dependents beyond the base center |
 | Solid | `set(layers)` (all Polygon and Point IDs) | No objects depend on Solid |
 | Tangent | `{shape_id, point_id}` | shape_id is the Circle or Ball ID |
 
----
+______________________________________________________________________
 
 ## 12. Build Sequence for a Fresh Implementer
 
 Implement in this order; each phase depends only on phases before it.
 
 ### Phase 1 — Foundation (no deps)
+
 - [ ] `geometry/utils/constants.py` — add `EPS_ALTITUDE`, `EPS_VOLUME`
 - [ ] `geometry/utils/angles.py` — already complete; no changes
 - [ ] `geometry/utils/id_factory.py` — already complete; no changes
 - [ ] `geometry/utils/events.py` — already complete; no changes
 
 ### Phase 2 — Models
+
 - [ ] `geometry/models/common.py` — rename `DirectedObject` → `ElevatedObject` (no alias); add `elevation` field
 - [ ] `geometry/models/point.py` — add required `altitude: float` field (no constructor default; loader injects 0.0)
 - [ ] `geometry/models/line.py` — replace base class reference
@@ -1867,6 +1874,7 @@ Implement in this order; each phase depends only on phases before it.
 - [ ] `geometry/models/__init__.py` — update exports
 
 ### Phase 3 — Services (geometry engine)
+
 - [ ] `geometry/services/geometry.py` — update `distance()` to 3D; update `vector_endpoint()` to 3D with `el`; add `_xyz()`, `elevation()`, all new 3D functions (Ball, Cylinder, Solid, convex_hull_3d, measurements)
 - [ ] `geometry/services/validation.py` — full implementation (all 7 public validators)
 - [ ] `geometry/services/dep_graph.py` — full implementation
@@ -1875,17 +1883,20 @@ Implement in this order; each phase depends only on phases before it.
 - [ ] `geometry/services/render.py` — full implementation (all three builders)
 
 ### Phase 4 — Project + Persistence
+
 - [ ] `geometry/project.py` — full implementation
 - [ ] `geometry/persistence/schema.py` — version check + unknown-key extraction
 - [ ] `geometry/persistence/serializer.py` — full round-trip for all 10 types
 
 ### Phase 5 — Canvas
+
 - [ ] `geometry/canvas/canvas_view.py` — 2D flat blit canvas
 - [ ] `geometry/canvas/canvas_view_3d.py` — NEW; 3D Axes3D canvas
 - [ ] `geometry/canvas/canvas_view_slice.py` — NEW; Slice blit canvas + `apply_plane()`
 - [ ] `geometry/canvas/interaction.py` — click-capture state machine
 
 ### Phase 6 — UI
+
 - [ ] `geometry/ui/canvas_tabs.py` — NEW; `CanvasTabController` wiring all three tabs
 - [ ] `geometry/ui/slice_controls.py` — NEW; `SliceControlsFrame`
 - [ ] `geometry/ui/main_window.py` — three-column layout, menus, keyboard shortcuts
@@ -1894,6 +1905,7 @@ Implement in this order; each phase depends only on phases before it.
 - [ ] `geometry/ui/properties_panel.py` — auto-measurements per type
 
 ### Phase 7 — Tests (incrementally alongside each phase)
+
 - [ ] `tests/test_models.py` — dataclass construction, defensive copy, type guard
 - [ ] `tests/test_utils.py` — angle conversions, ID factory, event bus
 - [ ] `tests/test_geometry.py` — update for 3D `distance()`, 3D `vector_endpoint()`, new functions
@@ -1903,29 +1915,36 @@ Implement in this order; each phase depends only on phases before it.
 - [ ] `tests/test_slice.py` — plane membership, segment intersection, project_to_plane_axes
 - [ ] `tests/test_serializer.py` — round-trip all 10 types; unknown-key passthrough; altitude/elevation default-injection on load
 
----
+______________________________________________________________________
 
 ## 13. Risks, Edge Cases, and Open Problems
 
 ### 13.1 Zero-length vector
+
 `vector_endpoint()` with `length=0` produces the origin point as the endpoint. Validation in `VectorFormDialog` must reject `length <= 0`. The geometry module does not guard against it (documented in the `vector_endpoint` docstring as a caller responsibility, same as the existing 2D version).
 
 ### 13.2 Vertical cylinder azimuth degeneracy
+
 When `axis_mode = "vertical"`, `axis_azimuth` is meaningless. The model stores it as `0.0`; the form hides the azimuth field. `cylinder_axis_vector()` must short-circuit to `(0, 0, 1)` when `axis_mode == "vertical"`, never computing `sin(axis_azimuth) * cos(axis_elevation)` which would return `0*cos(π/2)` — a numerically fragile path.
 
 ### 13.3 Ball cross-section outside radius
+
 `ball_cross_section_radius(r, d)` returns `None` when `|d| > r`. The Slice renderer must skip the ball entirely in this case rather than passing a negative radicand to `sqrt`. The caller checks for `None` before emitting a `SliceGeometry`.
 
 ### 13.4 Custom slice-plane normalization
+
 The `SliceControlsFrame.build_plane()` must normalize `(a, b, c)` before constructing `SlicePlane`. If `sqrt(a²+b²+c²) == 0` (all zeros), raise `ValueError` with a user-visible message. Never silently construct a `SlicePlane` with a zero normal — the `EPS_ALTITUDE` tolerance only holds when the normal is unit length.
 
 ### 13.5 Polygon winding under 2D projection of 3D points
+
 All existing polygon operations (CCW winding, signed area, convexity, simplicity) operate on `(easting, northing)` only — they ignore altitude. This is correct and intentional. However, a polygon whose points have varying altitudes will render as a non-planar quadrilateral in the 3D view. GeoSketch does not enforce planarity for Polygon objects; that constraint applies only to the vertical-prism measurement (which explicitly documents that "area" is the 2D shoelace area). The Solid type is the correct model for arbitrary 3D planar faces.
 
 ### 13.6 Tangent `shape_type` dispatch
+
 `Tangent` binds to a Circle or a Ball, distinguished only by `shape_type`. Every consumer must branch on it: validation (`validate_circle_tangent_point` vs `validate_ball_tangent_point`/`validate_ball_tangent_perpendicular`), the geometry that computes/redraws the tangent line, and the properties panel. A `shape_type` that disagrees with the actual type of `shape_id` (e.g. `shape_type="ball"` pointing at a `ci_` ID) is a corrupt object — load validation must verify `objects[shape_id].type == shape_type` and reject the file otherwise. There is no `circle_id` field anywhere in the schema (pre-release; removed outright), so no legacy-key handling is needed.
 
 ### 13.7 3D convex hull — coplanar degenerate case
+
 `scipy.spatial.ConvexHull` (QHull — the Quickhull algorithm, Barber et al. 1996; §14) raises `QhullError` if all input points are coplanar in 3D, but it raises the same error for unrelated precision failures. `convex_hull_3d()` therefore checks the rank of the mean-centred coordinates first (the largest point extent along each principal axis against `EPS_DISTANCE`) and reports the outcome in the returned `HullFallback`:
 
 - **Rank 3** — a real hull (`NONE`). If QHull still rejects the set, a warning is logged and the points are flattened onto their best-fit plane (`QHULL_FAILURE`).
@@ -1935,6 +1954,7 @@ All existing polygon operations (CCW winding, signed area, convexity, simplicity
 The degenerate Solid has zero volume — detected via `validate_solid_non_degenerate(volume)` against `EPS_VOLUME` (`|volume| < EPS_VOLUME`). This is a recognized, correct outcome rather than a crash, but it should be surfaced to the user with a warning dialog rather than silently creating an invisible zero-extent Solid.
 
 ### 13.8 Solid Mirtich algorithm — winding order for B-rep faces
+
 The Mirtich (1996) algorithm (§14) requires consistent outward-facing normals on all faces of the closed B-rep. When building the B-rep from the layer stack: the top cap uses the polygon's CCW order (as stored, facing upward); the bottom cap reverses the winding (to face downward); lateral faces are wound from the correspondence between adjacent layer vertices. A sign error in any face normal flips the contribution of that face and produces a wrong volume. Test with a unit cube (known volume = 1) and a tetrahedron (volume = base_area * height / 3).
 
 Adjacent rings are matched in two separate steps, each done once per ring:
@@ -1952,25 +1972,29 @@ The caps and both neighbouring bands must all use that same matched ring; otherw
 `convex_hull_3d()` also deviates from `spec/MVP.md` on input size: the spec offers the 3D hull from 3 points, while the function requires at least 4 distinct point IDs, since 3 points can only give a flat Solid.
 
 ### 13.9 EventBus listener retention
+
 The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. `CanvasTabController.teardown()` calls `teardown()` on all three canvas views; `MainWindow` calls `canvas_tabs.teardown()` on window close. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
 
 ### 13.10 `horizontal_unit_vector()` is 2D — intentional
+
 `horizontal_unit_vector(obj)` (renamed from `direction_unit_vector`) returns a 2D `(e, n)` unit vector. It is used by `ray_polygon_distance()`, which is a 2D operation (ray-polygon in the horizontal plane). For the 3D view, rays are rendered using `(sin(az)*cos(el), cos(az)*cos(el), sin(el))` — this computation lives in `build_3d_instructions()` and does not go through `horizontal_unit_vector()`. Do not change `horizontal_unit_vector()` to 3D; doing so would break the 2D ray-polygon distance calculation.
 
 ### 13.11 `distance()` is now 3D — test impact
+
 The existing test suite for `geometry.py` calls `distance()` on Points without altitude. After the change, those calls still pass because `altitude` defaults to `0.0` and `sqrt(Δe² + Δn² + 0²) == sqrt(Δe² + Δn²)`. No test changes are required for existing test cases, but new test cases must verify the 3D formula with non-zero altitudes.
 
 ### 13.12 `convex_hull_3d` allocates new Polygon IDs
+
 `convex_hull_3d()` accepts the `IDFactory` as a parameter and calls `next_id()` internally to mint the required Polygon and Solid IDs. This is the one permitted case where a service function mints IDs rather than the command layer. It is the correct choice here because the number of hull facets is not known until QHull runs; requiring the caller to pre-allocate would force either a double-QHull pass (count facets, allocate, compute) or a complicated count-then-allocate-then-pass protocol. `IDFactory` lives in `utils/`, so this injection is legal under the layer rules (services may import `utils/`). Callers (command layer) pass `project.id_factory` as the argument.
 
----
+______________________________________________________________________
 
 ## 14. Algorithm references (local copies)
 
 The non-trivial geometric algorithms are backed by papers stored in `docs/articles/`. Each link is relative to this document (which lives in `docs/`).
 
 | Algorithm | Used by | Role | Paper (local) |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | **Quickhull** — Barber, Dobkin & Huhdanpaa 1996 | `convex_hull` (2D) and `convex_hull_3d` (3D), via `scipy.spatial.ConvexHull` (QHull is the Quickhull implementation) | Primary | [The Quickhull Algorithm for Convex Hulls](articles/The%20Quickhull%20Algorithm%20for%20Convex%20Hulls.pdf) |
 | **Polyhedral mass properties** — Mirtich 1996 | `solid_volume_centroid` (B-rep → divergence-theorem pass; see §13.8) | Primary | [Fast and accurate computation of polyhedral mass properties](articles/Fast%20and%20accurate%20computation%20of%20polyhedral%20mass%20properties.pdf) |
 | **Stable polygon/polyhedron form factor** — Wuttke 2021 | `solid_volume_centroid` | Volume **cross-check only** (Eq. 22), not the primary computation | [Numerically stable form factor of any polygon and polyhedron](articles/Numerically%20stable%20form%20factor%20of%20any%20polygon%20and%20polyhedron.pdf) |
@@ -1980,11 +2004,12 @@ Two further algorithms are cited in the spec/design but have **no local paper** 
 - **Convex skull / potato-peeling** — Chang & Yap 1986 (O(n⁷) exact); used by the 2D convex-skull operation. No local copy.
 - **CudaHull** — Stein, Geva & El-Sana 2012; referenced only as a future GPU option, not implemented. No local copy.
 
----
+______________________________________________________________________
 
 The above is the complete implementation design document.
 
 **Files directly referenced**:
+
 - `/home/david/VS Code Projects/Geometry/geometry/models/common.py` — `ElevatedObject` replaces `DirectedObject`; `elevation` field added
 - `/home/david/VS Code Projects/Geometry/geometry/models/point.py` — required `altitude: float` added after `northing` (no default; loader/form supply 0.0)
 - `/home/david/VS Code Projects/Geometry/geometry/models/tangent.py` — `circle_id` → `shape_id` + `shape_type`; base class → `ElevatedObject`
@@ -1995,6 +2020,7 @@ The above is the complete implementation design document.
 - `/home/david/VS Code Projects/Geometry/docs/geo-sketch-design.md` — this document supersedes it (do not delete the old file; it is referenced by existing issues)
 
 **New files to create**:
+
 - `/home/david/VS Code Projects/Geometry/geometry/models/ball.py`
 - `/home/david/VS Code Projects/Geometry/geometry/models/cylinder.py`
 - `/home/david/VS Code Projects/Geometry/geometry/models/solid.py`

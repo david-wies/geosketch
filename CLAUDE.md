@@ -38,6 +38,7 @@ This project is licensed under the **Apache License 2.0**. The full text is in `
 ```
 
 Apply this header to:
+
 - All files under `geometry/` (including `__init__.py` stubs)
 - `main.py`
 - `spec/design/_generate_drawio.py`
@@ -78,24 +79,26 @@ Inline comments follow the normal rule: only when the WHY is non-obvious.
 
 ## Environment + common commands
 
-The project has a Python 3.14 virtualenv at `.venv/` (gitignored). Dependencies are pinned in `requirements.txt` (runtime) and `requirements-dev.txt` (adds `ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, and `flake8`). Note that `flake8` is installed/available but is **not** one of the six CI gate checks listed below. Activate it before running anything:
+The project has a Python 3.14 virtualenv at `.venv/` (gitignored). Dependencies are pinned in `requirements.txt` (runtime) and `requirements-dev.txt` (adds `ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, `pymarkdownlnt`, `mdformat`, `mdformat-gfm`, and `flake8`). Note that `flake8` is installed/available but is **not** one of the eight CI gate checks listed below. Activate it before running anything:
 
 ```bash
 source .venv/bin/activate          # or: .venv/bin/python <cmd>
 ```
 
-- **`./scripts/check.sh` — run the full CI gate locally. Run this before every commit/push.** It mirrors the `lint-and-test` job in `.github/workflows/ci.yml` step-for-step and in order. The same six checks are mirrored **a third time** in `.github/workflows/release.yml` (run before building a release artifact). Keep all three in lockstep — `check.sh`, `ci.yml`, and `release.yml` — if one changes, change the others.
+- **`./scripts/check.sh` — run the full CI gate locally. Run this before every commit/push.** It mirrors the `lint-and-test` job in `.github/workflows/ci.yml` step-for-step and in order. The same eight checks are mirrored **a third time** in `.github/workflows/release.yml` (run before building a release artifact). Keep all three in lockstep — `check.sh`, `ci.yml`, and `release.yml` — if one changes, change the others.
 - `python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-dev.txt` — recreate the venv from scratch (e.g. on a fresh clone). Use the **venv's own pip** (`.venv/bin/python -m pip`), not the system pip — system pip on Debian redirects `--prefix` installs to a `local/` subdirectory and skips entry-point script creation.
 - `.venv/bin/python spec/design/_generate_drawio.py` — regenerate `spec/design/geometry-app-ui-ux.drawio` from the Python source. Run this whenever you change the generator; never hand-edit the drawio XML.
 
-The `lint-and-test` CI job runs **six** checks, all of which must pass (any one failing fails the build). `scripts/check.sh` runs them in this exact order:
+The `lint-and-test` CI job runs **eight** checks, all of which must pass (any one failing fails the build). `scripts/check.sh` runs them in this exact order:
 
 1. `.venv/bin/ruff check .` — lint. Rule families are listed in `[tool.ruff.lint]` in `pyproject.toml`.
 2. `.venv/bin/ruff format --check .` — formatting is verified, not applied. Run `.venv/bin/ruff format .` first to apply it.
 3. `.venv/bin/pylint $(git ls-files '*.py')` — runs over **every tracked `.py` file** with no `--fail-under`, so *any* message (including refactor/convention messages like `duplicate-code` across test files) fails CI. Lint config lives under `[tool.pylint.*]` in `pyproject.toml`.
 4. `.venv/bin/yamllint --strict .` — YAML lint. Rules live in `.yamllint`; `--strict` makes warnings fail too.
-5. `.venv/bin/pyright --pythonpath .venv/bin/python` — type check in `standard` mode. Pyright is the engine behind Pylance; both read `[tool.pyright]` in `pyproject.toml`. Do not exempt files or switch rules off there; suppress a deliberate error with a one-line `# pyright: ignore[<rule>]`.
-6. `.venv/bin/pytest --cov` — run tests and fail if coverage of `geometry/` drops below `fail_under` in `[tool.coverage.report]`. Plain `pytest` skips the coverage check.
+5. `pymarkdown scan` — Markdown structure (heading levels, fence languages, blank lines). Covers tracked `.md` files outside `.claude/` and `.github/`; rules live in `[tool.pymarkdown]` in `pyproject.toml`.
+6. `mdformat --check` — Markdown formatting, same files, settings in `.mdformat.toml`. To apply it: `git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 .venv/bin/mdformat`. **Escape `|` inside table cells as `\|`, even in code spans:** GitHub cuts the cell at a bare `|`, and mdformat then deletes the cut text.
+7. `.venv/bin/pyright --pythonpath .venv/bin/python` — type check in `standard` mode. Pyright is the engine behind Pylance; both read `[tool.pyright]` in `pyproject.toml`. Do not exempt files or switch rules off there; suppress a deliberate error with a one-line `# pyright: ignore[<rule>]`.
+8. `.venv/bin/pytest --cov` — run tests and fail if coverage of `geometry/` drops below `fail_under` in `[tool.coverage.report]`. Plain `pytest` skips the coverage check.
 
 A second CI job, `build-wheel`, builds the wheel, checks that it contains only `geometry/`, installs it and runs `geosketch`. It is deliberately not part of `check.sh`; it mirrors the build and smoke-test steps in `release.yml`, so change those two together. Packages are listed explicitly in `pyproject.toml` (`[tool.setuptools.packages.find]`).
 
@@ -135,6 +138,7 @@ Before planning or changing any UI or canvas work (`geometry/ui/`, `geometry/can
 ## PR review and issue implementation workflow
 
 ### PR reviews
+
 After completing a PR review, **always post the findings as a comment on the PR** using `gh pr comment <number> --body "..."`. Do not just report findings in the conversation — they must be recorded on the PR itself.
 
 In addition to the comment, **submit a formal review** with `gh pr review <number>` to record the verdict in GitHub's review state — a plain comment does not set review state or satisfy branch-protection required-review counts. Match the event to the verdict: `--approve` when good to merge, `--request-changes` when there are blocking issues, `--comment -b "..."` for non-blocking notes. **Self-review caveat:** GitHub rejects `--approve`/`--request-changes` on a PR you authored (HTTP 422, "Can not approve your own pull request"); when author == reviewer — the common case in this single-maintainer repo — use `--comment` and state the approve/request-changes decision in the body. The `--comment` event requires a non-empty `-b/--body` (or `-F -` to pipe the same markdown you wrote for the `gh pr comment` body). The comment is the canonical, living write-up — re-edited on every review pass (see the Test Plan paragraph below); the formal review is a point-in-time verdict snapshot, and because a submitted review body cannot be edited, submit a fresh one only when the verdict changes.
@@ -146,7 +150,9 @@ When a PR includes a **Test Plan** section (a checklist of test steps), **execut
 **Review agents:** launch `pr-review-toolkit:comment-analyzer` and `pr-review-toolkit:pr-test-analyzer` with `model: sonnet`.
 
 ### Issue implementation
+
 When implementing an issue that contains **Acceptance Criteria** and/or a **Definition of Done**, treat each item as a gate:
+
 1. After finishing implementation, go through every Acceptance Criterion and every Definition of Done item one by one and verify it is satisfied.
 2. Post a comment on the issue **and** on any PR that closes it, marking each item `[x]` (done) or `[ ]` (not done) with a brief note.
 3. **Do not merge the PR and do not close the issue until every item is marked `[x]`.** If an item cannot be satisfied, surface the blocker explicitly before proceeding.
@@ -168,8 +174,11 @@ Branch naming convention: `<type>/<kebab-description>` where type is one of `fea
 **Before the first file edit or branch switch of a task, check whether another session is working in this checkout on a different task. If one is, do your work in a new git worktree.** Two sessions in one checkout share its branch and uncommitted files, so one can switch branches under the other or commit its changes.
 
 1. List the other sessions with whatever the environment offers: `list_sessions` in the desktop app (compare `cwd`), `ListAgents` in the CLI. Also run `git status` and `git worktree list`.
+
 2. A session counts if it is open in this same checkout and is not on your team. An idle session still counts while its work is unfinished: uncommitted changes, or a branch or PR that is not merged yet. Uncommitted changes you did not make count too, even if no session is listed.
+
 3. Your team is the subagents you spawned, the session that started yours, and sessions started for the same task. They may share a checkout, but never let two of them edit the same files at once.
+
 4. If a session counts, or you cannot tell, create a worktree from up-to-date `main` and move into it (`EnterWorktree` with `path`). Leave the original checkout's branch and files alone:
 
    ```bash
@@ -178,6 +187,7 @@ Branch naming convention: `<type>/<kebab-description>` where type is one of `fea
    ```
 
 5. Share the main checkout's virtualenv: from the worktree root, run `ln -s ../../../.venv .venv`. Create a separate one (with the command in "Environment + common commands") only if the task changes the venv, such as adding, upgrading or removing a dependency. Never run `pip install` or recreate the venv through the symlink, because that changes it for every session.
+
 6. If you are already in a worktree of your own, stay there. After the PR merges, remove the worktree as described in the `merge-pr` skill.
 
 Read-only work (questions, reviews that only read files) does not need a worktree.

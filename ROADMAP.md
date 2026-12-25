@@ -37,7 +37,7 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 ## M0: Housekeeping
 
 | Item | Size | Why now |
-|---|---|---|
+| -- | -- | -- |
 | #106 Fix the wheel build | S | **Done.** Packages are declared explicitly and CI builds the wheel |
 | #107 Refresh `README.md` | S | **Done** |
 | Add the missing test for #81, then close it | S | Deleting the polygon behind a flat hull already removes the Solid, and undo restores it (checked by running it). Only a test is missing |
@@ -49,7 +49,7 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 **Done when** a test builds a scene of all 10 types, saves, loads, edits, deletes with cascade and undoes, without a display.
 
 | Order | Issue | Size | Notes |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 1 | #73 `Literal` type names | S | Do first; the serializer dispatches on these names |
 | 2 | #108 Parent IDs on intersection points | M | Decision 1. #41 needs it, no model field exists, and it changes the JSON schema |
 | 3 | #12 Project coordinator | M | Everything after this depends on it |
@@ -68,12 +68,12 @@ Closes epics #1 and #3, and #2 once #61 is tracked under M5 only.
 **Done when** the app opens a saved project, draws all 2D shapes, selects by click, and undo, redo, save and refresh work.
 
 | Order | Issue | Size | Notes |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 1 | #110 Headless UI tests in CI | S | CI has no display setup. Add `xvfb`, keeping `check.sh`, `ci.yml` and `release.yml` in step |
 | 2 | #19 Render instructions | M | 2D builder only |
 | 3 | #20 2D canvas | L | Riskiest item in M2: measure the 10 ms selection target early |
 | 4 | #22 Main window, plus a one-tab #64 | M | First runnable app |
-| 5 | #23 Menubar and shortcuts | M | |
+| 5 | #23 Menubar and shortcuts | M |  |
 | 6 | #24 Toolbar, #25 Status bar | S each | Can run in parallel |
 | 7 | #21 Click capture | M | Needed by click modes in M3 |
 
@@ -84,14 +84,14 @@ Closes the 2D scope of epics #4 and #5.
 **Done when** a user can finish spec workflow 1 (basic geometry), workflow 5 (bad import) and workflow 6 (undo a cascade delete).
 
 | Order | Issue | Size | Notes |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 1 | #26 Form base, #39 Left panel | M each | Build the Create card from a list of types so M5 only adds entries |
 | 2 | #28 Point form, #29 Line form | M, S | Proves the form pattern end to end before it is repeated |
 | 3 | #38 Delete dialog, #37 Properties panel | S, L | Completes create, edit and delete |
 | 4 | #27 Reference-point widget | S | #28's relative mode needs it, so finish that part of #28 here |
 | 5 | #30 Polygon, #31 Ray, #32 Vector, #33 Circle | L, M, M, S | Independent of each other |
 | 5 | #34 Tangent | M | Circle only; Ball mode moves to M5 |
-| 6 | #35 Point import, #36 Polygon import | M each | |
+| 6 | #35 Point import, #36 Polygon import | M each |  |
 
 Closes the 2D scope of epics #6 and #7.
 
@@ -100,7 +100,7 @@ Closes the 2D scope of epics #6 and #7.
 **Done when** spec workflows 2, 3 and 4 work through the UI.
 
 | Order | Issue | Size | Notes |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 1 | #42 Distances | S | Simplest; sets the dialog pattern |
 | 2 | #41 Intersections | M | Uses the M1 parent IDs |
 | 3 | #40 Direction, convexity, 2D hull | M | 3D hull moves to M5 |
@@ -116,7 +116,7 @@ Closes the 2D scope of epic #8.
 **Done when** all 10 types can be created and edited, and seen in all three tabs.
 
 | Order | Issue | Size | Notes |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 1 | #83 Non-CCW hull facets | S | Settle before drawing or editing facets |
 | 1 | #113 Complete Solid measures | L | Layers with different vertex counts, and Solids from a 3D hull, raise `ValueError`; the spec promises both |
 | 2 | #66 Ball, #67 Cylinder, #68 Solid forms | S, M, L | With their properties-panel sections and #34's Ball mode |
@@ -138,7 +138,7 @@ The forms and the 3D tab can run in parallel with the slice work.
 ## Decisions needed
 
 | # | Decision | Needed before | Recommendation |
-|---|---|---|---|
+| -- | -- | -- | -- |
 | 1 | Should points made by an intersection remember their parents? The spec leaves it optional, but #41 requires it. | M1 serializer | **Yes**, as optional parent IDs. Adding it later means a schema change |
 | 2 | How exact must the convex skull be? | M4 | Ship a flagged approximation and leave the O(n⁷) exact method out of v1.0. The spec only asks to "consider" it |
 | 3 | Should tolerances be editable by users? | M4 | Drop the tab from v1.0. It touches every service and model, and changing a tolerance can invalidate existing objects |
@@ -148,7 +148,7 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 ## Main risks
 
 | Risk | Early check |
-|---|---|
+| -- | -- |
 | Selection is slower than 10 ms on large scenes | Benchmark #20 in M2, before M3 builds on it |
 | The schema changes after files exist | Settle Decision 1 before #17 merges |
 | Seven similar forms drift apart | Prove the base with Point and Line first |

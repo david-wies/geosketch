@@ -51,6 +51,12 @@ jobs:
       - name: Lint (yamllint)
         run: yamllint --strict .
 
+      - name: Lint (pymarkdown)
+        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 pymarkdown scan
+
+      - name: Format check (mdformat)
+        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 mdformat --check
+
       - name: Type check (pyright)
         run: pyright
 

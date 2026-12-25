@@ -1,10 +1,10 @@
 # GeoSketch — UI / UX Design
 
-**Version**: 1.1  **Date**: 2026-05-31
+**Version**: 1.1 **Date**: 2026-05-31
 **Companion**: `MVP.md` (functional spec). When this doc and `MVP.md` disagree, `MVP.md` wins for *behavior*; this doc wins for *layout and interaction*.
 **Wireframes**: every form, tab, and dialog described below has a matching page in `geometry-app-ui-ux.drawio`. Each section cites its page name.
 
----
+______________________________________________________________________
 
 ## 1. Global UI conventions
 
@@ -13,7 +13,7 @@ These rules apply to every screen unless an object section overrides them explic
 ### 1.1 Three-column main window
 
 | Column | Width | Contents |
-|---|---|---|
+| -- | -- | -- |
 | Left | 280 px (resizable, collapsible to 40 px) | Stack of collapsible cards: `Create objects`, `Import`, `Calculations`, `Measurements`. Each card opens an in-panel form or launches a modal dialog. |
 | Center | flex | **Three-tab canvas**: `2D` (flat, altitude ignored) · `3D` (altitude-aware, rotatable) · `Slice` (general cutting plane with controls strip). Each tab has its own Matplotlib Figure + NavigationToolbar. Cursor read-out (UTM `E, N` in 2D/Slice; `E, N, Z` in 3D) docked bottom-left of the active canvas. |
 | Right | 320 px (resizable) | Properties of the current selection. Empty-state message when nothing selected. Auto-shows polygon/circle measurements (area, perimeter/circumference). |
@@ -24,7 +24,7 @@ A persistent menubar (`File`, `Edit`, `View`, `Help`) and toolbar sit above the 
 
 Every object-creation form (Point, Line, Polygon, Ray, Vector, Circle, Ball, Cylinder, Solid, Tangent) follows the same skeleton so muscle memory carries across types:
 
-```
+```text
 +---------------------------------------+
 | <Form title>                          |
 +---------------------------------------+
@@ -41,6 +41,7 @@ Every object-creation form (Point, Line, Polygon, Ray, Vector, Circle, Ball, Cyl
 ```
 
 Rules:
+
 - Inline validation runs on `<Tab>`, `<Enter>`, and field blur. Invalid fields get a red 1px border and a sentence-fragment error tucked beneath the field.
 - `OK` is disabled until every required field validates. The disabled state has a tooltip listing the first failing rule.
 - `Esc` cancels; `Enter` activates `OK` when focus is in a non-multiline field.
@@ -57,7 +58,7 @@ Rules:
 
 A reusable composite control appears in three places: point text import, polygon file import, polygon `Enter Vertices` tab.
 
-```
+```text
 [x] Use reference point   Reference: [pt_002 ▼]
 ```
 
@@ -70,9 +71,11 @@ A reusable composite control appears in three places: point text import, polygon
 ### 1.5 Color + alpha controls
 
 **Point** (single color):
+
 - `Color` swatch (28 × 28 px, click to open system picker) + hex read-only field + alpha slider all on one row.
 
 **All other objects** (two colors):
+
 - Row 1: `Line color` swatch + hex field, then `Fill color` swatch + hex field. Each swatch is 28 × 28 px.
 - Row 2: `Alpha` slider (0.0 → 1.0, 0.05 increments) + numeric spinbox for precise entry.
 - `fill_color` is stored for all non-Point objects but only rendered for objects with a closed surface: Circle, Polygon, Ball, Cylinder, and Solid. The picker is never disabled — the stored value is simply not drawn for 1D objects (Line, Ray, Vector, Tangent).
@@ -80,11 +83,13 @@ A reusable composite control appears in three places: point text import, polygon
 ### 1.6 Radio button groups (not dropdowns)
 
 Mode choices use radio buttons because they:
+
 - Make all options visible at a glance.
 - Don't hide the inverse mode behind a click.
 - Keyboard-navigate with arrow keys.
 
 Three canonical groups recur:
+
 - `Input mode`: `Click` / `Form`
 - `Direction mode`: `Azimuth` / `Angle`
 - `Direction units`: `Radians` / `Degrees`
@@ -92,13 +97,13 @@ Three canonical groups recur:
 ### 1.7 Validation messages
 
 | Severity | Treatment |
-|---|---|
+| -- | -- |
 | Field-level error | Red 1px border on field + inline message in red, ≤80 chars. |
 | Form-level error | Banner above action buttons; appears on failed submit only. |
 | Warning | Yellow 1px border + inline message in dark yellow. Form can still submit. |
 | Info | No border change; gray italic helper text under the field. |
 
----
+______________________________________________________________________
 
 ## 2. Main window
 
@@ -156,7 +161,7 @@ Full 3D axes (`mpl_toolkits.mplot3d.Axes3D`). Axes labeled `Easting (m)`, `North
 
 2D view of the cross-section of the scene at a user-defined cutting plane. A **SliceControlsFrame** strip is docked above the canvas:
 
-```
+```text
 ┌────────────────────────────────────────────────────────────┐
 │ Plane:  (•) Horizontal Z=c  ( ) Easting E=c               │
 │         ( ) Northing N=c    ( ) Custom aE+bN+cZ=d          │
@@ -171,6 +176,7 @@ Full 3D axes (`mpl_toolkits.mplot3d.Axes3D`). Axes labeled `Easting (m)`, `North
 ```
 
 Controls:
+
 - **Plane mode** radio group: four options (Horizontal, Easting, Northing, Custom). Selecting Custom reveals four coefficient fields `a`, `b`, `c`, `d` for the equation `aE + bN + cZ = d`.
 - **Offset** numeric entry + horizontal slider. For the three axis-aligned presets the slider range is auto-set to ±10% beyond the scene's extent along that axis. For Custom mode the offset fields are entered directly.
 - **Thickness** numeric entry (meters; default 0 = exact plane). Positive values include objects within ±thickness of the plane.
@@ -180,7 +186,7 @@ When the slice plane produces no intersecting objects, the canvas shows a center
 
 The in-plane axes are the two coordinates not fixed by the cutting plane (e.g. for Horizontal Z=c, the axes are Easting and Northing; for Easting E=c, the axes are Northing and Altitude).
 
----
+______________________________________________________________________
 
 ## 3. Object forms
 
@@ -193,6 +199,7 @@ Every form below follows §1.2. Only the type-specific body is described in each
 Appearance row: single `Color` (marker) picker + alpha slider on one row (Point does not have a fill area — see §1.5).
 
 Body:
+
 - `Input mode`: radio `Click` / `Form`.
   - `Click`: form shrinks to just `Name` + appearance, with hint text `Click on the canvas to place the point.` and a `Capture` button that arms the canvas for one click.
   - `Form`: shows Easting / Northing / Altitude fields.
@@ -206,6 +213,7 @@ Body:
 **Diagram**: page **Line form**.
 
 Body:
+
 - `Input mode`: radio `Click` / `Form`.
 - `Point A`: combobox of existing Points.
 - `Point B`: combobox of existing Points.
@@ -217,6 +225,7 @@ Body:
 **Diagram**: page **Polygon — Select Points**.
 
 Body of the tab:
+
 - Multi-select listbox of existing Points (`id — name (E, N)`), with a small badge on each row showing its order-of-selection number once selected.
 - `Reorder` controls: `↑` `↓` buttons to bump the focused row.
 - `Clear selection` button.
@@ -227,6 +236,7 @@ Body of the tab:
 **Diagram**: page **Polygon — Enter Vertices**.
 
 Body of the tab:
+
 - `Number of vertices`: spinbox, min 3, max 256. Changing the value resizes the table preserving existing rows.
 - Vertex table (scrollable):
   - Columns: `#`, `E`, `N`, `Z`, `Label (optional)`. Z defaults to 0.0 when left blank.
@@ -238,6 +248,7 @@ Body of the tab:
 **Diagram**: page **Ray form**.
 
 Body:
+
 - `Input mode`: radio `Click` / `Form`.
 - `Origin`: combobox of existing Points.
 - `Direction mode`: radio `Azimuth` / `Angle`.
@@ -252,6 +263,7 @@ In `Click` mode the body collapses to: origin combobox + `Click endpoint on canv
 **Diagram**: page **Vector — Origin+Endpoint**.
 
 Body of the tab:
+
 - `Origin`: combobox of existing Points.
 - `Endpoint`: combobox of existing Points.
 - `Direction (computed, read-only)` shown in the user's preferred direction mode + units.
@@ -264,6 +276,7 @@ Creating from this tab sets `endpoint_id` to the chosen endpoint Point; deletes 
 **Diagram**: page **Vector — Length+Direction**.
 
 Body of the tab:
+
 - `Origin`: combobox of existing Points.
 - `Length`: numeric, > 0.
 - `Direction mode`: radio `Azimuth` / `Angle`.
@@ -279,6 +292,7 @@ Creating from this tab leaves `endpoint_id = null`.
 **Diagram**: page **Circle form**.
 
 Body:
+
 - `Input mode`: radio `Click` / `Form`.
 - `Center`: combobox of existing Points.
 - `Radius`: numeric, > 0.
@@ -291,6 +305,7 @@ In `Click` mode the body shows center combobox + `Click radius point on canvas` 
 **Diagram**: page **Ball form**.
 
 Body:
+
 - `Input mode`: radio `Click` / `Form`.
 - `Center`: combobox of existing Points (the 3D center of the sphere).
 - `Radius`: numeric, > 0.
@@ -303,6 +318,7 @@ In `Click` mode the body shows center combobox + `Click radius point on canvas` 
 **Diagram**: page **Cylinder form**.
 
 Body:
+
 - `Base center`: combobox of existing Points (center of the base circular face).
 - `Radius`: numeric, > 0.
 - `Height`: numeric, > 0.
@@ -321,6 +337,7 @@ Helper text (below axis section): *"In 2D flat view the cylinder renders as its 
 **Diagram**: page **Solid form**.
 
 Body:
+
 - **Layers** (scrollable ordered list, ≥ 2 rows):
   - Each row: row number · shape-type radio (`Polygon` / `Point`) · combobox selecting an existing Polygon or Point · reorder buttons (`↑` `↓`) · remove button (`×`)
   - Rows represent the solid's cross-sections in order from bottom to top
@@ -337,6 +354,7 @@ No Click mode.
 **Diagram**: page **Tangent form**.
 
 Body:
+
 - `Shape type`: radio `Circle` / `Ball`. Determines which combobox is shown and how direction is handled.
 - `Circle / Ball`: combobox of existing objects of the selected type (`id — name`).
 - `Point on surface`: combobox of existing Points; entries flagged with a ✓ if the point lies on the selected shape's surface within `EPS_DISTANCE`.
@@ -351,7 +369,7 @@ Body:
   - Helper: *"Direction must be perpendicular to the radius at the selected point."*
   - `Flip direction` toggle: adds 180° to azimuth.
 
----
+______________________________________________________________________
 
 ## 4. Dialogs
 
@@ -398,7 +416,7 @@ Body:
 The following measurements share one container with a left rail of options:
 
 | Measurement | Inputs |
-|---|---|
+| -- | -- |
 | Polygon Area | 1 polygon |
 | Polygon Perimeter | 1 polygon |
 | Polygon Prism Volume | 1 polygon + height (m) |
@@ -418,6 +436,7 @@ The following measurements share one container with a left rail of options:
 | Angle Between Directions | 2 direction-bearing objects |
 
 Layout:
+
 - Left rail: list of measurement names; click to switch.
 - Right pane: input pickers for the selected measurement + a `Compute` button + a read-only result block (with both unit forms where relevant: e.g. angle shown as radians and degrees).
 - `Copy result` button copies the numeric value to the clipboard.
@@ -433,6 +452,7 @@ Layout:
 - Four tabs: `Appearance`, `Directions`, `Canvas`, `Tolerances`.
 
 **Appearance tab:**
+
 - `Default line color` — color swatch + hex text field. Initial stroke color assigned to new non-Point objects.
 - `Default fill color` — color swatch + hex text field. Initial fill color assigned to new non-Point objects.
 - `Default point color` — color swatch + hex text field. Initial marker color assigned to new Point objects.
@@ -442,31 +462,35 @@ Layout:
 - `Canvas background` — color swatch + hex text field.
 
 **Directions tab:**
+
 - `Default direction mode` — radio `Azimuth` / `Angle`. Pre-selects the direction-mode radio in all direction-bearing forms (Ray, Vector, Line, Tangent).
 - `Default direction units` — radio `Radians` / `Degrees`. Pre-selects the units radio in direction-bearing forms.
 - `Angle decimal places` — spinbox 1–8. Controls display precision for computed direction values.
 
 **Canvas tab:**
+
 - `Show grid` — checkbox (default: on).
 - `Grid color` — color swatch + hex field; enabled only when `Show grid` is checked.
 - `Show axis labels` — checkbox (default: on).
 - `Coordinate decimal places` — spinbox 1–6. Controls decimal digits in the cursor read-out and computed coordinate values.
 
 **Tolerances tab:**
+
 - One row per named tolerance: `EPS_DISTANCE (m)`, `EPS_ANGLE (rad)`, `EPS_AREA (m²)`, `EPS_PARAM`. Each row: numeric text field + `Reset` button that restores the documented default value.
 - Info banner below the table: `Changing tolerances affects all geometric comparisons. Reset to defaults if results become incorrect.`
 
 **Bottom actions** (three buttons across the dialog footer):
+
 - `Cancel` (left-aligned) — discards all changes and closes.
 - `Reset to defaults` (center) — resets all four tabs to factory values; dialog stays open.
 - `OK` (right-aligned, primary) — applies and closes.
 
----
+______________________________________________________________________
 
 ## 5. Keyboard shortcuts
 
 | Shortcut | Action |
-|---|---|
+| -- | -- |
 | `Ctrl+,` | Options |
 | `Ctrl+N` | New project |
 | `Ctrl+O` | Open project |
@@ -484,7 +508,7 @@ Layout:
 | `Ctrl++` / `Ctrl+-` | Zoom in / out canvas |
 | `Ctrl+0` | Fit to extent |
 
----
+______________________________________________________________________
 
 ## 6. Accessibility
 
@@ -495,12 +519,12 @@ Layout:
 - Minimum touch/click target 32 × 32 px; toolbar icons have hit areas that extend past the visual icon.
 - Color picker exposes a hex-text fallback so users who can't operate the swatch can still set color.
 
----
+______________________________________________________________________
 
 ## 7. Visual style tokens
 
 | Token | Value | Use |
-|---|---|---|
+| -- | -- | -- |
 | `--bg-app` | `#f5f5f5` | Window background |
 | `--bg-panel` | `#ffffff` | Form / dialog interior |
 | `--bg-card` | `#fafafa` | Collapsible card body |
@@ -517,7 +541,7 @@ Implementations may map these tokens to a tkinter theme (`ttk.Style`) of their c
 ## 8. Assets
 
 | File | Location | Use |
-|---|---|---|
+| -- | -- | -- |
 | `GeoSketch.png` | project root | Application window icon — set via `root.iconphoto()` at startup; also appears in the OS taskbar and window switcher. |
 
----
+______________________________________________________________________
