@@ -369,7 +369,7 @@ def test_register_unhashable_dep_element_raises_and_leaves_graph_unmutated():
     # message (mentioning the unhashable element), and leave no partial mutation.
     graph = DependencyGraph()
     with pytest.raises(TypeError, match="must contain only str"):
-        graph.register("ln_001", ["pt_001", ["x"]])
+        graph.register("ln_001", ["pt_001", ["x"]])  # pyright: ignore[reportArgumentType]
     assert not graph.is_registered("ln_001")
     assert not graph._deps  # pylint: disable=protected-access
     assert not graph._rdeps  # pylint: disable=protected-access
@@ -554,7 +554,7 @@ def test_deps_for_type_line():
 def test_deps_for_type_polygon():
     pg = Polygon(
         **_env("pg"),
-        point_ids=["pt_001", "pt_002", "pt_003"],
+        point_ids=("pt_001", "pt_002", "pt_003"),
         is_convex=True,
         **_colors(),
     )
@@ -617,7 +617,7 @@ def test_deps_for_type_cylinder():
 
 
 def test_deps_for_type_solid():
-    so = Solid(**_env("so"), layers=["pg_001", "pg_002", "pt_010"], **_colors())
+    so = Solid(**_env("so"), layers=("pg_001", "pg_002", "pt_010"), **_colors())
     assert DependencyGraph().deps_for_type(so) == {"pg_001", "pg_002", "pt_010"}
 
 
@@ -676,7 +676,7 @@ def test_deps_for_type_returns_a_fresh_set_callers_cannot_corrupt():
     graph = DependencyGraph()
     pg = Polygon(
         **_env("pg"),
-        point_ids=["pt_001", "pt_002", "pt_003"],
+        point_ids=("pt_001", "pt_002", "pt_003"),
         is_convex=True,
         **_colors(),
     )
@@ -703,14 +703,14 @@ def test_module_level_deps_for_type_export_matches_static_alias():
 def test_deps_for_type_solid_with_duplicate_layers_collapses():
     # set(obj.layers) silently collapses duplicate IDs. Pin the intent so the
     # collapse is documented rather than accidental.
-    so = Solid(**_env("so"), layers=["pg_001", "pg_001", "pt_010"], **_colors())
+    so = Solid(**_env("so"), layers=("pg_001", "pg_001", "pt_010"), **_colors())
     assert DependencyGraph.deps_for_type(so) == {"pg_001", "pt_010"}
 
 
 def test_deps_for_type_polygon_with_duplicate_points_collapses():
     pg = Polygon(
         **_env("pg"),
-        point_ids=["pt_001", "pt_002", "pt_001"],
+        point_ids=("pt_001", "pt_002", "pt_001"),
         is_convex=True,
         **_colors(),
     )
@@ -744,7 +744,7 @@ def test_deps_for_type_polygon_with_empty_point_reference_raises():
     # empty-list case below, which has its own message.
     pg = Polygon(
         **_env("pg"),
-        point_ids=["pt_001", "", "pt_003"],
+        point_ids=("pt_001", "", "pt_003"),
         is_convex=True,
         **_colors(),
     )
@@ -759,7 +759,7 @@ def test_deps_for_type_polygon_with_none_point_reference_raises():
     # TypeError (not ValueError) keeps command code that catches TypeError to
     # detect model corruption from silently missing the polygon case.
     pg = Polygon(
-        **_env("pg"), point_ids=["pt_001", "pt_002", "pt_003"], is_convex=True, **_colors()
+        **_env("pg"), point_ids=("pt_001", "pt_002", "pt_003"), is_convex=True, **_colors()
     )
     object.__setattr__(pg, "point_ids", ["pt_001", None])
     with pytest.raises(TypeError, match="polygon 'pg_001' has non-str point reference"):
@@ -773,7 +773,7 @@ def test_add_polygon_with_none_point_id_raises_type_error():
     # command code catching TypeError to detect corruption sees the polygon case.
     graph = DependencyGraph()
     pg = Polygon(
-        **_env("pg"), point_ids=["pt_001", "pt_002", "pt_003"], is_convex=True, **_colors()
+        **_env("pg"), point_ids=("pt_001", "pt_002", "pt_003"), is_convex=True, **_colors()
     )
     object.__setattr__(pg, "point_ids", ["pt_001", None])
     with pytest.raises(TypeError, match="pg_001"):
@@ -786,7 +786,7 @@ def test_deps_for_type_polygon_with_no_points_raises():
     # solid empty-layers test does) to reach deps_for_type's own guard, which
     # must reject it rather than silently registering an edgeless polygon.
     pg = Polygon(
-        **_env("pg"), point_ids=["pt_001", "pt_002", "pt_003"], is_convex=True, **_colors()
+        **_env("pg"), point_ids=("pt_001", "pt_002", "pt_003"), is_convex=True, **_colors()
     )
     object.__setattr__(pg, "point_ids", [])
     with pytest.raises(ValueError, match="polygon 'pg_001' has no point references"):
@@ -861,7 +861,7 @@ def test_deps_for_type_solid_with_empty_layer_reference_raises():
     # prefix rule), so bypass it — the same way the unknown-type tests rewrite
     # ``type`` — to reach deps_for_type's own empty-string guard, which defends
     # against instances built outside the dataclass constructor.
-    so = Solid(**_env("so"), layers=["pg_001", "pg_002"], **_colors())
+    so = Solid(**_env("so"), layers=("pg_001", "pg_002"), **_colors())
     object.__setattr__(so, "layers", ("pg_001", ""))
     with pytest.raises(ValueError, match="solid 'so_001' has empty layer reference"):
         DependencyGraph.deps_for_type(so)
@@ -870,7 +870,7 @@ def test_deps_for_type_solid_with_empty_layer_reference_raises():
 def test_deps_for_type_solid_with_empty_layers_raises():
     # Solid.__post_init__ rejects too-few layers, so bypass construction-time
     # validation to pin deps_for_type's own guard against malformed instances.
-    so = Solid(**_env("so"), layers=["pg_001", "pg_002"], **_colors())
+    so = Solid(**_env("so"), layers=("pg_001", "pg_002"), **_colors())
     object.__setattr__(so, "layers", ())
     with pytest.raises(ValueError, match="solid 'so_001' has no layer references"):
         DependencyGraph.deps_for_type(so)
@@ -881,7 +881,7 @@ def test_deps_for_type_solid_with_none_layer_reference_raises():
     # so the non-str check is what fires. It raises TypeError (consistent with
     # the non-str scalar-field guards) so command code catching TypeError sees
     # the solid case too.
-    so = Solid(**_env("so"), layers=["pg_001", "pg_002"], **_colors())
+    so = Solid(**_env("so"), layers=("pg_001", "pg_002"), **_colors())
     object.__setattr__(so, "layers", ("pg_001", None))
     with pytest.raises(TypeError, match="solid 'so_001' has non-str layer reference"):
         DependencyGraph.deps_for_type(so)
@@ -1038,7 +1038,7 @@ def test_deps_for_type_polygon_with_non_str_element_raises_type_error():
     # A non-str element in a non-empty point_ids list raises TypeError (Item 2),
     # consistent with the scalar-field guards.
     pg = Polygon(
-        **_env("pg"), point_ids=["pt_001", "pt_002", "pt_003"], is_convex=True, **_colors()
+        **_env("pg"), point_ids=("pt_001", "pt_002", "pt_003"), is_convex=True, **_colors()
     )
     object.__setattr__(pg, "point_ids", ["pt_001", 42])
     with pytest.raises(TypeError, match="polygon 'pg_001' has non-str point reference"):
@@ -1046,7 +1046,7 @@ def test_deps_for_type_polygon_with_non_str_element_raises_type_error():
 
 
 def test_deps_for_type_solid_with_non_str_element_raises_type_error():
-    so = Solid(**_env("so"), layers=["pg_001", "pg_002"], **_colors())
+    so = Solid(**_env("so"), layers=("pg_001", "pg_002"), **_colors())
     object.__setattr__(so, "layers", ("pg_001", 42))
     with pytest.raises(TypeError, match="solid 'so_001' has non-str layer reference"):
         DependencyGraph.deps_for_type(so)
@@ -1591,7 +1591,7 @@ def test_none_obj_id_raises_type_error(method, args):
 def test_register_none_dep_id_raises_type_error_and_does_not_register():
     graph = DependencyGraph()
     with pytest.raises(TypeError, match="dep_ids must contain only str"):
-        graph.register("ln_001", {"pt_001", None})
+        graph.register("ln_001", {"pt_001", None})  # pyright: ignore[reportArgumentType]
     # validate-before-mutate: nothing was registered, no edges were created.
     assert not graph.is_registered("ln_001")
     assert not graph._deps  # pylint: disable=protected-access
@@ -1604,7 +1604,7 @@ def test_register_unhashable_dep_id_raises_type_error_with_clear_message():
     # "must contain only str" wording the per-element guard uses.
     graph = DependencyGraph()
     with pytest.raises(TypeError, match="dep_ids must contain only str"):
-        graph.register("ln_001", ["pt_001", ["nested"]])
+        graph.register("ln_001", ["pt_001", ["nested"]])  # pyright: ignore[reportArgumentType]
     assert not graph.is_registered("ln_001")
     assert not graph._deps  # pylint: disable=protected-access
     assert not graph._rdeps  # pylint: disable=protected-access
@@ -1617,7 +1617,7 @@ def test_register_none_dep_id_on_reregister_leaves_graph_consistent():
     graph = DependencyGraph()
     graph.register("ln_001", {"pt_001"})
     with pytest.raises(TypeError, match="dep_ids must contain only str"):
-        graph.register("ln_001", {"pt_002", None})
+        graph.register("ln_001", {"pt_002", None})  # pyright: ignore[reportArgumentType]
     assert graph.is_registered("ln_001")
     assert graph.dependents_of("pt_001") == {"ln_001"}
     assert graph.dependents_of("pt_002") == frozenset()

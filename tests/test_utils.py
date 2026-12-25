@@ -141,7 +141,7 @@ def test_to_radians_rejects_raw_string():
     # A raw string must not be silently treated as degrees; it is rejected
     # so the enum boundary stays at the persistence layer.
     with pytest.raises(TypeError):
-        to_radians(1.0, "radians")
+        to_radians(1.0, "radians")  # pyright: ignore[reportArgumentType]
 
 
 def test_to_degrees_returns_float64():

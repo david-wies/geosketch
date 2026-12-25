@@ -70,20 +70,6 @@ max-module-lines = 2500
 include = ["geometry", "tests", "main.py"]
 pythonVersion = "3.14"
 typeCheckingMode = "standard"
-# Files that had errors when the gate was added. Only ever remove entries; #115
-# tracks emptying the list.
-ignore = [
-    "geometry/services/commands.py",
-    "geometry/services/dep_graph.py",
-    "geometry/services/geometry.py",
-    "tests/test_commands.py",
-    "tests/test_dep_graph.py",
-    "tests/test_geometry.py",
-    "tests/test_models.py",
-    "tests/test_slice_plane.py",
-    "tests/test_utils.py",
-    "tests/test_validation.py",
-]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

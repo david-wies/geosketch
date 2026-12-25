@@ -215,7 +215,7 @@ def _are_parallel(u: np.ndarray, v: np.ndarray) -> bool:
     v_hat = _unit(v)
     if u_hat is None or v_hat is None:
         return True
-    return abs(_cross2d(u_hat, v_hat)) < EPS_ANGLE
+    return bool(abs(_cross2d(u_hat, v_hat)) < EPS_ANGLE)
 
 
 def _polygon_coords(polygon: Polygon, points: Mapping[str, Point]) -> np.ndarray:
@@ -422,7 +422,7 @@ def convex_hull(polygon: Polygon, points: Mapping[str, Point], new_id: str) -> P
     if not np.all(np.isfinite(coords)):
         raise ValueError("convex_hull: input coordinates contain nan or ±inf")
     hull = ConvexHull(coords)
-    hull_point_ids = [polygon.point_ids[i] for i in hull.vertices]
+    hull_point_ids = tuple(polygon.point_ids[int(i)] for i in hull.vertices)
     return Polygon(
         id=new_id,
         name=f"{polygon.name}_convex_hull",
@@ -590,7 +590,7 @@ def _edge_crossings(long_line: shapely.LineString, coords: np.ndarray) -> list[n
     coord_seq = np.stack([coords, ends], axis=1).reshape(-1, 2)
     idx = np.repeat(np.arange(n), 2)
     edges_geom = shapely.linestrings(coord_seq, indices=idx)
-    results = shapely.intersection(long_line, edges_geom)
+    results = np.asarray(shapely.intersection(long_line, edges_geom))
     hits: list[np.ndarray] = []
     for geom in results[~shapely.is_empty(results)]:
         hits.extend(_collect_points(geom))
@@ -1058,7 +1058,7 @@ def _hull_facets(
         v0, v1, v2 = (coords[tri[0]], coords[tri[1]], coords[tri[2]])
         if float(np.dot(np.cross(v1 - v0, v2 - v0), normal)) < 0.0:
             tri = [tri[0], tri[2], tri[1]]
-        facets.append(_hull_polygon("hull_facet", tuple(ids[i] for i in tri), id_factory))
+        facets.append(_hull_polygon("hull_facet", tuple(ids[int(i)] for i in tri), id_factory))
     return facets
 
 
@@ -1217,7 +1217,7 @@ def _flat_hull_solid(
         flat = ConvexHull(coords @ plane_axes.T)
     except QhullError as exc:
         raise ValueError("convex_hull_3d: input points are collinear; no hull exists") from exc
-    polygon = _hull_polygon("hull_polygon", tuple(ids[i] for i in flat.vertices), id_factory)
+    polygon = _hull_polygon("hull_polygon", tuple(ids[int(i)] for i in flat.vertices), id_factory)
     # The same polygon ID twice, on purpose: identical layers give zero extent. The
     # object store / cascading delete must therefore tolerate a layer ID appearing
     # more than once within a single Solid.

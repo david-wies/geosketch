@@ -40,7 +40,18 @@ from collections import deque
 from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 
-from geometry.models import GeoObject
+from geometry.models import (
+    Ball,
+    Circle,
+    Cylinder,
+    GeoObject,
+    Line,
+    Polygon,
+    Ray,
+    Solid,
+    Tangent,
+    Vector,
+)
 
 __all__ = ["DependencyGraph", "deps_for_type"]
 
@@ -901,7 +912,8 @@ class DependencyGraph:
         return deps_for_type(obj)
 
 
-def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branches
+# pylint: disable-next=too-many-branches,too-many-statements
+def deps_for_type(obj: GeoObject) -> set[str]:
     """Derive the forward-edge set (direct dependencies) for any ``GeoObject``.
 
     Centralises the per-type edge table so command code never has to
@@ -962,21 +974,22 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
         or if a reference collection (``polygon.point_ids`` / ``solid.layers``)
         is empty.
     AttributeError
-        If a known type string is present but the expected type-specific
-        attribute is missing on the instance (programming error — the
-        model dataclass is inconsistent with its type discriminant).
+        If a known type string is present but the instance is not of the
+        matching model class, or lacks the type-specific attribute
+        (programming error — the model dataclass is inconsistent with its
+        type discriminant).
     """
     # Dispatch on the string discriminant ``obj.type`` — the same
     # discriminated-union key used by the JSON wire format — rather than
-    # ``isinstance``. Deliberate trade-off: a static checker cannot verify
-    # the subtype-only attribute reads in each arm, so the exhaustive
-    # per-type tests plus the ``case _`` guard are the safety net.
+    # the class alone. The class is matched alongside it so that a static checker
+    # can verify the subtype-only attribute reads in each arm; an instance whose
+    # class contradicts its ``type`` falls through to the ``AttributeError`` arm.
     # The ten-arm match plus per-arm validation exceeds pylint's default
-    # branch limit; the disable is on the function signature above.
-    match obj.type:
-        case "point":
+    # branch and statement limits; the disable is above the function signature.
+    match obj.type, obj:
+        case "point", _:
             return set()
-        case "line":
+        case "line", Line():
             if not isinstance(obj.point_a_id, str):
                 raise TypeError(
                     f"deps_for_type: line {obj.id!r} has non-str point_a_id={obj.point_a_id!r}"
@@ -991,7 +1004,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
                     f"(point_a_id={obj.point_a_id!r}, point_b_id={obj.point_b_id!r})"
                 )
             return {obj.point_a_id, obj.point_b_id}
-        case "polygon":
+        case "polygon", Polygon():
             # Polygon.__post_init__ now rejects fewer than three vertices, so
             # an empty/short point_ids list is only reachable for instances
             # built outside the normal constructor (e.g. via
@@ -1012,7 +1025,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
                     f"in point_ids={obj.point_ids!r}"
                 )
             return set(obj.point_ids)
-        case "ray":
+        case "ray", Ray():
             if not isinstance(obj.origin_id, str):
                 raise TypeError(
                     f"deps_for_type: ray {obj.id!r} has non-str origin_id={obj.origin_id!r}"
@@ -1020,7 +1033,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
             if not obj.origin_id:
                 raise ValueError(f"deps_for_type: ray {obj.id!r} has empty origin reference")
             return {obj.origin_id}
-        case "vector":
+        case "vector", Vector():
             if not isinstance(obj.origin_id, str):
                 raise TypeError(
                     f"deps_for_type: vector {obj.id!r} has non-str origin_id={obj.origin_id!r}"
@@ -1040,7 +1053,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
                     )
                 deps.add(obj.endpoint_id)
             return deps
-        case "circle" | "ball":
+        case "circle" | "ball", Circle() | Ball():
             if not isinstance(obj.center_id, str):
                 raise TypeError(
                     f"deps_for_type: {obj.type} {obj.id!r} has non-str center_id={obj.center_id!r}"
@@ -1048,7 +1061,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
             if not obj.center_id:
                 raise ValueError(f"deps_for_type: {obj.type} {obj.id!r} has empty center reference")
             return {obj.center_id}
-        case "cylinder":
+        case "cylinder", Cylinder():
             if not isinstance(obj.base_center_id, str):
                 raise TypeError(
                     f"deps_for_type: cylinder {obj.id!r} has non-str "
@@ -1059,7 +1072,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
                     f"deps_for_type: cylinder {obj.id!r} has empty base center reference"
                 )
             return {obj.base_center_id}
-        case "solid":
+        case "solid", Solid():
             if not obj.layers:
                 raise ValueError(f"deps_for_type: solid {obj.id!r} has no layer references")
             if any(not isinstance(layer, str) for layer in obj.layers):
@@ -1075,7 +1088,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
             # Duplicate layer ids collapse intentionally: cascade semantics
             # only need whether a dependency is referenced at least once.
             return set(obj.layers)
-        case "tangent":
+        case "tangent", Tangent():
             if not isinstance(obj.shape_id, str):
                 raise TypeError(
                     f"deps_for_type: tangent {obj.id!r} has non-str shape_id={obj.shape_id!r}"
@@ -1090,5 +1103,21 @@ def deps_for_type(obj: GeoObject) -> set[str]:  # pylint: disable=too-many-branc
                     f"(shape_id={obj.shape_id!r}, point_id={obj.point_id!r})"
                 )
             return {obj.shape_id, obj.point_id}
+        case (
+            "line"
+            | "polygon"
+            | "ray"
+            | "vector"
+            | "circle"
+            | "ball"
+            | "cylinder"
+            | "solid"
+            | "tangent",
+            _,
+        ):
+            raise AttributeError(
+                f"deps_for_type: {obj.id!r} has type {obj.type!r} but is a "
+                f"{type(obj).__name__}, which lacks that type's reference fields"
+            )
         case _:
             raise ValueError(f"deps_for_type: unknown object type {obj.type!r}")
