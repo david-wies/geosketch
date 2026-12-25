@@ -430,11 +430,11 @@ def convex_hull(polygon: Polygon, points: Mapping[str, Point], new_id: str) -> P
         If the input is degenerate for hull construction (fewer than three
         vertices, or all vertices collinear). Unlike the intersection/distance
         functions — which degrade to ``None``/``inf``/``[]`` — this propagates
-        the error, because a hull over a degenerate polygon is undefined. The
-        polygon-creation path already rejects degenerate polygons
-        (:func:`geometry.services.validation.validate_polygon_non_degenerate`),
-        so expect this only after a point move, or for a polygon that
-        :func:`convex_hull_3d` produced.
+        the error, because a hull over a degenerate polygon is undefined.
+        Callers that create a polygon must reject a degenerate one first
+        (:func:`geometry.services.validation.validate_polygon_non_degenerate`).
+        For a validated polygon, expect this only after a point move; polygons
+        that :func:`convex_hull_3d` produced are not validated.
     """
     coords = _polygon_coords(polygon, points)
     if not np.all(np.isfinite(coords)):

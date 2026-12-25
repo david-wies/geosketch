@@ -1478,6 +1478,30 @@ def test_move_point_flips_polygon_convexity_and_restores():
     assert objects["pg_001"].is_convex is True
 
 
+def test_move_point_may_leave_polygon_degenerate_and_undo_restores():
+    # spec/MVP.md "Polygon Degeneracy": moving a point does not re-check the
+    # polygons that use it, so flattening a triangle must succeed.
+    objects = {
+        "pt_001": make_point("pt_001", 0.0, 0.0),
+        "pt_002": make_point("pt_002", 10.0, 0.0),
+        "pt_003": make_point("pt_003", 5.0, 10.0),
+        "pg_001": make_polygon("pg_001", ("pt_001", "pt_002", "pt_003")),
+    }
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    bus = EventBus()
+    history = CommandHistory(bus)
+
+    history.push(MovePointCommand(objects, graph, bus, "pt_003", easting=5.0, northing=0.0))
+    assert objects["pt_003"].northing == 0.0
+    assert objects["pg_001"].point_ids == ("pt_001", "pt_002", "pt_003")
+
+    history.undo()
+    assert objects["pt_003"].northing == 10.0
+    assert objects["pg_001"].is_convex is True
+
+
 def test_move_point_fires_modified_for_point_and_dependents():
     objects = {
         "pt_001": make_point("pt_001", 0.0, 0.0),
@@ -2179,3 +2203,23 @@ def test_modify_polygon_vertices_rejects_degenerate_collinear():
             objects, graph, EventBus(), "pg_001", ("pt_001", "pt_002", "pt_003")
         )
     assert objects["pg_001"].point_ids == before_ids
+
+
+def test_modify_polygon_vertices_rejects_too_thin_triangle():
+    # 5e-8 m high on a 100 m base: the ring is simple and its area passes
+    # EPS_AREA, so only the thickness rule can reject it.
+    objects = {
+        "pt_001": make_point("pt_001", 500000.0, 0.0),
+        "pt_002": make_point("pt_002", 500100.0, 0.0),
+        "pt_003": make_point("pt_003", 500050.0, 50.0),
+        "pt_004": make_point("pt_004", 500050.0, 5e-8),
+        "pg_001": make_polygon("pg_001", ("pt_001", "pt_002", "pt_003")),
+    }
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    with pytest.raises(ValueError, match="thickness"):
+        ModifyPolygonVerticesCommand(
+            objects, graph, EventBus(), "pg_001", ("pt_001", "pt_002", "pt_004")
+        )
+    assert objects["pg_001"].point_ids == ("pt_001", "pt_002", "pt_003")
