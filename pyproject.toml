@@ -69,7 +69,7 @@ max-module-lines = 2500
 # Pyright is the engine behind Pylance, and Pylance reads this table too, so the
 # editor and the gate agree. The interpreter is not set here: check.sh passes the
 # virtualenv's, CI uses the one on PATH.
-include = ["geometry", "tests", "main.py"]
+include = ["geometry", "scripts", "tests", "main.py"]
 pythonVersion = "3.14"
 typeCheckingMode = "standard"
 

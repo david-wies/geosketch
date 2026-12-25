@@ -7,5 +7,6 @@ pylint>=4.2.1
 pyright>=1.1.414
 yamllint>=1.38.0
 pymarkdownlnt>=0.9.43
-mdformat>=1.0.0
-mdformat-gfm>=1.0.0
+# Exact versions: a new release can format differently and fail the gate.
+mdformat==1.0.0
+mdformat-gfm==1.0.0
