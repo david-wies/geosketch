@@ -149,7 +149,8 @@ def validate_polygon_non_degenerate(polygon: Polygon, points: Mapping[str, Point
     * **Area** — ``|signed_area| < EPS_AREA`` rejects.
     * **Thickness** — ``2·|signed_area| / diagonal < EPS_DISTANCE`` rejects,
       where ``diagonal`` is that of the ``(easting, northing)`` bounding box.
-      For a thin triangle this is its height.
+      For a thin triangle this is its height; for a thin rectangle it is about
+      twice the width.
 
     Area alone cannot detect collinear vertices. UTM coordinates are stored to
     about 1e-9 m, so points on one line enclose a small area that grows with

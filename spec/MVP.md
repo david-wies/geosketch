@@ -67,7 +67,7 @@ Validation that a tangent point lies on its circle uses `|distance(point, center
 **Polygon Degeneracy**: when a polygon is created or imported, or its vertex list is edited, it is degenerate, and rejected, if either of these holds:
 
 - **Area**: `|signed_area| < EPS_AREA`.
-- **Thickness**: `2 · |signed_area| / diagonal < EPS_DISTANCE`, where `diagonal` is the diagonal of the polygon's (Easting, Northing) bounding box. For a thin triangle this is its height.
+- **Thickness**: `2 · |signed_area| / diagonal < EPS_DISTANCE`, where `diagonal` is the diagonal of the polygon's (Easting, Northing) bounding box. For a thin triangle this is its height, and for a thin rectangle about twice its width.
 
 The thickness rule catches nearly collinear vertices, which the area rule misses. UTM coordinates are stored to about 1e-9 m, so points on one line enclose a small area that grows with their spacing.
 
