@@ -74,7 +74,7 @@ import dataclasses
 import logging
 import math
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from geometry.models import GeoObject
@@ -102,9 +102,11 @@ __all__ = [
     "Command",
     "CommandHistory",
     "CreateObjectCommand",
+    "IntersectionLostError",
     "ModifyObjectCommand",
     "ModifyPolygonVerticesCommand",
     "MovePointCommand",
+    "independent_copy",
 ]
 
 _logger = logging.getLogger(__name__)
@@ -178,14 +180,98 @@ def _require_finite_move(
             )
 
 
+class IntersectionLostError(ValueError):
+    """An edit would take intersection Points away from their parents.
+
+    Raised while a command is constructed, before anything changes, so that the
+    UI can ask the user first. To go ahead, construct the command again with
+    ``detach=True``: the Points then become ordinary ones.
+
+    Fields
+    ------
+    point_ids : tuple[str, ...]
+        Sorted IDs of the Points that would lose their parents.
+    dependent_ids : tuple[str, ...]
+        Sorted IDs of everything built on those Points, directly or not, except
+        the Points already in ``point_ids``.
+    """
+
+    def __init__(
+        self, action: str, point_ids: tuple[str, ...], dependent_ids: tuple[str, ...]
+    ) -> None:
+        super().__init__(
+            f"Cannot {action} without detaching intersection point(s) "
+            f"{', '.join(point_ids)} from their parents"
+        )
+        self.point_ids = point_ids
+        self.dependent_ids = dependent_ids
+
+
+def _require_detach(
+    lost: Collection[str], graph: DependencyGraph, action: str, *, detach: bool
+) -> None:
+    """Raise :class:`IntersectionLostError` if Points are ``lost`` without ``detach``."""
+    if not lost or detach:
+        return
+    built_on = {dep_id for point_id in lost for dep_id in graph.dependents_of(point_id)}
+    raise IntersectionLostError(
+        action, tuple(sorted(lost)), tuple(sorted(built_on.difference(lost)))
+    )
+
+
+def independent_copy(
+    point: Point,
+    new_id: str,
+    *,
+    easting: float,
+    northing: float,
+    altitude: float | None = None,
+) -> Point:
+    """Return an ordinary Point at a new position that looks like ``point``.
+
+    This is the "Create new point" answer to an :class:`IntersectionLostError`:
+    pass the result to :class:`CreateObjectCommand`, and the original stays as it
+    is. The copy keeps the colour, alpha and visibility, has no parents, and is
+    named after the original plus ``_new``.
+
+    Parameters
+    ----------
+    point : Point
+        The Point to copy (not changed).
+    new_id : str
+        ID of the copy.
+    easting, northing : float
+        Position of the copy.
+    altitude : float or None
+        Altitude of the copy; ``None`` keeps that of ``point``.
+    """
+    return dataclasses.replace(
+        point,
+        id=new_id,
+        name=f"{point.name}_new",
+        easting=easting,
+        northing=northing,
+        altitude=point.altitude if altitude is None else altitude,
+        parent_ids=None,
+    )
+
+
 def _install(
-    objects: dict[str, GeoObject], bus: EventBus, snapshot: Mapping[str, GeoObject]
+    objects: dict[str, GeoObject],
+    graph: DependencyGraph,
+    bus: EventBus,
+    snapshot: Mapping[str, GeoObject],
+    rewired: Iterable[str],
 ) -> None:
     """Write ``snapshot`` into the store, then fire :data:`OBJECT_MODIFIED` per object.
 
-    Events follow the snapshot's own order and start only once the whole snapshot
-    is in the store, so a handler never sees a half-applied change.
+    ``rewired`` names the objects whose references differ between the before- and
+    after-snapshot; their graph edges are registered again. Events
+    follow the snapshot's own order and start only once the whole snapshot is in
+    the store, so a handler never sees a half-applied change.
     """
+    for oid in rewired:
+        graph.add(snapshot[oid])
     objects.update(snapshot)
     for oid in snapshot:
         bus.fire(OBJECT_MODIFIED, obj_id=oid)
@@ -913,15 +999,24 @@ class MovePointCommand:
     Moving a Point changes the geometry of everything that references it: a
     Line's stored ``direction``/``elevation``, a Vector's recomputed
     ``length``/``direction``/``elevation`` (endpoint mode only), a Tangent's
-    ``direction``, and a Polygon's cached ``is_convex`` (``CLAUDE.md`` §5). This
-    command snapshots the point plus every dependent both *before* the move and,
-    using a recompute pass, *after* it; :meth:`do` installs the after-state and
-    :meth:`undo` restores the before-state, firing :data:`OBJECT_MODIFIED` for
-    the point and each affected dependent in turn.
+    ``direction``, a Polygon's cached ``is_convex``, and the position of an
+    intersection Point (``CLAUDE.md`` §5). This command snapshots the point plus
+    every dependent both *before* the move and, using a recompute pass, *after*
+    it; :meth:`do` installs the after-state and :meth:`undo` restores the
+    before-state, firing :data:`OBJECT_MODIFIED` for the point and each affected
+    dependent in turn. Both snapshots are computed once at construction, so
+    do/undo/redo do no recomputation.
 
-    The graph is **not** touched: a move changes no references, only coordinates,
-    so the edge set is invariant. Both snapshots are computed once at
-    construction, so do/undo/redo are pure dict swaps with no recomputation.
+    Detaching intersection points
+    -----------------------------
+    A move can take an intersection Point away from its parents in two ways: the
+    parents no longer cross there, or the Point itself is moved in easting or
+    northing. By default the constructor then raises
+    :class:`IntersectionLostError` and nothing changes. With ``detach=True`` those
+    Points become ordinary ones: ``parent_ids`` is cleared, and a Point whose
+    crossing vanished stays where it was. Only then does the command touch the
+    graph, which :meth:`undo` restores. Changing just the altitude of an
+    intersection Point detaches nothing.
 
     Eager-snapshot contract
     -----------------------
@@ -940,8 +1035,13 @@ class MovePointCommand:
         ``"Move <name>"`` for the moved point.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
+    _graph : DependencyGraph
+        The dependency graph, updated for the detached Points on do/undo.
     _bus : EventBus
         Event bus for modify notifications.
+    _detached : set[str]
+        IDs of the Points that lose their parents; empty unless ``detach`` was
+        given and needed.
     _before : dict[str, GeoObject]
         Pre-move deep copies of the point and every dependent, keyed by ID, in
         the order of ``_after``.
@@ -961,8 +1061,10 @@ class MovePointCommand:
         easting: float,
         northing: float,
         altitude: float | None = None,
+        detach: bool = False,
     ) -> None:
         self._objects = objects
+        self._graph = graph
         self._bus = bus
         point = _require(objects, point_id, "MovePointCommand")
         # Assert the target is actually a Point before snapshotting. The models
@@ -987,7 +1089,13 @@ class MovePointCommand:
         moved_point.northing = northing
         if altitude is not None:
             moved_point.altitude = altitude
-        result = recompute_dependents(moved_point, objects, graph, f"move point {point_id!r}")
+        action = f"move point {point_id!r}"
+        result = recompute_dependents(moved_point, objects, graph, action)
+        self._detached = set(result.lost)
+        if point.parent_ids is not None and (easting, northing) != (point.easting, point.northing):
+            self._detached.add(point_id)
+            moved_point.parent_ids = None
+        _require_detach(self._detached, graph, action, detach=detach)
 
         # Point first so the UI updates the marker before its dependents.
         self._after: dict[str, GeoObject] = {point_id: moved_point, **result.updated}
@@ -995,11 +1103,11 @@ class MovePointCommand:
 
     def do(self) -> None:
         """Install the moved point and recomputed dependents; fire per object."""
-        _install(self._objects, self._bus, self._after)
+        _install(self._objects, self._graph, self._bus, self._after, self._detached)
 
     def undo(self) -> None:
         """Restore the pre-move point and dependents; fire per object."""
-        _install(self._objects, self._bus, self._before)
+        _install(self._objects, self._graph, self._bus, self._before, self._detached)
 
 
 class ModifyPolygonVerticesCommand:

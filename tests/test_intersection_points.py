@@ -23,7 +23,14 @@ import math
 import pytest
 
 from geometry.models import Circle, GeoObject, Line, Point, Tangent, Vector
-from geometry.services.commands import CascadeDeleteCommand
+from geometry.services.commands import (
+    CascadeDeleteCommand,
+    CommandHistory,
+    CreateObjectCommand,
+    IntersectionLostError,
+    MovePointCommand,
+    independent_copy,
+)
 from geometry.services.dep_graph import DependencyGraph
 from geometry.services.recompute import RecomputeResult, recompute_dependents
 from geometry.utils.events import EventBus
@@ -214,3 +221,153 @@ def test_parent_of_the_wrong_type_is_a_structural_error():
     objects["ln_002"] = pt("ln_002", 0, 0)
     with pytest.raises(RuntimeError, match=r"pt_005.*structurally inconsistent"):
         recompute_move(objects, graph, "pt_002", (10, 20))
+
+
+# ---------------------------------------------------------------------------
+# MovePointCommand
+# ---------------------------------------------------------------------------
+
+
+def built_on_scene() -> tuple[dict[str, GeoObject], DependencyGraph]:
+    """The crossing scene with ln_003 built on the intersection point."""
+    return crossing_scene(pt("pt_006", 5, 0), line("ln_003", "pt_006", "pt_005"))
+
+
+def move(
+    objects: dict[str, GeoObject],
+    graph: DependencyGraph,
+    point_id: str,
+    to: tuple[float, float],
+    *,
+    altitude: float | None = None,
+    detach: bool = False,
+) -> MovePointCommand:
+    return MovePointCommand(
+        objects,
+        graph,
+        EventBus(),
+        point_id,
+        easting=to[0],
+        northing=to[1],
+        altitude=altitude,
+        detach=detach,
+    )
+
+
+def assert_move_asks_first(point_id: str, to: tuple[float, float]) -> None:
+    """Without ``detach`` the move raises, names what it affects and changes nothing."""
+    objects, graph = built_on_scene()
+    before = copy.deepcopy(objects)
+    with pytest.raises(IntersectionLostError, match="pt_005") as excinfo:
+        move(objects, graph, point_id, to)
+    assert excinfo.value.point_ids == ("pt_005",)
+    assert excinfo.value.dependent_ids == ("ln_003",)
+    assert objects == before
+    assert "pt_005" in graph.dependents_of("ln_001")
+
+
+def test_losing_move_raises_and_changes_nothing():
+    assert_move_asks_first("pt_002", (10, -10))
+
+
+def test_direct_move_raises_and_changes_nothing():
+    assert_move_asks_first("pt_005", (6, 5))
+
+
+def test_lost_points_are_not_listed_as_built_on():
+    # pt_009 is lost with pt_005, although it is also built on it through ln_003.
+    chained = pt("pt_009", 5, 5)
+    chained.parent_ids = ("ln_001", "ln_003")
+    objects, graph = crossing_scene(pt("pt_006", 0, 5), line("ln_003", "pt_006", "pt_005"), chained)
+    with pytest.raises(IntersectionLostError) as excinfo:
+        move(objects, graph, "pt_002", (0, 0))
+    assert excinfo.value.point_ids == ("pt_005", "pt_009")
+    assert excinfo.value.dependent_ids == ("ln_003",)
+
+
+@pytest.mark.parametrize(
+    ("point_id", "to", "expected"),
+    [("pt_002", (10, -10), (5, 5)), ("pt_005", (6, 5), (6, 5))],
+    ids=["losing-move", "direct-move"],
+)
+def test_detach_do_undo_redo(point_id, to, expected):
+    objects, graph = built_on_scene()
+    before = copy.deepcopy(objects)
+    command = move(objects, graph, point_id, to, detach=True)
+    for _ in range(2):
+        command.do()
+        assert point_in(objects, "pt_005").parent_ids is None
+        assert position(objects, "pt_005") == expected
+        assert "pt_005" not in graph.dependents_of("ln_001")
+        command.undo()
+        assert objects == before
+        assert "pt_005" in graph.dependents_of("ln_001")
+
+    command.do()
+    CascadeDeleteCommand(objects, graph, EventBus(), "ln_001").do()
+    assert "ln_001" not in objects
+    assert {"pt_005", "ln_003"} <= objects.keys()
+
+
+def test_undone_detach_still_deletes_the_point_with_its_parent():
+    objects, graph = built_on_scene()
+    command = move(objects, graph, "pt_005", (6, 5), detach=True)
+    command.do()
+    command.undo()
+    CascadeDeleteCommand(objects, graph, EventBus(), "ln_001").do()
+    assert not {"pt_005", "ln_003"} & objects.keys()
+
+
+def test_direct_move_updates_dependents():
+    objects, graph = built_on_scene()
+    move(objects, graph, "pt_005", (6, 5), detach=True).do()
+    # ln_003 runs from (5, 0) to the point.
+    assert line_in(objects, "ln_003").direction == pytest.approx(math.atan2(1, 5))
+
+
+def test_altitude_only_move_keeps_parents():
+    objects, graph = built_on_scene()
+    move(objects, graph, "pt_005", (5, 5), altitude=9).do()
+    assert point_in(objects, "pt_005").parent_ids == ("ln_001", "ln_002")
+    move(objects, graph, "pt_002", (10, 20)).do()
+    assert position(objects, "pt_005") == pytest.approx((10 / 3, 20 / 3))
+    assert point_in(objects, "pt_005").altitude == 9
+
+
+def test_collapsed_parent_line_is_a_lost_intersection():
+    assert_move_asks_first("pt_002", (0, 0))
+    objects, graph = built_on_scene()
+    move(objects, graph, "pt_002", (0, 0), detach=True).do()
+    assert position(objects, "pt_005") == (5, 5)
+    assert math.isfinite(line_in(objects, "ln_001").direction)
+
+
+def test_independent_copy():
+    objects, _ = built_on_scene()
+    point = point_in(objects, "pt_005")
+    point.color, point.alpha, point.visibility = "#12ab34", 0.25, False
+    new = independent_copy(point, "pt_010", easting=6, northing=5)
+    assert (new.id, new.name, new.parent_ids) == ("pt_010", "pt_005_new", None)
+    assert (new.easting, new.northing, new.altitude) == (6, 5, 7)
+    assert (new.color, new.alpha, new.visibility) == ("#12ab34", 0.25, False)
+    assert independent_copy(point, "pt_010", easting=6, northing=5, altitude=9).altitude == 9
+
+
+@pytest.mark.parametrize(
+    ("point_id", "to"),
+    [("pt_005", (6, 5)), ("pt_002", (10, -10))],
+    ids=["direct-move", "lost-intersection"],
+)
+def test_create_new_point_do_undo_redo(point_id, to):
+    objects, graph = built_on_scene()
+    before = copy.deepcopy(objects)
+    bus = EventBus()
+    history = CommandHistory(bus)
+    new = independent_copy(point_in(objects, point_id), "pt_010", easting=to[0], northing=to[1])
+
+    history.push(CreateObjectCommand(objects, graph, bus, new))
+    assert objects == {**before, "pt_010": new}
+    history.undo()
+    assert objects == before
+    history.redo()
+    assert objects == {**before, "pt_010": new}
