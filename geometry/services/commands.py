@@ -51,7 +51,7 @@ collaborators it needs:
 
 * ``objects`` — the ``dict[str, GeoObject]`` object store (ID -> object);
 * ``graph`` — the :class:`~geometry.services.dep_graph.DependencyGraph` that
-  tracks reference edges for cascade delete and point-move recompute;
+  tracks reference edges for cascade delete and dependent recompute;
 * ``bus`` — the :class:`~geometry.utils.events.EventBus` that notifies the UI.
 
 A future ``Project`` will own all three and push commands into a
@@ -59,12 +59,12 @@ A future ``Project`` will own all three and push commands into a
 wire the collaborators directly. This module imports only models, services, and
 utils — never ``tkinter`` or ``matplotlib``.
 
-Recompute on point move
------------------------
-A :class:`MovePointCommand` is the one command that derives new field values
-rather than merely restoring a snapshot: moving a Point changes the stored
-directions/distances of everything that references it. The recompute itself
-lives in :mod:`geometry.services.recompute`.
+Recompute on geometry change
+----------------------------
+:class:`MovePointCommand` and :class:`ModifyPolygonVerticesCommand` derive new
+field values rather than merely restoring a snapshot: either edit changes the
+stored directions, lengths or positions of the objects that depend on the edited
+one. The recompute itself lives in :mod:`geometry.services.recompute`.
 """
 
 from __future__ import annotations
@@ -1111,7 +1111,7 @@ class MovePointCommand:
 
 
 class ModifyPolygonVerticesCommand:
-    """Replace a Polygon's vertex list and refresh its cached convexity.
+    """Replace a Polygon's vertex list and recompute everything that depends on it.
 
     Changing ``point_ids`` alters which Points the polygon references, so unlike
     :class:`ModifyObjectCommand` this command **does** update the dependency
@@ -1126,7 +1126,8 @@ class ModifyPolygonVerticesCommand:
     1. built with the new ``point_ids``;
     2. checked that every new vertex id resolves to a live ``Point`` (a missing
        id or a non-Point id is rejected up front rather than leaking a
-       ``KeyError``/``AttributeError`` out of the geometry validators);
+       ``KeyError``/``AttributeError`` out of the geometry validators), and that
+       none depends on the polygon itself, which would create a cycle;
     3. rejected if degenerate (area or thickness below tolerance);
     4. reordered to CCW — if the signed area is negative (CW) the vertex tuple
        is reversed, since a positive signed area is CCW;
@@ -1134,6 +1135,13 @@ class ModifyPolygonVerticesCommand:
        ring; and
     6. only then has its cached ``is_convex`` recomputed (meaningful only on a
        simple, CCW ring).
+
+    The new boundary also moves the intersection Points of this polygon and
+    everything built on them, so the dependents are recomputed as for
+    :class:`MovePointCommand`. The same rules hold: an edit that breaks a
+    dependent is rejected; one that loses an intersection raises
+    :class:`IntersectionLostError` unless ``detach=True``; and the snapshots are
+    taken at construction, so the command must be pushed immediately.
 
     Because every rejection happens in :meth:`__init__` before the store is
     touched, a rejected edit never enters the undo history — the same safety
@@ -1151,13 +1159,16 @@ class ModifyPolygonVerticesCommand:
         The dependency graph re-registered on do/undo.
     _bus : EventBus
         Event bus for modify notifications.
-    _polygon_id : str
-        ID of the polygon being re-vertexed.
-    _before : Polygon
-        Deep copy with the original ``point_ids``/``is_convex``.
-    _after : Polygon
-        Deep copy with the new ``point_ids`` reordered CCW, validated simple,
-        and with recomputed ``is_convex``.
+    _rewired : tuple[str, ...]
+        IDs whose graph edges change: the polygon, and the Points detached by the
+        edit.
+    _before : dict[str, GeoObject]
+        Pre-edit deep copies of the polygon and every dependent, keyed by ID, in
+        the order of ``_after``.
+    _after : dict[str, GeoObject]
+        Post-edit copies, keyed by ID: the polygon first (new ``point_ids``
+        reordered CCW, validated simple, ``is_convex`` recomputed), then its
+        dependents in dependency order.
     """
 
     def __init__(
@@ -1167,30 +1178,32 @@ class ModifyPolygonVerticesCommand:
         bus: EventBus,
         polygon_id: str,
         new_point_ids: Sequence[str],
+        *,
+        detach: bool = False,
     ) -> None:
         self._objects = objects
         self._graph = graph
         self._bus = bus
-        self._polygon_id = polygon_id
-        before = copy.deepcopy(_require(objects, polygon_id, "ModifyPolygonVerticesCommand"))
+        polygon = _require(objects, polygon_id, "ModifyPolygonVerticesCommand")
         # Assert the target is actually a Polygon before re-vertexing. As with
         # MovePointCommand, the models are unslotted dataclasses, so a wrong-type
         # target would let the ``point_ids``/``is_convex`` writes below graft
         # stray attributes onto an object that is not a polygon. Reject up front
         # with the id and expected type named.
-        if not isinstance(before, Polygon):
+        if not isinstance(polygon, Polygon):
             raise TypeError(
                 f"ModifyPolygonVerticesCommand: object {polygon_id!r} is a "
-                f"{type(before).__name__}, not a Polygon; only Polygons can be "
+                f"{type(polygon).__name__}, not a Polygon; only Polygons can be "
                 f"re-vertexed"
             )
-        after = copy.deepcopy(before)
+        after = copy.deepcopy(polygon)
         after.point_ids = tuple(new_point_ids)
         # Guard the new vertex references before the downstream validators index
         # ``objects[pid]`` and read ``.easting`` directly: a nonexistent id would
         # otherwise leak a bare ``KeyError`` and a non-Point id an ``AttributeError``
         # out of ``_signed_area``/``_is_convex``. (The polygon target itself is
         # type-guarded above; this guards the vertices it points at.)
+        dependents = graph.dependents_of(polygon_id)
         vertices: dict[str, Point] = {}
         for pid in after.point_ids:
             validation.validate_reference_exists(pid, objects)
@@ -1199,6 +1212,11 @@ class ModifyPolygonVerticesCommand:
                 raise TypeError(
                     f"ModifyPolygonVerticesCommand: vertex {pid!r} is a "
                     f"{type(vertex).__name__}, not a Point (polygon {polygon_id!r})"
+                )
+            if pid in dependents:
+                raise ValueError(
+                    f"ModifyPolygonVerticesCommand: vertex {pid!r} depends on polygon "
+                    f"{polygon_id!r}; using it would create a cycle"
                 )
             vertices[pid] = vertex
         # Mirror the polygon creation path: reject degeneracy, reorder CCW,
@@ -1210,21 +1228,21 @@ class ModifyPolygonVerticesCommand:
             after.point_ids = tuple(reversed(after.point_ids))
         validation.validate_polygon_simple(after, vertices)
         after.is_convex = bool(_is_convex(after, vertices))
-        self._before = before
-        self._after = after
-        self.description = f"Edit vertices of '{before.name}'"
+        action = f"edit vertices of polygon {polygon_id!r}"
+        result = recompute_dependents(after, objects, graph, action)
+        _require_detach(result.lost, graph, action, detach=detach)
+        self._rewired = (polygon_id, *result.lost)
+        self._after: dict[str, GeoObject] = {polygon_id: after, **result.updated}
+        self._before = {oid: copy.deepcopy(objects[oid]) for oid in self._after}
+        self.description = f"Edit vertices of '{polygon.name}'"
 
     def do(self) -> None:
-        """Install the new vertex set, re-register edges, fire modify."""
-        self._objects[self._polygon_id] = self._after
-        self._graph.add(self._after)
-        self._bus.fire(OBJECT_MODIFIED, obj_id=self._polygon_id)
+        """Install the polygon and its dependents, re-register edges, fire per object."""
+        _install(self._objects, self._graph, self._bus, self._after, self._rewired)
 
     def undo(self) -> None:
-        """Restore the original vertex set, re-register edges, fire modify."""
-        self._objects[self._polygon_id] = self._before
-        self._graph.add(self._before)
-        self._bus.fire(OBJECT_MODIFIED, obj_id=self._polygon_id)
+        """Restore the polygon and its dependents, re-register edges, fire per object."""
+        _install(self._objects, self._graph, self._bus, self._before, self._rewired)
 
 
 class BulkImportCommand:

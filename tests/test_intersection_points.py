@@ -22,18 +22,19 @@ import math
 
 import pytest
 
-from geometry.models import Circle, GeoObject, Line, Point, Tangent, Vector
+from geometry.models import Circle, GeoObject, Line, Point, Solid, Tangent, Vector
 from geometry.services.commands import (
     CascadeDeleteCommand,
     CommandHistory,
     CreateObjectCommand,
     IntersectionLostError,
+    ModifyPolygonVerticesCommand,
     MovePointCommand,
     independent_copy,
 )
 from geometry.services.dep_graph import DependencyGraph
 from geometry.services.recompute import RecomputeResult, recompute_dependents
-from geometry.utils.events import EventBus
+from geometry.utils.events import OBJECT_MODIFIED, EventBus
 from tests.builders import elevated_kwargs, line, poly, pt
 
 
@@ -371,3 +372,124 @@ def test_create_new_point_do_undo_redo(point_id, to):
     assert objects == before
     history.redo()
     assert objects == {**before, "pt_010": new}
+
+
+# ---------------------------------------------------------------------------
+# ModifyPolygonVerticesCommand
+# ---------------------------------------------------------------------------
+
+_WIDER = ("pt_001", "pt_005", "pt_006", "pt_004")
+_LOWER = ("pt_001", "pt_002", "pt_007", "pt_008")  # the line now passes above the ring
+
+
+def square_scene() -> tuple[dict[str, GeoObject], DependencyGraph]:
+    """A square crossed by a line, with objects built on both and the spare corners."""
+    west, east = pt("pt_011", 0, 5), pt("pt_012", 10, 5)
+    west.parent_ids = ("ln_001", "pg_001")
+    east.parent_ids = ("pg_001", "ln_001")
+    corners = [(0, 0), (10, 0), (10, 10), (0, 10), (20, 0), (20, 10), (10, 4), (0, 4)]
+    return build(
+        *(pt(f"pt_{i:03d}", *corner) for i, corner in enumerate(corners, 1)),
+        pt("pt_009", -5, 5),
+        pt("pt_010", 25, 5),
+        pt("pt_013", 10, -5),
+        poly("pg_001", ["pt_001", "pt_002", "pt_003", "pt_004"]),
+        line("ln_001", "pt_009", "pt_010"),
+        west,
+        east,
+        line("ln_002", "pt_013", "pt_012"),
+        Solid(
+            id="so_001",
+            name="so_001",
+            alpha=1.0,
+            visibility=True,
+            layers=("pg_001", "pt_013"),
+            line_color="#000000",
+            fill_color="#cccccc",
+        ),
+    )
+
+
+def test_vertex_edit_moves_intersection_points():
+    objects, graph = square_scene()
+    before = copy.deepcopy(objects)
+    bus = EventBus()
+    modified: list[str] = []
+
+    def on_modified(obj_id: str) -> None:
+        modified.append(obj_id)
+
+    bus.subscribe(OBJECT_MODIFIED, on_modified)
+    history = CommandHistory(bus)
+
+    history.push(ModifyPolygonVerticesCommand(objects, graph, bus, "pg_001", _WIDER))
+    assert position(objects, "pt_011") == pytest.approx((0, 5))
+    assert position(objects, "pt_012") == pytest.approx((20, 5))
+    assert line_in(objects, "ln_002").direction == pytest.approx(math.pi / 4)
+    assert modified == ["pg_001", "pt_011", "pt_012", "ln_002", "so_001"]
+
+    modified.clear()
+    history.undo()
+    assert objects == before
+    assert modified == ["pg_001", "pt_011", "pt_012", "ln_002", "so_001"]
+
+
+def test_vertex_edit_that_loses_points_asks_first():
+    objects, graph = square_scene()
+    before = copy.deepcopy(objects)
+    with pytest.raises(IntersectionLostError, match="pg_001") as excinfo:
+        ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", _LOWER)
+    assert excinfo.value.point_ids == ("pt_011", "pt_012")
+    assert excinfo.value.dependent_ids == ("ln_002",)
+    assert objects == before
+    assert {"pt_011", "pt_012"} <= graph.dependents_of("ln_001")
+    assert "pg_001" not in graph.dependents_of("pt_007")
+
+
+def test_vertex_edit_detach_do_undo_redo():
+    objects, graph = square_scene()
+    before = copy.deepcopy(objects)
+    points = {"pt_011", "pt_012"}
+    command = ModifyPolygonVerticesCommand(
+        objects, graph, EventBus(), "pg_001", _LOWER, detach=True
+    )
+    for _ in range(2):
+        command.do()
+        assert (position(objects, "pt_011"), position(objects, "pt_012")) == ((0, 5), (10, 5))
+        assert all(point_in(objects, point_id).parent_ids is None for point_id in points)
+        assert not points & graph.dependents_of("ln_001")
+        assert "pg_001" in graph.dependents_of("pt_007")
+        command.undo()
+        assert objects == before
+        assert points <= graph.dependents_of("ln_001")
+        assert "pg_001" not in graph.dependents_of("pt_007")
+
+    command.do()
+    CascadeDeleteCommand(objects, graph, EventBus(), "ln_001").do()
+    assert "ln_001" not in objects
+    assert points <= objects.keys()
+
+
+def test_vertex_edit_rejects_a_cycle():
+    objects, graph = square_scene()
+    ring = ("pt_001", "pt_002", "pt_012", "pt_004")
+    with pytest.raises(ValueError, match="depends on"):
+        ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", ring)
+
+
+def test_vertex_edit_that_breaks_a_dependent_is_rejected():
+    # The edit moves pt_012 onto the origin of a vector that ends there.
+    objects, graph = square_scene()
+    vector = Vector(
+        id="vc_001",
+        name="vc_001",
+        origin_id="pt_014",
+        endpoint_id="pt_012",
+        length=10.0,
+        **elevated_kwargs(),
+    )
+    for item in (pt("pt_014", 20, 5), vector):
+        objects[item.id] = item
+        graph.add(item)
+    with pytest.raises(ValueError, match=r"pg_001.*vc_001.*the edit was rejected"):
+        ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", _WIDER)
