@@ -17,19 +17,24 @@ cd "$ROOT"
 
 RUFF="$ROOT/.venv/bin/ruff"
 PYLINT="$ROOT/.venv/bin/pylint"
+PYRIGHT="$ROOT/.venv/bin/pyright"
 PYTEST="$ROOT/.venv/bin/pytest"
 
-echo "==> [1/4] ruff check ."
+echo "==> [1/5] ruff check ."
 "$RUFF" check .
 
-echo "==> [2/4] ruff format --check ."
+echo "==> [2/5] ruff format --check ."
 "$RUFF" format --check .
 
-echo "==> [3/4] pylint (all tracked *.py)"
+echo "==> [3/5] pylint (all tracked *.py)"
 # shellcheck disable=SC2046  # word-splitting of the file list is intended
 "$PYLINT" $(git ls-files '*.py')
 
-echo "==> [4/4] pytest"
+echo "==> [4/5] pyright"
+# CI runs with its Python on PATH; here the virtualenv may not be activated.
+"$PYRIGHT" --pythonpath "$ROOT/.venv/bin/python"
+
+echo "==> [5/5] pytest"
 # Mirror CI: a pytest exit code of 5 means "no tests collected", which CI
 # treats as success.
 "$PYTEST" --tb=short || {
