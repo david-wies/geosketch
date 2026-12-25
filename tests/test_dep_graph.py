@@ -25,6 +25,7 @@ Two concerns are exercised here:
 """
 
 import dataclasses
+from typing import get_args
 
 import pytest
 
@@ -35,6 +36,7 @@ from geometry.models import (
     DirectionMode,
     DirectionUnits,
     Line,
+    ObjectType,
     Point,
     Polygon,
     Ray,
@@ -1166,12 +1168,15 @@ def test_add_unknown_type_raises():
     assert "bogus" in str(exc_info.value)
 
 
-def test_add_attribute_error_includes_object_context():
+@pytest.mark.parametrize("wrong_type", sorted(set(get_args(ObjectType)) - {"point"}))
+def test_add_attribute_error_includes_object_context(wrong_type):
     # When deps_for_type raises AttributeError (mismatched type/class),
     # add() must re-raise with the object id and type in the message.
     graph = DependencyGraph()
     pt = Point(**_env("pt"), easting=0.0, northing=0.0, altitude=0.0, color="#ff0000")
-    object.__setattr__(pt, "type", "line")  # line arm reads point_a_id which Point lacks
+    # Every name is tried because pyright misses a misspelling in the or-pattern
+    # of the mismatch arm.
+    object.__setattr__(pt, "type", wrong_type)
     with pytest.raises(AttributeError, match="pt_001"):
         graph.add(pt)
 
@@ -1560,6 +1565,17 @@ def test_unregister_none_valued_rdeps_entry_raises_runtime_error(caplog):
 
     with caplog.at_level("ERROR"), pytest.raises(RuntimeError, match="invariant"):
         graph.unregister("pt_001")
+
+    assert "pt_001" in caplog.text
+    assert "_rdeps" in caplog.text
+
+
+def test_dependents_of_none_valued_rdeps_entry_raises_runtime_error(caplog):
+    graph = DependencyGraph()
+    graph._rdeps["pt_001"] = None  # type: ignore[assignment]  # pylint: disable=protected-access
+
+    with caplog.at_level("ERROR"), pytest.raises(RuntimeError, match="invariant"):
+        graph.dependents_of("pt_001")
 
     assert "pt_001" in caplog.text
     assert "_rdeps" in caplog.text

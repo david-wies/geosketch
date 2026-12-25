@@ -379,7 +379,7 @@ class DependencyGraph:
         # ``_EMPTY`` default never applies — and escape as a bare TypeError,
         # mirroring the guarantee :meth:`unregister` already provides.
         own_deps = self._deps.get(obj_id, _EMPTY)
-        if own_deps is None:
+        if own_deps is None:  # pyright: ignore[reportUnnecessaryComparison]
             _logger.error(
                 "DependencyGraph.register: %r has a None _deps value; "
                 "bidirectional invariant violated.",
@@ -479,8 +479,8 @@ class DependencyGraph:
         # TypeError, defeating the documented RuntimeError guarantee.
         own_deps = self._deps.get(obj_id, _EMPTY)
         own_rdeps = self._rdeps.get(obj_id, _EMPTY)
-        if own_deps is None or own_rdeps is None:
-            which = "_deps" if own_deps is None else "_rdeps"
+        if own_deps is None or own_rdeps is None:  # pyright: ignore[reportUnnecessaryComparison]
+            which = "_deps" if own_deps is None else "_rdeps"  # pyright: ignore[reportUnnecessaryComparison]
             _logger.error(
                 "DependencyGraph.unregister: %r has a None %s value; "
                 "bidirectional invariant violated.",
@@ -684,7 +684,7 @@ class DependencyGraph:
             If ``_rdeps[key]`` is present but bound to ``None``.
         """
         edges = self._rdeps.get(key, _EMPTY)
-        if edges is None:
+        if edges is None:  # pyright: ignore[reportUnnecessaryComparison]
             _logger.error(
                 "DependencyGraph.dependents_of: %r has a None _rdeps value; "
                 "bidirectional invariant violated.",

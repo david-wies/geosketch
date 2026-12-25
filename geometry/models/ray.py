@@ -14,7 +14,7 @@
 
 from dataclasses import dataclass, field
 
-from geometry.models.common import ElevatedObject
+from geometry.models.common import ElevatedObject, ObjectType
 
 
 @dataclass
@@ -46,4 +46,4 @@ class Ray(ElevatedObject):
     origin_id: str
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="ray")
+    type: ObjectType = field(init=False, default="ray")

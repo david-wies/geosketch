@@ -41,7 +41,6 @@ from __future__ import annotations
 import logging
 import math
 from collections import Counter
-from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Literal
 
@@ -54,68 +53,22 @@ from geometry.models.cylinder import Cylinder
 from geometry.models.line import Line
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
-from geometry.models.ray import Ray
 from geometry.models.solid import Solid
 from geometry.services import geometry as geo
 from geometry.utils.constants import EPS_DISTANCE, EPS_VOLUME
 from geometry.utils.id_factory import IDFactory
+from tests.builders import elevated_kwargs as _elevated_kwargs
+from tests.builders import poly as _poly
+from tests.builders import pt as _pt
+from tests.builders import ray as _ray
 
 # ---------------------------------------------------------------------------
 # builders
 # ---------------------------------------------------------------------------
 
 
-def _pt(pid: str, easting: float, northing: float, altitude: float = 0.0) -> Point:
-    return Point(
-        id=pid,
-        name=pid,
-        alpha=1.0,
-        visibility=True,
-        easting=float(easting),
-        northing=float(northing),
-        altitude=float(altitude),
-        color="#000000",
-    )
-
-
-def _poly(pid: str, point_ids: Sequence[str], name: str = "poly") -> Polygon:
-    return Polygon(
-        id=pid,
-        name=name,
-        alpha=1.0,
-        visibility=True,
-        point_ids=tuple(point_ids),
-        is_convex=False,
-        line_color="#000000",
-        fill_color="#cccccc",
-    )
-
-
-def _elevated_kwargs(direction: float = 0.0, mode: DirectionMode = DirectionMode.AZIMUTH) -> dict:
-    """Common envelope + direction kwargs shared by the elevated-object builders."""
-    return {
-        "alpha": 1.0,
-        "visibility": True,
-        "direction": float(direction),
-        "elevation": 0.0,
-        "direction_mode": mode,
-        "direction_units": DirectionUnits.RADIANS,
-        "line_color": "#000000",
-        "fill_color": "#cccccc",
-    }
-
-
 def _line(pid: str, a_id: str, b_id: str) -> Line:
     return Line(id=pid, name=pid, point_a_id=a_id, point_b_id=b_id, **_elevated_kwargs())
-
-
-def _ray(
-    pid: str,
-    origin_id: str,
-    direction: float,
-    mode: DirectionMode = DirectionMode.AZIMUTH,
-) -> Ray:
-    return Ray(id=pid, name=pid, origin_id=origin_id, **_elevated_kwargs(direction, mode))
 
 
 def _unit_square(prefix: str = "s") -> tuple[dict[str, Point], Polygon]:

@@ -30,9 +30,9 @@ All floating-point comparisons use named constants from this module. No service 
 
 | Constant | Value | Unit | Use |
 | -- | -- | -- | -- |
-| `EPS_DISTANCE` | `1e-6` | m | Point-on-circle, segment-coincident, polygon-touch |
+| `EPS_DISTANCE` | `1e-6` | m | Point-on-circle, segment-coincident, polygon-touch, polygon thickness |
 | `EPS_ANGLE` | `1e-9` | rad | Parallelism (cross-product zero test), convexity |
-| `EPS_AREA` | `1e-9` | m² | Signed-area sign check, polygon degeneracy |
+| `EPS_AREA` | `1e-9` | m² | Smallest polygon area |
 | `EPS_VOLUME` | `1e-9` | m³ | Solid degeneracy: `\|volume\| < EPS_VOLUME` rejects (3D analog of `EPS_AREA`) |
 | `EPS_PARAM` | `1e-9` | dimensionless | Parametric `t` clipping on segment intersection |
 | `EPS_ALTITUDE` | `1e-6` | m | Slice-plane membership: `\|aE+bN+cZ−d\| ≤ EPS_ALTITUDE + slab_thickness` when normal is unit-length |
@@ -120,6 +120,8 @@ class ElevatedObject(GeoObject):
 
 The `GeoObject.__post_init__` guard message must be updated to reference the 10 concrete types.
 
+`common.py` also defines `ObjectType`, the `Literal` of the ten `type` names in §3.1, and annotates `GeoObject.type` with it. Pyright then rejects a misspelt name in an assignment, an argument, a comparison or a simple `match` pattern. It misses some inline `in` collections and nested or-patterns, so annotate a collection of names with `ObjectType`, and test each name of an or-pattern.
+
 ### 3.3 `geometry/models/point.py`
 
 **Δ from current**: add a required `altitude: float` field (no constructor default, matching every other model field).
@@ -131,7 +133,7 @@ class Point(GeoObject):
     northing: float
     altitude: float
     color: str
-    type: str = field(init=False, default="point")
+    type: ObjectType = field(init=False, default="point")
 ```
 
 Field order follows the spec (`easting`, `northing`, `altitude`, `color`). All four are required; the only defaulted field is the `init=False` `type` literal, so dataclass ordering needs no special handling. Per the spec, `altitude` *defaults to 0.0 when absent or null in the JSON* — that tolerance lives in the loader (§7), which injects `0.0` before constructing the Point, and in the UI form, which pre-fills `0.0`. The serializer always writes `altitude` explicitly.
@@ -180,7 +182,7 @@ class Tangent(ElevatedObject):
     point_id: str
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="tangent")
+    type: ObjectType = field(init=False, default="tangent")
 ```
 
 **`shape_type` drives dispatch**: services and validation pick the Circle-tangent vs Ball-tangent path on `shape_type` — `"circle"` → 2D horizontal tangent (`elevation = 0.0`); `"ball"` → 3D tangent perpendicular to the sphere radius (user-supplied `elevation`). The dep-graph edge is `Tangent → {shape_id, point_id}` for both. The persistence layer **must** map a legacy `circle_id` key to `shape_id = circle_id, shape_type = "circle"` for backward compatibility — see the JSON migration note in `spec/MVP.md §9 (Tangent)` and the comment in `geometry/models/tangent.py`.
@@ -215,7 +217,7 @@ class Ball(GeoObject):
     radius: float
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="ball")
+    type: ObjectType = field(init=False, default="ball")
 ```
 
 ### 3.11 `geometry/models/cylinder.py` (NEW)
@@ -261,7 +263,7 @@ class Cylinder(GeoObject):
     direction_units: DirectionUnits
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="cylinder")
+    type: ObjectType = field(init=False, default="cylinder")
 ```
 
 Note: `Cylinder` intentionally does **not** extend `ElevatedObject`. Its `axis_azimuth`/`axis_elevation` are geometry parameters with their own names, not the generic `direction`/`elevation` of a directed line. Using `ElevatedObject` would add an unwanted `direction` field and confuse serialization.
@@ -291,7 +293,7 @@ class Solid(GeoObject):
     layers: list[str]
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="solid")
+    type: ObjectType = field(init=False, default="solid")
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -356,7 +358,7 @@ from geometry.models.slice_plane import SlicePlane
 # ... existing imports ...
 
 __all__ = [
-    "GeoObject", "ElevatedObject",
+    "GeoObject", "ElevatedObject", "ObjectType",
     "DirectionMode", "DirectionUnits",
     "Point", "Line", "Polygon", "Ray", "Vector",
     "Circle", "Ball", "Cylinder", "Solid", "Tangent",
@@ -623,10 +625,26 @@ def polygon_area(polygon: "Polygon", points: Mapping[str, Point]) -> np.float64:
 def polygon_perimeter(polygon: "Polygon", points: Mapping[str, Point]) -> np.float64:
     """Sum of 2D edge lengths (easting, northing only)."""
 
+def circle_area(radius: float) -> np.float64:
+    """π * r²"""
+
+def circle_circumference(radius: float) -> np.float64:
+    """2 * π * r"""
+
+def polygon_prism_volume(
+    polygon: "Polygon", points: Mapping[str, Point], height: float
+) -> np.float64:
+    """polygon_area * height. Raises ValueError unless height is finite and > 0."""
+
+def circle_cylinder_volume(radius: float, height: float) -> np.float64:
+    """π * r² * height. Raises ValueError unless height is finite and > 0."""
+
 def angle_between_directions(obj_a: "ElevatedObject", obj_b: "ElevatedObject") -> np.float64:
     """Unsigned angle between two direction-bearing objects in [0, π/2].
 
     Formula: arccos(|cos(d1 - d2)|) where d1, d2 are horizontal directions in radians.
+    Evaluated as atan2(|cross|, |dot|) of the unit vectors: mathematically equal,
+    but accurate for nearly parallel directions, where arccos loses precision.
     """
 
 def three_point_azimuth_elevation(
@@ -669,7 +687,11 @@ Currently a license-headed stub. Full implementation:
 def validate_polygon_non_degenerate(
     polygon: Polygon, points: Mapping[str, Point]
 ) -> None:
-    """Raise ValueError if |signed_area| < EPS_AREA."""
+    """Raise ValueError if the polygon is too small or too thin.
+
+    Too small: |signed_area| < EPS_AREA.
+    Too thin: 2 * |signed_area| / bounding-box diagonal < EPS_DISTANCE.
+    """
 
 def validate_polygon_simple(
     polygon: Polygon, points: Mapping[str, Point]
@@ -1157,7 +1179,7 @@ class Project:
     def select(self, obj_id: str | None) -> None:
         """Set selection and fire SELECTION_CHANGED."""
 
-    def get_objects_of_type(self, type_name: str) -> list[GeoObject]:
+    def get_objects_of_type(self, type_name: ObjectType) -> list[GeoObject]:
         """Return all objects whose .type == type_name."""
 
     def new(self) -> None:

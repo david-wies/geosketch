@@ -14,7 +14,13 @@
 
 from geometry.models.ball import Ball
 from geometry.models.circle import Circle
-from geometry.models.common import DirectionMode, DirectionUnits, ElevatedObject, GeoObject
+from geometry.models.common import (
+    DirectionMode,
+    DirectionUnits,
+    ElevatedObject,
+    GeoObject,
+    ObjectType,
+)
 from geometry.models.cylinder import Cylinder
 from geometry.models.line import Line
 from geometry.models.point import Point
@@ -34,6 +40,7 @@ __all__ = [
     "ElevatedObject",
     "GeoObject",
     "Line",
+    "ObjectType",
     "Point",
     "Polygon",
     "Ray",

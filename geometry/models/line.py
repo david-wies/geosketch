@@ -14,7 +14,7 @@
 
 from dataclasses import dataclass, field
 
-from geometry.models.common import ElevatedObject
+from geometry.models.common import ElevatedObject, ObjectType
 
 
 @dataclass
@@ -61,4 +61,4 @@ class Line(ElevatedObject):
     point_b_id: str
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="line")
+    type: ObjectType = field(init=False, default="line")

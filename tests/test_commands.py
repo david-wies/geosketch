@@ -40,6 +40,7 @@ reads as a self-contained scene.
 
 import math
 from collections.abc import Sequence
+from typing import get_args
 
 import pytest
 
@@ -51,6 +52,7 @@ from geometry.models import (
     DirectionUnits,
     GeoObject,
     Line,
+    ObjectType,
     Point,
     Polygon,
     Ray,
@@ -71,6 +73,7 @@ from geometry.services.commands import (
     MovePointCommand,
 )
 from geometry.services.dep_graph import DependencyGraph
+from geometry.services.geometry import HullFallback, convex_hull_3d
 from geometry.utils.events import (
     HISTORY_CHANGED,
     OBJECT_CREATED,
@@ -79,6 +82,7 @@ from geometry.utils.events import (
     PROJECT_LOADED,
     EventBus,
 )
+from geometry.utils.id_factory import IDFactory
 
 # ---------------------------------------------------------------------------
 # Model builders. Each factory fills the display envelope and direction
@@ -705,18 +709,7 @@ def _create_round_trip_scene(kind: str) -> tuple[Sequence[GeoObject], GeoObject,
     return prereqs, target, frozenset(edges)
 
 
-_ALL_KINDS = (
-    "point",
-    "line",
-    "polygon",
-    "ray",
-    "vector",
-    "circle",
-    "ball",
-    "cylinder",
-    "solid",
-    "tangent",
-)
+_ALL_KINDS = get_args(ObjectType)
 
 
 @pytest.mark.parametrize("kind", _ALL_KINDS)
@@ -831,6 +824,67 @@ def test_cascade_delete_leaf_removes_only_itself():
     assert "pg_001" in objects
     cmd.undo()
     assert "ln_001" in objects
+
+
+def _flat_hull_scene() -> tuple[dict, DependencyGraph, Solid, Polygon]:
+    """Run ``convex_hull_3d`` on four coplanar points and register the whole result.
+
+    The real producer is used so the test follows whatever shape the coplanar
+    fallback actually emits: one hull Polygon listed twice in ``Solid.layers``.
+    """
+    corners = ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0))
+    points = {
+        f"pt_{i:03d}": make_point(f"pt_{i:03d}", e, n, 5.0) for i, (e, n) in enumerate(corners, 1)
+    }
+    solid, facets, fallback = convex_hull_3d(points, list(points), IDFactory())
+    assert fallback is HullFallback.COPLANAR
+    (polygon,) = facets
+    assert solid.layers == (polygon.id, polygon.id)
+
+    objects: dict = {**points, polygon.id: polygon, solid.id: solid}
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    return objects, graph, solid, polygon
+
+
+@pytest.mark.parametrize("delete_vertex", [False, True], ids=["polygon", "vertex-point"])
+def test_cascade_delete_flat_hull_solid_drops_both_layer_copies_and_restores(delete_vertex: bool):
+    # Issue #81: a layer ID that appears twice must leave nothing dangling,
+    # whether the polygon is deleted directly or reached through one of its
+    # vertices.
+    objects, graph, solid, polygon = _flat_hull_scene()
+    before = dict(objects)
+    root_id = polygon.point_ids[0] if delete_vertex else polygon.id
+    removed = {root_id, polygon.id, solid.id}
+    bus = EventBus()
+    counter = _EventCounter()
+    counter.subscribe_all(bus)
+    history = CommandHistory(bus)
+
+    def assert_deleted() -> None:
+        assert set(objects) == set(before) - removed
+        for gone in removed:
+            assert not graph.is_registered(gone)
+        for survivor in objects:
+            assert not graph.dependents_of(survivor) & removed
+        graph._test_only_assert_consistent()  # pylint: disable=protected-access
+
+    history.push(CascadeDeleteCommand(objects, graph, bus, root_id))
+    assert_deleted()
+    # Each removed ID is announced once, despite the Solid naming the polygon twice.
+    assert sorted(counter.deleted[-1]) == sorted(removed)
+
+    history.undo()
+    assert objects == before
+    assert objects[solid.id] is solid
+    assert solid.layers == (polygon.id, polygon.id)  # both entries, not deduplicated
+    assert graph._test_only_dep_ids_of(solid.id) == {polygon.id}  # pylint: disable=protected-access
+    assert graph.dependents_of(polygon.id) == {solid.id}
+    graph._test_only_assert_consistent()  # pylint: disable=protected-access
+
+    history.redo()
+    assert_deleted()
 
 
 def test_cascade_delete_description_captured_before_do():
@@ -1421,6 +1475,30 @@ def test_move_point_flips_polygon_convexity_and_restores():
     assert objects["pg_001"].is_convex is False
 
     history.undo()
+    assert objects["pg_001"].is_convex is True
+
+
+def test_move_point_may_leave_polygon_degenerate_and_undo_restores():
+    # spec/MVP.md "Polygon Degeneracy": moving a point does not re-check the
+    # polygons that use it, so flattening a triangle must succeed.
+    objects = {
+        "pt_001": make_point("pt_001", 0.0, 0.0),
+        "pt_002": make_point("pt_002", 10.0, 0.0),
+        "pt_003": make_point("pt_003", 5.0, 10.0),
+        "pg_001": make_polygon("pg_001", ("pt_001", "pt_002", "pt_003")),
+    }
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    bus = EventBus()
+    history = CommandHistory(bus)
+
+    history.push(MovePointCommand(objects, graph, bus, "pt_003", easting=5.0, northing=0.0))
+    assert objects["pt_003"].northing == 0.0
+    assert objects["pg_001"].point_ids == ("pt_001", "pt_002", "pt_003")
+
+    history.undo()
+    assert objects["pt_003"].northing == 10.0
     assert objects["pg_001"].is_convex is True
 
 
@@ -2125,3 +2203,23 @@ def test_modify_polygon_vertices_rejects_degenerate_collinear():
             objects, graph, EventBus(), "pg_001", ("pt_001", "pt_002", "pt_003")
         )
     assert objects["pg_001"].point_ids == before_ids
+
+
+def test_modify_polygon_vertices_rejects_too_thin_triangle():
+    # 5e-8 m high on a 100 m base: the ring is simple and its area passes
+    # EPS_AREA, so only the thickness rule can reject it.
+    objects = {
+        "pt_001": make_point("pt_001", 500000.0, 0.0),
+        "pt_002": make_point("pt_002", 500100.0, 0.0),
+        "pt_003": make_point("pt_003", 500050.0, 50.0),
+        "pt_004": make_point("pt_004", 500050.0, 5e-8),
+        "pg_001": make_polygon("pg_001", ("pt_001", "pt_002", "pt_003")),
+    }
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    with pytest.raises(ValueError, match="thickness"):
+        ModifyPolygonVerticesCommand(
+            objects, graph, EventBus(), "pg_001", ("pt_001", "pt_002", "pt_004")
+        )
+    assert objects["pg_001"].point_ids == ("pt_001", "pt_002", "pt_003")

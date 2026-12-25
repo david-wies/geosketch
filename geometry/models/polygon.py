@@ -14,7 +14,7 @@
 
 from dataclasses import dataclass, field
 
-from geometry.models.common import GeoObject
+from geometry.models.common import GeoObject, ObjectType
 
 
 @dataclass
@@ -71,7 +71,7 @@ class Polygon(GeoObject):
     is_convex: bool
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="polygon")
+    type: ObjectType = field(init=False, default="polygon")
 
     def __post_init__(self) -> None:
         super().__post_init__()

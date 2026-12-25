@@ -15,7 +15,7 @@
 import math
 from dataclasses import dataclass, field
 
-from geometry.models.common import GeoObject
+from geometry.models.common import GeoObject, ObjectType
 
 
 @dataclass
@@ -53,7 +53,7 @@ class Point(GeoObject):
     northing: float
     color: str
     altitude: float = 0.0
-    type: str = field(init=False, default="point")
+    type: ObjectType = field(init=False, default="point")
 
     def __post_init__(self) -> None:
         super().__post_init__()

@@ -15,7 +15,7 @@
 import enum
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 
 class DirectionMode(enum.Enum):
@@ -31,6 +31,24 @@ class DirectionUnits(enum.Enum):
 
     RADIANS = "radians"
     DEGREES = "degrees"
+
+
+# The canonical type names, also used verbatim in the JSON wire format. Pyright
+# rejects a misspelt name in an assignment, a comparison or a simple ``match``
+# pattern. It misses some inline ``in`` collections and nested or-patterns, so
+# annotate a collection of names with ``ObjectType``.
+ObjectType = Literal[
+    "point",
+    "line",
+    "polygon",
+    "ray",
+    "vector",
+    "circle",
+    "ball",
+    "cylinder",
+    "solid",
+    "tangent",
+]
 
 
 @dataclass
@@ -51,7 +69,7 @@ class GeoObject:
         References between objects use these strings, not memory pointers.
     name : str
         User-visible label.
-    type : str
+    type : ObjectType
         Lowercase canonical type name (e.g. ``"point"``, ``"line"``,
         ``"polygon"``, ``"ray"``, ``"vector"``, ``"circle"``, ``"ball"``,
         ``"cylinder"``, ``"solid"``, ``"tangent"``).
@@ -68,7 +86,7 @@ class GeoObject:
 
     id: str
     name: str
-    type: str
+    type: ObjectType
     alpha: float
     visibility: bool
 
