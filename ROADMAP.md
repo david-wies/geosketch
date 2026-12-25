@@ -156,6 +156,6 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 ## Next pull requests
 
-1. #108, after Decision 1.
+1. #108.
 2. #12 Project coordinator.
 3. #17 + #51 serializer, designed together with #18.
