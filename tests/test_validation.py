@@ -37,45 +37,23 @@ from geometry.models.solid import Solid
 from geometry.services import geometry as geo
 from geometry.services import validation as val
 from geometry.utils.constants import EPS_ANGLE, EPS_AREA, EPS_DISTANCE, EPS_VOLUME
+from tests.builders import poly as _poly
+from tests.builders import pt as _pt
 
 # ---------------------------------------------------------------------------
 # builders
 # ---------------------------------------------------------------------------
 
 
-# A single ``_envelope`` collapses the five model builders below to one-line
-# constructor calls. This keeps them readable, removes the intra-file
-# repetition of the shared ``alpha``/``visibility``/colour fields, and (by
-# design) makes the builder call shapes structurally distinct from the
-# multi-line keyword blocks in ``test_geometry.py`` so pylint's duplicate-code
-# (R0801) check does not flag the two suites as overlapping.
+# ``_envelope`` holds the ``alpha``/``visibility``/name fields that the three
+# model builders below share.
 _LINE = "#000000"
 _FILL = "#cccccc"
 
 
-def _envelope(pid: str, name: str | None = None) -> dict[str, Any]:
+def _envelope(pid: str) -> dict[str, Any]:
     """Shared ``GeoObject`` envelope kwargs (id, name, alpha, visibility)."""
-    return {"id": pid, "name": name or pid, "alpha": 1.0, "visibility": True}
-
-
-def _pt(pid: str, easting: float, northing: float, altitude: float = 0.0) -> Point:
-    return Point(
-        **_envelope(pid),
-        easting=float(easting),
-        northing=float(northing),
-        altitude=float(altitude),
-        color=_LINE,
-    )
-
-
-def _poly(pid: str, point_ids: tuple[str, ...], name: str = "poly") -> Polygon:
-    return Polygon(
-        **_envelope(pid, name),
-        point_ids=point_ids,
-        is_convex=False,
-        line_color=_LINE,
-        fill_color=_FILL,
-    )
+    return {"id": pid, "name": pid, "alpha": 1.0, "visibility": True}
 
 
 def _circle(pid: str, center_id: str, radius: float) -> Circle:
@@ -168,13 +146,32 @@ def test_polygon_non_degenerate_area_just_below_tolerance_rejects():
 
 
 @pytest.mark.parametrize("length", [1.0, 1e4])
-def test_polygon_non_degenerate_thickness_boundary(length):
-    # Both areas are far above EPS_AREA, so only the thickness rule can reject.
-    pts, poly = _right_triangle(length, 1.001 * EPS_DISTANCE)
-    val.validate_polygon_non_degenerate(poly, pts)
-    pts, poly = _right_triangle(length, 0.999 * EPS_DISTANCE)
+@pytest.mark.parametrize("bearing", [0.0, 45.0, 90.0])
+def test_polygon_non_degenerate_thickness_boundary(length, bearing):
+    # The sliver's long side lies at ``bearing`` degrees from East, so the rule
+    # must use the box diagonal and not one of its sides or their sum. All areas
+    # are far above EPS_AREA, so only the thickness rule can reject.
+    cos, sin = math.cos(math.radians(bearing)), math.sin(math.radians(bearing))
+
+    def sliver(height: float) -> tuple[Polygon, dict[str, Point]]:
+        mid = length / 2
+        pts = {
+            "t0": _pt("t0", 0, 0),
+            "t1": _pt("t1", length * cos, length * sin),
+            "t2": _pt("t2", mid * cos - height * sin, mid * sin + height * cos),
+        }
+        return _poly("pg_t", tuple(pts)), pts
+
+    val.validate_polygon_non_degenerate(*sliver(1.001 * EPS_DISTANCE))
     with pytest.raises(ValueError, match="degenerate.*thickness"):
-        val.validate_polygon_non_degenerate(poly, pts)
+        val.validate_polygon_non_degenerate(*sliver(0.999 * EPS_DISTANCE))
+
+
+def test_polygon_non_degenerate_thickness_at_tolerance_passes():
+    # A power-of-two leg makes the computed thickness exactly EPS_DISTANCE, which
+    # pins the `<` (not `<=`) boundary.
+    pts, poly = _right_triangle(2.0**14, EPS_DISTANCE)
+    val.validate_polygon_non_degenerate(poly, pts)
 
 
 @pytest.mark.parametrize(

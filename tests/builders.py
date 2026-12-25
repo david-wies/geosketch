@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Model builders shared by the geometry and measurement suites."""
+"""Model builders shared by the geometry, measurement and validation suites."""
 
 from __future__ import annotations
 

@@ -1,12 +1,12 @@
 # GeoSketch Roadmap
 
-Snapshot: 2026-12-25, `main` at `db1a102`. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
+Snapshot: 2026-12-25, with #73, #81 and #109 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
 
 ## Where the project stands
 
-- **Built and tested:** models (10 types), utils, and the geometry, validation, dependency-graph and command services. All four gate checks pass, with 806 tests.
+- **Built and tested:** models (10 types), utils, and the geometry, validation, dependency-graph and command services. All nine gate checks pass.
 - **Not started:** `project.py`, `persistence/`, `services/render.py`, `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
-- **GitHub:** 60 open issues (8 epics, 52 work items), including eight created from this roadmap, 14 closed. No open PRs apart from this roadmap.
+- **GitHub:** 55 open issues (8 epics, 47 work items), 20 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
@@ -42,7 +42,7 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 | #107 Refresh `README.md` | S | **Done** |
 | #81 Cascade delete with a duplicated layer ID | S | **Done.** The code already handled it; a test now covers delete, undo and redo |
 | Settle #82 | S | Rotated and reversed rings are now matched and tested. What remains is the documented limit for layers that turn 90° or more; move that to the Solid form (#68) |
-| Merge #79 into #80, #81 and #82 | S | It repeats them. Keep its one extra item, rejecting degenerate Solids, in #80 |
+| Merge #79 into #80 and #82 | S | It repeats them, and #81. Keep its one extra item, rejecting degenerate Solids, in #80 |
 
 ## M1: Headless core
 

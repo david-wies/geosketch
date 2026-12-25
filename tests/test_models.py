@@ -104,14 +104,8 @@ def test_point_instantiation():
 
 
 def test_object_type_literal_matches_concrete_class_types():
-    # The alias and the per-class defaults are written out separately, so a name
-    # added or misspelled on either side would otherwise go unnoticed at runtime.
-    pinned = [
-        next(f.default for f in dataclasses.fields(cls) if f.name == "type")
-        for cls, _ in SUBCLASS_TYPES
-    ]
-    assert len(set(pinned)) == len(SUBCLASS_TYPES) == 10
-    assert set(get_args(ObjectType)) == set(pinned)
+    # test_type_not_in_init checks the names in SUBCLASS_TYPES against the classes.
+    assert sorted(get_args(ObjectType)) == sorted(name for _, name in SUBCLASS_TYPES)
 
 
 @pytest.mark.parametrize(("cls", "expected_type"), SUBCLASS_TYPES)

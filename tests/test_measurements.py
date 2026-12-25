@@ -81,6 +81,33 @@ def test_polygon_measurements_ignore_altitude():
     assert geo.polygon_prism_volume(poly, pts, 2.0) == pytest.approx(12.0)
 
 
+_POLYGON_MEASURES = pytest.mark.parametrize(
+    "measure",
+    [
+        geo.polygon_area,
+        geo.polygon_perimeter,
+        lambda poly, pts: geo.polygon_prism_volume(poly, pts, 2.0),
+    ],
+    ids=["area", "perimeter", "prism-volume"],
+)
+
+
+@_POLYGON_MEASURES
+def test_polygon_measurements_raise_on_missing_vertex(measure):
+    pts, poly = _ring(_L_SHAPE)
+    del pts["m2"]
+    with pytest.raises(KeyError, match="m2"):
+        measure(poly, pts)
+
+
+@_POLYGON_MEASURES
+def test_polygon_measurements_propagate_non_finite_vertex(measure):
+    # A mutated vertex must not yield a plausible number.
+    pts, poly = _ring(_L_SHAPE)
+    pts["m2"].easting = math.nan
+    assert not math.isfinite(measure(poly, pts))
+
+
 def test_polygon_measurements_keep_precision_at_utm_scale():
     # Northings near 4e6 are spaced 4.7e-10 m apart, so a 10 m square is good to
     # about 1e-8. A shoelace on the raw coordinates rounds products of about
@@ -191,25 +218,22 @@ def test_angle_between_directions_recovers_tiny_difference(mode_b, flip):
 
 def test_angle_between_directions_accepts_every_bearing_type_and_ignores_elevation():
     common = {"name": "n", **_elevated_kwargs(0.25)}
-    objects = [
-        Line(id="ln", point_a_id="a", point_b_id="b", **common),
-        Ray(id="ry", origin_id="a", **{**common, "direction": 0.75, "elevation": 1.2}),
-        Vector(
-            id="vc",
-            origin_id="a",
-            length=1.0,
-            endpoint_id=None,
-            **{**common, "direction": 0.75, "elevation": -1.0},
-        ),
-        Tangent(
-            id="tg",
-            shape_id="ba_001",
-            shape_type="ball",
-            point_id="a",
-            **{**common, "elevation": 0.6},
-        ),
-    ]
-    line, ray, vector, tangent = objects
+    line = Line(id="ln", point_a_id="a", point_b_id="b", **common)
+    ray = Ray(id="ry", origin_id="a", **{**common, "direction": 0.75, "elevation": 1.2})
+    vector = Vector(
+        id="vc",
+        origin_id="a",
+        length=1.0,
+        endpoint_id=None,
+        **{**common, "direction": 0.75, "elevation": -1.0},
+    )
+    tangent = Tangent(
+        id="tg",
+        shape_id="ba_001",
+        shape_type="ball",
+        point_id="a",
+        **{**common, "elevation": 0.6},
+    )
     assert geo.angle_between_directions(line, ray) == pytest.approx(0.5)
     assert geo.angle_between_directions(vector, tangent) == pytest.approx(0.5)
     assert geo.angle_between_directions(ray, vector) == pytest.approx(0.0, abs=1e-12)

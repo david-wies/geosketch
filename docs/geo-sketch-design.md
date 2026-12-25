@@ -599,7 +599,7 @@ ______________________________________________________________________
 
 The package structure, entry point, CI gate, models, and the geometry, validation, dependency-graph and command services are in place. Active work proceeds in this order:
 
-1. Complete `services/geometry.py` — the only remaining operation is the convex skull.
+1. Complete `services/geometry.py` — remaining: the convex skull (#111), and Solid measures for unequal layers and 3D hull Solids (#113).
 2. Implement `project.py`, `services/slice.py` and `services/render.py` with tests.
 3. Implement `persistence/` with round-trip tests — serializer, version policy (1.1), unknown-type passthrough.
 4. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.

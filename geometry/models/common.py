@@ -34,9 +34,9 @@ class DirectionUnits(enum.Enum):
 
 
 # The canonical type names, also used verbatim in the JSON wire format. Pyright
-# checks assignments against this, but not an inline ``obj.type == "pont"`` or a
-# ``match`` pattern, so annotate a type-name constant as ``ObjectType`` to have a
-# misspelling caught.
+# rejects a misspelt name in an assignment, a comparison or a ``match`` pattern,
+# but not in an inline ``in (...)`` tuple that also holds a valid name. Annotate
+# such a tuple with ``ObjectType``.
 ObjectType = Literal[
     "point",
     "line",

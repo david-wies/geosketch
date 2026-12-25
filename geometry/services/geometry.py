@@ -75,7 +75,9 @@ measures raise ``ValueError`` on corrupt input, with two non-raising signals:
 :func:`solid_volume_centroid` returns a ``nan`` centroid for a zero-volume Solid.
 Among the 2-D scalar measurements, the circle measures, the two extruded volumes
 and :func:`angle_between_directions` likewise raise ``ValueError`` on a bad
-radius, height or direction.
+radius, height or direction. The polygon measures do not check vertex
+coordinates: like :func:`signed_area`, they return a non-finite result for a
+non-finite vertex.
 
 Referenced IDs are **fail-loud**: a missing ID raises rather than being guessed
 or skipped. The 2-D functions let the ``KeyError`` from ``points[pid]``
@@ -878,7 +880,7 @@ def polygon_prism_volume(
         If a referenced point ID is missing from ``points``.
     """
     _require_positive_height(height)
-    return np.float64(polygon_area(polygon, points) * height)
+    return polygon_area(polygon, points) * height
 
 
 def circle_cylinder_volume(radius: float, height: float) -> np.float64:
@@ -909,7 +911,8 @@ def angle_between_directions(obj_a: ElevatedObject, obj_b: ElevatedObject) -> np
     Each object is read as an infinite line, so opposite directions give ``0``.
     The two objects may use different direction modes; elevation is ignored.
 
-    The spec states the result as ``arccos(|cos(d₁ − d₂)|)``. That form is
+    The spec states the result as ``arccos(|cos(d₁ − d₂)|)``, with both
+    directions converted to the same convention. That form is
     ill-conditioned near parallel, where rounding in the cosine yields about
     ``1e-8`` rad instead of ``0``, so the mathematically equal
     ``atan2(|cross|, |dot|)`` of the two unit vectors is computed instead.

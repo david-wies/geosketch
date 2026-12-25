@@ -64,12 +64,14 @@ All comparisons that involve floating-point geometry use named tolerances, not b
 
 Validation that a tangent point lies on its circle uses `|distance(point, center) - radius| < EPS_DISTANCE`. Parallel-line detection uses `|cross(d1, d2)| < EPS_ANGLE`.
 
-**Polygon Degeneracy**: a polygon is degenerate, and rejected, if either of these holds:
+**Polygon Degeneracy**: when a polygon is created or imported, or its vertex list is edited, it is degenerate, and rejected, if either of these holds:
 
 - **Area**: `|signed_area| < EPS_AREA`.
 - **Thickness**: `2 · |signed_area| / diagonal < EPS_DISTANCE`, where `diagonal` is the diagonal of the polygon's (Easting, Northing) bounding box. For a thin triangle this is its height.
 
 The thickness rule catches nearly collinear vertices, which the area rule misses. UTM coordinates are stored to about 1e-9 m, so points on one line enclose a small area that grows with their spacing.
+
+Moving a point does not re-check the polygons that use it, and the facet polygons of a 3D convex hull are exempt, so a saved project may contain polygons that fail these rules.
 
 ### Object Identity
 
@@ -678,7 +680,7 @@ Measurement tools compute scalar properties of existing objects. They are read-o
 
 **Input**: Two direction-bearing objects (any combination of Line, Ray, Vector, Tangent)\
 **Output**: Float, displayed in both radians and degrees, range `[0, π/2]` (unsigned angle between the lines they define)\
-**Formula**: `θ = arccos(|cos(d₁ − d₂)|)` where `d₁`, `d₂` are the stored radian directions. Using the absolute value collapses the 180°-supplementary pair so a line and its 180°-flipped twin measure as 0, not π.\
+**Formula**: `θ = arccos(|cos(d₁ − d₂)|)` where `d₁`, `d₂` are the horizontal directions in radians, both converted to the same convention (azimuth or angle). Using the absolute value collapses the 180°-supplementary pair so a line and its 180°-flipped twin measure as 0, not π.\
 **Description**: The unsigned acute/obtuse angle between two oriented objects, treating each as the infinite line it lies on. Parallel directions return 0; perpendicular returns π/2. Both `direction_mode` settings are normalized to radians before comparison, so the result is convention-independent.
 
 ### Angle at Vertex (Three-Point Azimuth & Elevation)

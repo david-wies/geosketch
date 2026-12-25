@@ -39,7 +39,9 @@ Conventions
   ``EPS_ANGLE``, ``EPS_VOLUME``); this module inlines no bare literal.
 * Geometry is never re-derived here. Polygon signed area comes from
   :func:`geometry.signed_area` and 3-D distance from
-  :func:`geometry.distance`, so a single source owns each formula.
+  :func:`geometry.distance`, so a single source owns each formula. The one
+  measure computed here is the polygon thickness, which only the degeneracy rule
+  uses.
 * Circle tangency is a **2-D** (horizontal ``(easting, northing)``) test
   because a circle is planar; ball tangency is a **3-D** test because a ball
   is a sphere. The two must not be conflated.
@@ -91,10 +93,8 @@ __all__ = [
     "validate_solid_non_degenerate",
 ]
 
-# Annotated so that pyright rejects a misspelt type name, which would otherwise
-# be a comparison that silently never matches.
-_POINT_TYPE: Final[ObjectType] = "point"
-_SOLID_LAYER_TYPES: Final[tuple[ObjectType, ...]] = ("polygon", _POINT_TYPE)
+# Annotated because pyright does not flag one misspelt name in an inline tuple.
+_SOLID_LAYER_TYPES: Final[tuple[ObjectType, ...]] = ("polygon", "point")
 
 
 # ---------------------------------------------------------------------------
@@ -573,7 +573,7 @@ def validate_solid_layers(layers: Sequence[str], objects: Mapping[str, GeoObject
             raise ValueError(
                 f"Solid layer {layer_id!r} must be a Polygon or Point; got type {obj.type!r}"
             )
-        if obj.type == _POINT_TYPE:
+        if obj.type == "point":
             point_indices.append(index)
 
     if len(point_indices) > 1:

@@ -1148,13 +1148,12 @@ class MovePointCommand:
         elif isinstance(result, Polygon):
             # A point move refreshes only the cached convexity flag; it
             # deliberately does NOT re-wind or re-validate simplicity of a
-            # polygon containing the moved point. MVP.md:1088 lists the
-            # point-move recomputes (line directions, vector endpoints,
-            # intersection points) and is silent on polygons, while re-winding
-            # and simplicity validation are spelled out as the vertex-edit
-            # command's job (MVP.md:1073, restored on undo per MVP.md:1089) —
-            # so a coordinate move only touches is_convex. Do not "fix" this to
-            # call the polygon validators here.
+            # polygon containing the moved point. MVP.md lists the point-move
+            # recomputes (line directions, vector endpoints, intersection
+            # points) and exempts point moves from the degeneracy rule
+            # ("Polygon Degeneracy"), while re-winding and validation are the
+            # vertex-edit command's job, so a coordinate move only touches
+            # is_convex. Do not "fix" this to call the polygon validators here.
             vertices = {pid: _point_at(store, pid) for pid in result.point_ids}
             result.is_convex = bool(_is_convex(result, vertices))
         # Ray / Circle / Ball / Cylinder / Solid: unchanged copy.
