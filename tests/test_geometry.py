@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import Counter
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Literal
 
@@ -628,6 +629,36 @@ def test_polygon_polygon_intersections_nested_returns_empty():
     poly_b = _poly("pg_b", ["b0", "b1", "b2", "b3"])
     pts = {**pts_a, **pts_b}
     assert not geo.polygon_polygon_intersections(poly_a, poly_b, pts)
+
+
+def _utm_polygon(pid: str, corners: Sequence[tuple[float, float]]) -> tuple[dict, Polygon]:
+    """Polygon at a UTM-sized offset, where a corner on a sloping edge gets rounded."""
+    pts = {
+        f"{pid}_{i}": _pt(f"{pid}_{i}", 500_000 + e, 4_500_000 + n)
+        for i, (e, n) in enumerate(corners)
+    }
+    return pts, _poly(pid, list(pts))
+
+
+@pytest.mark.parametrize("end_north", [-9.0, -3.7, 0.0, 1.3, 6.1, 9.9])
+def test_polygon_polygon_corner_touching_a_sloping_edge(end_north):
+    touch = (30, end_north * 0.3)
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (100, end_north), (100, 60), (0, 60)])
+    pts_b, poly_b = _utm_polygon("b", [touch, (10, -70), (50, -70)])
+    for first, second in ((poly_a, poly_b), (poly_b, poly_a)):
+        result = geo.polygon_polygon_intersections(first, second, {**pts_a, **pts_b})
+        assert len(result) == 1
+        assert result[0] - (500_000, 4_500_000) == pytest.approx(np.array(touch), abs=1e-6)
+
+
+@pytest.mark.parametrize("end_north", [-9.0, 1.3, 6.1, 33.3])
+def test_polygon_polygon_partly_shared_edge_gives_its_ends(end_north):
+    ends = [(30, end_north * 0.3), (70, end_north * 0.7)]
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (100, end_north), (100, 60), (0, 60)])
+    pts_b, poly_b = _utm_polygon("b", [ends[0], (30, -70), (70, -70), ends[1]])
+    result = geo.polygon_polygon_intersections(poly_a, poly_b, {**pts_a, **pts_b})
+    assert len(result) == 2
+    assert np.array(result) - (500_000, 4_500_000) == pytest.approx(np.array(ends), abs=1e-6)
 
 
 # ---------------------------------------------------------------------------

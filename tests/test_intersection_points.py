@@ -398,6 +398,29 @@ def test_create_new_point_do_undo_redo(point_id, to):
     assert objects == {**before, "pt_010": new}
 
 
+@pytest.mark.parametrize("northing", [-9, -6, -3, 0, 3, 6, 9])
+def test_corner_built_on_an_edge_keeps_touching_it(northing):
+    # pg_002 has a corner on the bottom edge of pg_001, and pt_010 is where they
+    # touch. The edge turns, but the corner turns with it.
+    east, north = 500_000, 4_500_000
+    corners = [(0, 0), (100, -10), (100, 60), (0, 60), (30, -50), (30, -20), (30, -70), (70, -70)]
+    corner, touch = pt("pt_009", east + 30, north - 3), pt("pt_010", east + 30, north - 3)
+    corner.parent_ids = ("ln_001", "pg_001")
+    touch.parent_ids = ("pg_001", "pg_002")
+    objects, graph = build(
+        *(pt(f"pt_{i:03d}", east + e, north + n) for i, (e, n) in enumerate(corners, 1)),
+        poly("pg_001", ["pt_001", "pt_002", "pt_003", "pt_004"]),
+        line("ln_001", "pt_005", "pt_006"),
+        corner,
+        poly("pg_002", ["pt_009", "pt_007", "pt_008"]),
+        touch,
+    )
+    move(objects, graph, "pt_002", (east + 100, north + northing)).do()
+    expected = pytest.approx((east + 30, north + 0.3 * northing), abs=1e-6)
+    assert position(objects, "pt_009") == expected
+    assert position(objects, "pt_010") == expected
+
+
 # ---------------------------------------------------------------------------
 # ModifyPolygonVerticesCommand
 # ---------------------------------------------------------------------------

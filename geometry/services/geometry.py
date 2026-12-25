@@ -548,42 +548,6 @@ def line_intersection(line_a: Line, line_b: Line, points: Mapping[str, Point]) -
     return a1 + t * d1
 
 
-def _collect_points(geom) -> list[np.ndarray]:
-    """Flatten a shapely intersection result into a list of coordinate arrays.
-
-    Handles the geometry types that intersecting **1-D** geometries can yield:
-    ``Point``/``MultiPoint`` (transversal crossings), ``LineString``/
-    ``MultiLineString`` (collinear overlaps, whose endpoints are kept), and
-    ``GeometryCollection`` (a mix of the above, flattened recursively). Its
-    caller, :func:`polygon_polygon_intersections`, only ever feeds it such
-    results — it intersects two ring *boundaries* (1-D), never the filled
-    polygons — so an areal ``Polygon``/``MultiPolygon`` cannot arise here. Any other type is
-    therefore an unexpected-input bug and raises ``ValueError`` rather than
-    being silently dropped.
-    """
-    if geom.is_empty:
-        return []
-    gtype = geom.geom_type
-    if gtype == "Point":
-        return [np.array([geom.x, geom.y], dtype=np.float64)]
-    if gtype == "MultiPoint":
-        return [np.array([p.x, p.y], dtype=np.float64) for p in geom.geoms]
-    if gtype in ("LineString", "MultiLineString"):
-        # Collinear overlap: keep the segment endpoints.
-        out: list[np.ndarray] = []
-        geoms = geom.geoms if gtype == "MultiLineString" else [geom]
-        for ls in geoms:
-            for x, y in ls.coords:
-                out.append(np.array([x, y], dtype=np.float64))
-        return out
-    if gtype == "GeometryCollection":
-        out = []
-        for g in geom.geoms:
-            out.extend(_collect_points(g))
-        return out
-    raise ValueError(f"unexpected intersection geometry: {gtype}")
-
-
 def _dedup(pts: Sequence[np.ndarray]) -> list[np.ndarray]:
     """Drop points that coincide within :data:`EPS_DISTANCE`."""
     unique: list[np.ndarray] = []
@@ -633,14 +597,61 @@ def line_polygon_intersections(
     return unique
 
 
+def _on_edges(pts: np.ndarray, ring: np.ndarray) -> np.ndarray:
+    """Whether each point is closer than :data:`EPS_DISTANCE` to each edge of ``ring``.
+
+    The result is a ``(points, edges)`` table; edge ``i`` starts at vertex ``i``.
+    """
+    edges = np.roll(ring, -1, axis=0) - ring
+    offsets = pts[:, np.newaxis] - ring
+    squared_lengths = np.sum(edges**2, axis=1)
+    # A zero-length edge is just its start, so any finite divisor will do for it.
+    squared_lengths[squared_lengths == 0.0] = 1.0
+    along = np.clip(np.sum(offsets * edges, axis=2) / squared_lengths, 0.0, 1.0)
+    gaps = offsets - along[..., np.newaxis] * edges
+    return np.hypot(gaps[..., 0], gaps[..., 1]) < EPS_DISTANCE
+
+
+def _edge_sides(ring: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """Which side of each edge of ``ring`` every point is on, as an ``(edges, points)`` table.
+
+    The entries are the cross products of edge and point: positive to the left of
+    the edge, and proportional to the distance from it.
+    """
+    edges = (np.roll(ring, -1, axis=0) - ring)[:, np.newaxis]
+    offsets = pts - ring[:, np.newaxis]
+    return edges[..., 0] * offsets[..., 1] - edges[..., 1] * offsets[..., 0]
+
+
+def _proper_crossings(
+    ring_a: np.ndarray, ring_b: np.ndarray, touching: np.ndarray
+) -> list[np.ndarray]:
+    """Crossing of each edge pair whose ends lie on opposite sides of each other.
+
+    Pairs marked in ``touching``, an ``(edges of a, edges of b)`` table, are left
+    out, because the vertex that touches already stands for their crossing.
+    """
+    a_starts, b_starts = _edge_sides(ring_b, ring_a).T, _edge_sides(ring_a, ring_b)
+    a_ends, b_ends = np.roll(a_starts, -1, axis=0), np.roll(b_starts, -1, axis=1)
+    crossing = (a_starts * a_ends < 0.0) & (b_starts * b_ends < 0.0) & ~touching
+    rows, columns = np.nonzero(crossing)
+    fractions = a_starts[rows, columns] / (a_starts - a_ends)[rows, columns]
+    starts, ends = ring_a[rows], np.roll(ring_a, -1, axis=0)[rows]
+    return list(starts + (ends - starts) * fractions[:, np.newaxis])
+
+
 def polygon_polygon_intersections(
     poly_a: Polygon, poly_b: Polygon, points: Mapping[str, Point]
 ) -> list[np.ndarray]:
     """Points where two polygon boundaries cross.
 
-    Intersects the two boundary geometries via :func:`shapely.intersection`,
-    de-duplicates, and returns the crossings ordered lexicographically by
-    ``(easting, northing)`` for deterministic output. Note the ordering rule
+    A vertex of either polygon closer than :data:`EPS_DISTANCE` to an edge of the
+    other counts as on it. The crossings are those vertices, plus one interpolated
+    point for each pair of edges that cross with no end of one on the other.
+    Rounding therefore cannot hide a corner that touches the other polygon, and a
+    shared stretch of boundary gives its ends and any vertices in between. Results
+    are de-duplicated and ordered lexicographically by ``(easting, northing)`` for
+    deterministic output. Note the ordering rule
     differs from :func:`line_polygon_intersections`, which orders along the
     line's travel direction; a caller expecting entry/exit pairing from this
     result should not assume that ordering here.
@@ -651,10 +662,21 @@ def polygon_polygon_intersections(
         Ordered ``(easting, northing)`` crossings; empty if the boundaries
         do not cross.
     """
-    boundary_a = _shapely_polygon(poly_a, points).boundary
-    boundary_b = _shapely_polygon(poly_b, points).boundary
-    hits = _collect_points(shapely.intersection(boundary_a, boundary_b))
-    unique = _dedup(hits)
+    ring_a, ring_b = _polygon_coords(poly_a, points), _polygon_coords(poly_b, points)
+    # Both tables are indexed (a, b): a's vertices by b's edges, and a's edges by
+    # b's vertices.
+    a_on_b = _on_edges(ring_a, ring_b)
+    b_on_a = _on_edges(ring_b, ring_a).T
+    # Vertex i starts edge i, so rolling a table by one along its vertex axis moves
+    # from the starts of the edges to their ends.
+    touching = a_on_b | np.roll(a_on_b, -1, axis=0) | b_on_a | np.roll(b_on_a, -1, axis=1)
+    unique = _dedup(
+        [
+            *ring_a[a_on_b.any(axis=1)],
+            *ring_b[b_on_a.any(axis=0)],
+            *_proper_crossings(ring_a, ring_b, touching),
+        ]
+    )
     unique.sort(key=lambda p: (float(p[0]), float(p[1])))
     return unique
 
