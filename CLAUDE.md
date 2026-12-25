@@ -86,12 +86,14 @@ source .venv/bin/activate          # or: .venv/bin/python <cmd>
 - `python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-dev.txt` — recreate the venv from scratch (e.g. on a fresh clone). Use the **venv's own pip** (`.venv/bin/python -m pip`), not the system pip — system pip on Debian redirects `--prefix` installs to a `local/` subdirectory and skips entry-point script creation.
 - `.venv/bin/python spec/design/_generate_drawio.py` — regenerate `spec/design/geometry-app-ui-ux.drawio` from the Python source. Run this whenever you change the generator; never hand-edit the drawio XML.
 
-CI runs **four** checks, all of which must pass (any one failing fails the build). `scripts/check.sh` runs them in this exact order:
+The `lint-and-test` CI job runs **four** checks, all of which must pass (any one failing fails the build). `scripts/check.sh` runs them in this exact order:
 
 1. `.venv/bin/ruff check .` — lint.
 2. `.venv/bin/ruff format --check .` — formatting is verified, not applied. Run `.venv/bin/ruff format .` first to apply it.
 3. `.venv/bin/pylint $(git ls-files '*.py')` — runs over **every tracked `.py` file** with no `--fail-under`, so *any* message (including refactor/convention messages like `duplicate-code` across test files) fails CI. Lint config lives under `[tool.pylint.*]` in `pyproject.toml`.
 4. `.venv/bin/pytest` — run tests.
+
+A second CI job, `build-wheel`, builds the wheel, checks that it contains only `geometry/`, installs it and runs `geosketch`. It is deliberately not part of `check.sh`; it mirrors the build and smoke-test steps in `release.yml`, so change those two together. Packages are listed explicitly in `pyproject.toml` (`[tool.setuptools.packages.find]`).
 
 **GitHub Actions conventions.** Third-party actions are **pinned to a full commit SHA** with a trailing `# vX.Y.Z` comment (e.g. `actions/checkout@34e1148…  # v4.3.1`) — never a floating tag. Match this when adding or bumping an action. `.github/dependabot.yml` runs weekly `pip` and `github-actions` update groups; the latter keeps these SHA pins current (so review/merge those PRs rather than hand-bumping). Dependabot PRs carry the `dependencies` label. Other workflows beyond `ci.yml`: `codeql.yml` (weekly CodeQL scan), `dependency-review.yml` (PR license/vuln gate, denies GPL/AGPL/LGPL), `release.yml` (tag-triggered build + GitHub Release).
 
