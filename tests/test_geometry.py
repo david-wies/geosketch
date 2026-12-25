@@ -510,8 +510,17 @@ def test_line_polygon_zero_length_line_returns_empty():
             [(0, 0), (30, 10)],
             [(0, 0), (30, 10)],
         ),
+        ([(0, 0), (5, 2), (18, 16), (6, 20)], (28, 26), [(-18, 12), (-72, 48)], [(0, 0)]),
+        (
+            [(0, 0), (30, 10), (25, 40), (-5, 30)],
+            (45, 45),
+            [(-2.1, -0.7), (0.3, 0.1)],
+            [(0, 0), (30, 10)],
+        ),
     ],
-    ids=["touches-corner", "follows-edge"],
+    # From afar the line misses the corners by a rounding error, so only the
+    # tolerance finds them.
+    ids=["touches-corner", "follows-edge", "touches-corner-from-afar", "follows-edge-from-afar"],
 )
 def test_line_polygon_crossings_ignore_unrelated_vertices(ring, moved, through, expected):
     origin = np.array([500_000.0, 4_500_000.0])

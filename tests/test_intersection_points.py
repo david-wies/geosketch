@@ -128,13 +128,35 @@ def test_lost_point_is_detached_in_place():
     assert point_in(result.updated, "pt_005").parent_ids is None
 
 
-def test_vanished_crossing_does_not_jump():
-    # Two teeth, each crossed twice by the line; only the crossing at (5, 5) has a point.
-    ring = [(0, 0), (100, 0), (90, 20), (80, 2), (20, 2), (10, 10)]
+def test_second_level_intersection_follows():
+    # pt_009 is the intersection of ln_004 with ln_003, which is built on pt_005.
+    second = pt("pt_009", 5, 2.5)
+    second.parent_ids = ("ln_003", "ln_004")
+    scene = crossing_scene(
+        pt("pt_006", 5, 0),
+        line("ln_003", "pt_006", "pt_005"),
+        pt("pt_007", 0, 2.5),
+        pt("pt_008", 10, 2.5),
+        line("ln_004", "pt_007", "pt_008"),
+        second,
+    )
+    result = recompute_move(*scene, "pt_002", (10, 20))
+    expected = (5 - (5 / 3) * (2.5 / (20 / 3)), 2.5)
+    assert position(result.updated, "pt_009") == pytest.approx(expected)
+    assert not result.lost
+
+
+def teeth_scene(second_peak: float) -> tuple[dict[str, GeoObject], DependencyGraph]:
+    """A ring with two teeth and a line along northing 5, with pt_009 at (5, 5).
+
+    The line crosses the first tooth twice, and the second one too if its peak is
+    high enough. No other crossing has a point.
+    """
+    ring = [(0, 0), (100, 0), (90, second_peak), (80, 2), (20, 2), (10, 10)]
     vertices = [pt(f"pt_{i:03d}", *corner) for i, corner in enumerate(ring, 1)]
     crossing = pt("pt_009", 5, 5)
     crossing.parent_ids = ("ln_001", "pg_001")
-    objects, graph = build(
+    return build(
         *vertices,
         poly("pg_001", [vertex.id for vertex in vertices]),
         pt("pt_007", -5, 5),
@@ -142,9 +164,27 @@ def test_vanished_crossing_does_not_jump():
         line("ln_001", "pt_007", "pt_008"),
         crossing,
     )
-    result = recompute_move(objects, graph, "pt_006", (10, 3))
+
+
+def test_vanished_crossing_does_not_jump():
+    result = recompute_move(*teeth_scene(second_peak=20), "pt_006", (10, 3))
     assert result.lost == ("pt_009",)
     assert position(result.updated, "pt_009") == (5, 5)
+
+
+def test_new_crossings_do_not_attract_the_point():
+    result = recompute_move(*teeth_scene(second_peak=3), "pt_003", (90, 20))
+    assert position(result.updated, "pt_009") == pytest.approx((5, 5))
+    assert not result.lost
+
+
+def test_point_whose_parents_did_not_cross_before_is_lost():
+    # A loaded file is trusted, so a point may not match its parents.
+    objects, graph = crossing_scene()
+    objects["pt_002"] = pt("pt_002", 10, -10)
+    result = recompute_move(objects, graph, "pt_002", (10, 10))
+    assert result.lost == ("pt_005",)
+    assert position(result.updated, "pt_005") == (5, 5)
 
 
 def test_points_sliding_along_the_parent_line_keep_their_order():
@@ -248,6 +288,13 @@ def test_parent_of_the_wrong_type_is_a_structural_error():
         recompute_move(objects, graph, "pt_002", (10, 20))
 
 
+def test_corrupt_dependent_is_a_structural_error():
+    objects, graph = crossing_scene()
+    line_in(objects, "ln_001").point_b_id = ""
+    with pytest.raises(RuntimeError, match=r"move point 'pt_001'.*ln_001.*inconsistent"):
+        recompute_move(objects, graph, "pt_001", (1, 1))
+
+
 # ---------------------------------------------------------------------------
 # MovePointCommand
 # ---------------------------------------------------------------------------
@@ -297,6 +344,7 @@ def test_losing_move_raises_and_changes_nothing():
 
 def test_direct_move_raises_and_changes_nothing():
     assert_move_asks_first("pt_005", (6, 5))
+    assert_move_asks_first("pt_005", (5, 6))
 
 
 def test_lost_points_are_not_listed_as_built_on():
@@ -332,6 +380,41 @@ def test_detach_do_undo_redo(point_id, to, expected):
     CascadeDeleteCommand(objects, graph, EventBus(), "ln_001").do()
     assert "ln_001" not in objects
     assert {"pt_005", "ln_003"} <= objects.keys()
+
+
+def test_detaching_coincident_points_updates_the_graph_for_both():
+    twin = pt("pt_006", 5, 5)
+    twin.parent_ids = ("ln_002", "ln_001")
+    objects, graph = crossing_scene(twin)
+    before = copy.deepcopy(objects)
+    points = {"pt_005", "pt_006"}
+    command = move(objects, graph, "pt_002", (10, -10), detach=True)
+
+    command.do()
+    for parent_id in ("ln_001", "ln_002"):
+        assert not points & graph.dependents_of(parent_id)
+    command.undo()
+    for parent_id in ("ln_001", "ln_002"):
+        assert points <= graph.dependents_of(parent_id)
+    assert objects == before
+
+
+def test_handlers_see_the_whole_change_on_the_first_event():
+    objects, graph = crossing_scene()
+    bus = EventBus()
+    seen: list[tuple[float, float]] = []
+
+    def on_modified(obj_id: str) -> None:
+        del obj_id
+        seen.append(position(objects, "pt_005"))
+
+    bus.subscribe(OBJECT_MODIFIED, on_modified)
+    command = MovePointCommand(objects, graph, bus, "pt_002", easting=10, northing=20)
+    command.do()
+    assert seen[0] == pytest.approx((10 / 3, 20 / 3))
+    seen.clear()
+    command.undo()
+    assert seen[0] == (5, 5)
 
 
 def test_undone_detach_still_deletes_the_point_with_its_parent():
@@ -517,6 +600,24 @@ def test_vertex_edit_detach_do_undo_redo():
     assert points <= objects.keys()
 
 
+def test_vertex_edit_detaches_only_the_lost_point():
+    # The new ring still touches the line at (0, 5), where pt_011 is.
+    objects, graph = square_scene()
+    corner = pt("pt_014", 0, 5)
+    objects[corner.id] = corner
+    graph.add(corner)
+    ring = ("pt_001", "pt_002", "pt_014")
+    with pytest.raises(IntersectionLostError) as excinfo:
+        ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", ring)
+    assert excinfo.value.point_ids == ("pt_012",)
+
+    ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", ring, detach=True).do()
+    assert point_in(objects, "pt_011").parent_ids == ("ln_001", "pg_001")
+    assert point_in(objects, "pt_012").parent_ids is None
+    assert "pt_011" in graph.dependents_of("ln_001")
+    assert "pt_012" not in graph.dependents_of("ln_001")
+
+
 def test_vertex_edit_rejects_a_cycle():
     objects, graph = square_scene()
     ring = ("pt_001", "pt_002", "pt_012", "pt_004")
@@ -538,5 +639,5 @@ def test_vertex_edit_that_breaks_a_dependent_is_rejected():
     for item in (pt("pt_014", 20, 5), vector):
         objects[item.id] = item
         graph.add(item)
-    with pytest.raises(ValueError, match=r"pg_001.*vc_001.*the edit was rejected"):
+    with pytest.raises(ValueError, match=r"pg_001.*\(vector 'vc_001'.*the edit was rejected"):
         ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", _WIDER)

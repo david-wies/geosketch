@@ -127,6 +127,12 @@ def recompute_dependents(
             f"Cannot {action}: the dependents form a cycle {exc.args[1]!r}; "
             f"the store is inconsistent"
         ) from exc
+    except (ValueError, AttributeError, TypeError) as exc:
+        # A dependent with a corrupt reference; ``deps_for_type`` names it.
+        raise RuntimeError(
+            f"Cannot {action}: a dependent is structurally inconsistent ({exc!r}); "
+            f"the store is inconsistent"
+        ) from exc
 
     store = {**before, root.id: root}
     lost: list[str] = []
@@ -324,7 +330,7 @@ def _recompute_dependent(obj: GeoObject, store: Mapping[str, GeoObject]) -> GeoO
             # move (the Tangent zero-radius analogue does the same).
             if not math.isfinite(result.length) or result.length <= EPS_DISTANCE:
                 raise ValueError(
-                    f"moving the point collapses vector {result.id!r} onto its "
+                    f"vector {result.id!r} would collapse onto its "
                     f"endpoint (length {result.length!r} <= {EPS_DISTANCE}); the "
                     f"vector would be degenerate"
                 )
