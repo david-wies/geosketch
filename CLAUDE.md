@@ -10,10 +10,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This document describes a moving target. The repo will grow source code, a package manifest, a test suite, and a git remote over time. **When you make a change that invalidates anything here, update this file in the same turn** — do not leave future Claude instances reading stale guidance. In particular, revise the sections below as soon as the relevant condition flips:
 
-- **Repository status** — when the first real source file lands, update the layout description and add the actual run/test invocations (`python -m geometry`, `pytest`, `ruff check`).
 - **Domain model** — when the spec in `spec/MVP.md` changes, reconcile the eight-point list here (especially ID prefixes, angle conventions, and the vector endpoint formula).
-- **UI architecture** — once real widgets exist, replace the "when implementation begins" framing with pointers to the actual modules.
-- Add a **Common commands** section the first time there are commands worth listing.
+- **UI architecture** (`geometry/ui/CLAUDE.md`) — once real widgets exist, replace the "when implementation begins" framing with pointers to the actual modules.
 
 If you're unsure whether a change warrants a CLAUDE.md edit, err toward updating: a small stale line is worse than a small redundant one.
 
@@ -53,37 +51,7 @@ When adding a third-party dependency, verify it carries a license compatible wit
 
 The foundation layers are implemented and tested: `models/`, `utils/`, and in `services/` the `geometry`, `validation`, `commands` and `dep_graph` modules (`geometry` still lacks convex skull and a few measurements). Still empty stubs: `project.py`, `services/render.py`, `canvas/`, `ui/` and `persistence/`. The entry point is wired and runnable but only prints a placeholder (`geometry/__main__.py`).
 
-Key layout:
-```
-geometry/           ← main package
-  __main__.py       ← real entry point (geometry.__main__:main per pyproject.toml)
-  project.py        ← Document/Project: object store, selection, dirty state, undo history
-  models/           ← pure data classes: Point, Line, Polygon, Ray, Vector, Circle, Ball, Cylinder, Solid, Tangent, SlicePlane
-  services/         ← all business logic (geometry, validation, commands/undo, render instructions, dep_graph)
-  canvas/           ← matplotlib canvas integration (canvas_view, interaction state machine)
-  ui/               ← tkinter widgets (main_window, dialogs, properties_panel, cards)
-  persistence/      ← JSON save/load (serializer, schema/version checking)
-  utils/            ← constants (EPS_*), angle conversions, id_factory, event bus
-tests/              ← pytest suite (models, utils, services)
-scripts/            ← dev helpers; `check.sh` runs the full CI gate locally
-main.py             ← thin shim: `from geometry.__main__ import main; main()`
-pyproject.toml      ← packaging config
-spec/               ← product spec and UI/UX design (source of truth)
-  MVP.md
-  design/
-    geometry-app-ui-ux.md      ← authoritative text design
-    geometry-app-ui-ux.drawio  ← 14-page wireframe (generated, never hand-edit)
-    _generate_drawio.py        ← regenerate the drawio; run after any change
-    diagrams/                  ← earlier wireframe sketches (reference only)
-docs/
-  geo-sketch-design.md         ← architecture and design document
-```
-
 The real entry point is `geometry/__main__.py` (declared in `pyproject.toml`). `main.py` at the repo root is a convenience shim for `python main.py` during development; keep all startup logic in `geometry/__main__.py`.
-
-**Remote**: https://github.com/david-wies/geosketch (public, Apache 2.0).
-
-The entry point is functional: `python -m geometry` (or `python main.py`) prints the placeholder banner.
 
 ## Code style
 
@@ -127,13 +95,7 @@ CI runs **four** checks, all of which must pass (any one failing fails the build
 
 **GitHub Actions conventions.** Third-party actions are **pinned to a full commit SHA** with a trailing `# vX.Y.Z` comment (e.g. `actions/checkout@34e1148…  # v4.3.1`) — never a floating tag. Match this when adding or bumping an action. `.github/dependabot.yml` runs weekly `pip` and `github-actions` update groups; the latter keeps these SHA pins current (so review/merge those PRs rather than hand-bumping). Dependabot PRs carry the `dependencies` label. Other workflows beyond `ci.yml`: `codeql.yml` (weekly CodeQL scan), `dependency-review.yml` (PR license/vuln gate, denies GPL/AGPL/LGPL), `release.yml` (tag-triggered build + GitHub Release).
 
-The target stack:
-
-- Python desktop app, **tkinter** for UI, **matplotlib** for the canvas
-- **NumPy float64** as the reference precision for all geometry results
-- **shapely ≥ 2.0** for polygon validity, intersection, and distance (GEOS-backed)
-- **scipy ≥ 1.13** for convex hull (`scipy.spatial.ConvexHull` via QHull, returns vertex indices)
-- **JSON** for project persistence
+**NumPy float64** is the reference precision for all geometry results.
 
 ## Spec-driven workflow (how the user expects work to be done)
 
@@ -160,20 +122,9 @@ Eight things below appear in nearly every form, calculation, and persistence con
 7. **Vector endpoint formula** uses the azimuth + elevation convention: `endpoint = (origin_e + length·sin(az)·cos(el), origin_n + length·cos(az)·cos(el), origin_z + length·sin(el))`. The `sin(az)/cos(az)` swap relative to standard math angle is intentional; do not "fix" it.
 8. **Distance semantics differ by argument type.** Point↔point = 3D Euclidean distance (`√[(Δe)²+(Δn)²+(Δz)²]`), matching Vector `length`. Point↔polygon = 0 if inside, else min edge distance (2D). Ray↔polygon = distance to nearest intersection or **Infinity**. Polygon↔polygon = 0 if they touch/intersect, else min edge-to-edge.
 
-## UI architecture (when implementation begins)
+## UI architecture
 
-The UI design is fixed by `spec/design/geometry-app-ui-ux.md` (text spec) and `spec/design/geometry-app-ui-ux.drawio` (14-page wireframe set) — treat these as binding, not advisory. The drawio file is regenerated by `spec/design/_generate_drawio.py`; edit the generator and re-run, do not hand-edit the XML.
-
-- **Three-column main window**: left = creation + tools + import/export + measurements (collapsible cards), center = **three-tab canvas** (2D / 3D / Slice), right = properties of current selection.
-- **Three-tab canvas**: `CanvasTabController` (`ui/canvas_tabs.py`, a `ttk.Notebook`) hosts `CanvasView` (2D flat), `CanvasView3D` (3D, no blit), and `CanvasViewSlice` (Slice, blit). Each tab has its own `Figure` + `NavigationToolbar`. Only the active tab redraws; inactive tabs are marked stale and redraw on activation. Tab shortcuts: `F1` (2D), `F2` (3D), `F3` (Slice).
-- **Slice tab control strip** (`ui/slice_controls.py`): plane-mode radio (`Horizontal Z=c` / `Easting E=c` / `Northing N=c` / `Custom aE+bN+cZ=d`) + offset entry + slider + thickness entry + Apply button. The `SlicePlane` dataclass (`models/slice_plane.py`) is ephemeral — never persisted.
-- **Shared form layout for every object dialog**: top row is `Name` (full width), second row is color picker + alpha. Mode choices are **radio buttons, not dropdowns** (`Click`/`Form`, `Azimuth`/`Angle`, `Radians`/`Degrees`).
-- **Point form** includes an optional `Altitude (Z)` numeric field (default 0.0); when the reference-point subcomponent is active, the label becomes `ΔZ`.
-- **Vector form is two tabs**: `Origin + Endpoint` and `Length + Direction`. **Polygon form is two tabs**: `Select Points` and `Enter Vertices` (with a `Number of vertices` spinbox driving a scrollable row table).
-- **Reference-point subcomponent** (checkbox + point combobox) is a single reusable widget; it appears in point text import, polygon file import, and polygon `Enter Vertices` tab.
-- **Polygon file import dialog** also exposes `Vertex ordering` radios (`Boundary order` / `Sort (centroid + polar angle)`); see `MVP.md`.
-- **Edit reuses the create dialog** with fields prefilled — do not build a separate edit form.
-- **Render-on-demand canvas**: each tab redraws only when triggered. The full trigger list lives in `MVP.md` §Canvas Display.
+Before planning or changing any UI or canvas work (`geometry/ui/`, `geometry/canvas/`, `models/slice_plane.py`), read `geometry/ui/CLAUDE.md`. It holds the binding UI rules.
 
 ## PR review and issue implementation workflow
 
