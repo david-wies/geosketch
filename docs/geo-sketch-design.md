@@ -129,6 +129,7 @@ ______________________________________________________________________
 
 - `ui/` and `canvas/` may import from `services/`, `models/`, `utils/`, and `project.py`.
 - **`canvas/` must NOT import from `ui/`** — `ui/` already imports `canvas/`, so the reverse creates a cycle. Coordination between canvas views and UI controls is done via callbacks wired in `ui/canvas_tabs.py`.
+- `project.py` may import `services/`, `persistence/`, `models/` and `utils/`.
 - `services/` may import `models/` and `utils/` only.
 - `persistence/` imports `models/` and `utils/` only.
 - Nothing below `project.py` imports `tkinter` or `matplotlib`.

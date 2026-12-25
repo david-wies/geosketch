@@ -57,7 +57,7 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 | 5 | #18 Schema versioning | M | Design the unknown-key storage together with #17. Must also keep unknown object *types* |
 | any | #109 2D scalar measurements | S | Polygon area and perimeter, circle area and circumference, angle between directions, prism and cylinder-by-height volume. Can go in alongside anything else |
 
-Settle one layering conflict in #12: the design says `Project.load()` calls the serializer, yet its layer rules do not let `project.py` import `persistence/`.
+`project.py` may import `persistence/` (decided 2026-12-25), so `Project.load()` can call the serializer. `persistence/` still imports only `models/` and `utils/`, so there is no cycle.
 
 Loading must not force hull facet polygons to be CCW (#83), or saving and reopening a 3D hull corrupts it.
 
@@ -133,14 +133,14 @@ The forms and the 3D tab can run in parallel with the slice work.
 - Check every success criterion and all six workflows in `spec/MVP.md` by hand, and record the results.
 - Check the accessibility section of the UI spec.
 - Install the wheel on a clean machine and launch the window. Package `GeoSketch.png`, which now sits outside the package.
-- Decide whether to ship a standalone build. The design prefers `briefcase`.
+- Ship a standalone build (decided 2026-12-25). The design prefers `briefcase`.
 
 ## Decisions needed
 
 | # | Decision | Needed before | Recommendation |
 | -- | -- | -- | -- |
-| 1 | Should points made by an intersection remember their parents? The spec leaves it optional, but #41 requires it. | M1 serializer | **Yes**, as optional parent IDs. Adding it later means a schema change |
-| 2 | How exact must the convex skull be? | M4 | Ship a flagged approximation and leave the O(n⁷) exact method out of v1.0. The spec only asks to "consider" it |
+| 1 | Should points made by an intersection remember their parents? The spec leaves it optional, but #41 requires it. | M1 serializer | **Accepted 2026-12-25: yes**, as optional parent IDs (#108). Adding it later means a schema change |
+| 2 | How exact must the convex skull be? | M4 | **Accepted 2026-12-25:** ship a flagged approximation and leave the O(n⁷) exact method out of v1.0. The spec only asks to "consider" it |
 | 3 | Should tolerances be editable by users? | M4 | Drop the tab from v1.0. It touches every service and model, and changing a tolerance can invalidate existing objects |
 
 Decision 3 changes the UI spec, so update that spec if it is accepted.
@@ -150,7 +150,7 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 | Risk | Early check |
 | -- | -- |
 | Selection is slower than 10 ms on large scenes | Benchmark #20 in M2, before M3 builds on it |
-| The schema changes after files exist | Settle Decision 1 before #17 merges |
+| The schema changes after files exist | Decision 1 is settled; merge #108 before #17 |
 | Seven similar forms drift apart | Prove the base with Point and Line first |
 | Solid measures are harder than expected | Keep that work independent, so it blocks only its own panel section |
 

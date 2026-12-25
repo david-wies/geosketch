@@ -1821,7 +1821,7 @@ Enforced rules:
 - `persistence/` imports only `models/` and `utils/`.
 - `canvas/` imports `services/`, `models/`, `utils/`, `project.py`. Never `ui/`.
 - `ui/` imports `canvas/`, `services/`, `models/`, `utils/`, `project.py`.
-- `project.py` imports `services/`, `models/`, `utils/`. Never `tkinter`, never `matplotlib`.
+- `project.py` imports `services/`, `persistence/`, `models/`, `utils/`. Never `tkinter`, never `matplotlib`.
 - `models/` imports only `utils/` and Python stdlib.
 - `utils/` imports only Python stdlib and `numpy`.
 
