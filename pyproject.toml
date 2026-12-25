@@ -1,3 +1,8 @@
+[build-system]
+# 77 is the first setuptools that accepts an SPDX string for project.license.
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "geosketch"
 version = "0.1.0"
@@ -12,6 +17,10 @@ dependencies = [
 
 [project.scripts]
 geosketch = "geometry.__main__:main"
+
+[tool.setuptools.packages.find]
+# Automatic discovery also finds spec/ and refuses to choose between the two.
+include = ["geometry", "geometry.*"]
 
 [tool.ruff]
 line-length = 100

@@ -68,7 +68,9 @@ jobs:
           /tmp/smoke/bin/pip install "${wheels[0]}"
           # Import subpackages (not just the top-level __init__) so a packaging
           # bug that drops geometry.models / geometry.services is caught here.
-          /tmp/smoke/bin/python -c "import geometry, geometry.models, geometry.services; print('import geometry subpackages OK')"
+          cd /tmp  # so the checkout cannot stand in for the installed package
+          /tmp/smoke/bin/python -c "import geometry, geometry.models, geometry.services.geometry; print('import geometry subpackages OK')"
+          /tmp/smoke/bin/geosketch
 
       - name: Create GitHub Release
         env:

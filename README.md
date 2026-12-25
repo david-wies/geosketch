@@ -1,14 +1,19 @@
 # GeoSketch
 
-A Python desktop application for creating, visualizing, and analyzing 2D geometric objects in UTM coordinates.
+A Python desktop application for creating, visualizing, and analyzing 2D and 3D geometric objects in UTM coordinates.
 
 ## What it does
 
-GeoSketch lets you build geometric scenes from seven object types — **Points, Lines, Rays, Vectors, Circles, Polygons, and Tangents** — and then compute spatial relationships between them: directions, distances, intersections, convexity, and more. Objects are created by clicking on the canvas, filling in a form, or importing from a file. Projects are saved as JSON.
+GeoSketch is designed to build geometric scenes from ten object types: **Points, Lines, Rays, Vectors, Circles, Polygons, Tangents, Balls, Cylinders, and Solids**. It computes directions, distances, intersections, convexity, areas, volumes, and more. Points carry an altitude, so a scene can be viewed as a flat 2D map, in 3D, or as a slice through a cutting plane. Objects are created by clicking on the canvas, filling in a form, or importing from a file. Projects are saved as JSON.
 
 ## Status
 
-Pre-implementation. The package structure, spec, and design documents are in place; no business logic has been written yet.
+In development, with no release and no user interface yet. Running the app prints a placeholder message.
+
+- **Working and tested:** the ten object models, the geometry and validation services, the dependency graph (cascading delete), and the undoable commands.
+- **Not built yet:** project save and load, the canvas, and the UI.
+
+See [ROADMAP.md](ROADMAP.md) for the order of work.
 
 ## Requirements
 
@@ -34,10 +39,10 @@ python -m geometry
 ## Development
 
 ```bash
-# Lint
-.venv/bin/ruff check .
+# All CI checks: lint, format, pylint, tests
+./scripts/check.sh
 
-# Test
+# Tests only
 .venv/bin/pytest
 
 # Regenerate the UI wireframe (after editing spec/design/_generate_drawio.py)

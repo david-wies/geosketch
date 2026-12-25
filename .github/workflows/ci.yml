@@ -50,3 +50,43 @@ jobs:
 
       - name: Test (pytest)
         run: pytest --tb=short || { code=$?; [ $code -eq 5 ] && echo "No tests collected." || exit $code; }
+
+  # Separate from lint-and-test, which scripts/check.sh mirrors step for step.
+  # Mirrors the build and smoke-test steps in release.yml, so a packaging break
+  # shows up on the pull request rather than on the release tag.
+  build-wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+          allow-prereleases: true
+          cache: "pip"
+
+      - name: Install build tool
+        run: pip install build
+
+      - name: Build wheel and sdist
+        run: python -m build
+
+      - name: Check wheel contents
+        run: |
+          unexpected=$(unzip -Z1 dist/*.whl | grep -vE '^(geometry|geosketch-[^/]+\.dist-info)/' || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::Unexpected files in the wheel:"; echo "$unexpected"; exit 1
+          fi
+
+      - name: Smoke-test built wheel
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install dist/*.whl
+          cd /tmp  # so the checkout cannot stand in for the installed package
+          /tmp/smoke/bin/python -c "import geometry, geometry.models, geometry.services.geometry; print('import geometry subpackages OK')"
+          /tmp/smoke/bin/geosketch
