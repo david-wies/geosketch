@@ -14,7 +14,7 @@
 
 from dataclasses import dataclass, field
 
-from geometry.models.common import GeoObject
+from geometry.models.common import GeoObject, ObjectType
 
 
 @dataclass
@@ -51,7 +51,7 @@ class Solid(GeoObject):
     layers: tuple[str, ...]
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="solid")
+    type: ObjectType = field(init=False, default="solid")
 
     def __post_init__(self) -> None:
         super().__post_init__()

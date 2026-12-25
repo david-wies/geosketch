@@ -15,7 +15,7 @@
 import math
 from dataclasses import dataclass, field
 
-from geometry.models.common import GeoObject
+from geometry.models.common import GeoObject, ObjectType
 from geometry.utils.constants import EPS_DISTANCE
 
 
@@ -47,7 +47,7 @@ class Ball(GeoObject):
     radius: float
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="ball")
+    type: ObjectType = field(init=False, default="ball")
 
     def __post_init__(self) -> None:
         super().__post_init__()

@@ -65,11 +65,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from typing import Final
 
 import numpy as np
 import shapely
 
-from geometry.models.common import GeoObject
+from geometry.models.common import GeoObject, ObjectType
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.services import geometry as geo
@@ -89,6 +90,11 @@ __all__ = [
     "validate_solid_layers",
     "validate_solid_non_degenerate",
 ]
+
+# Annotated so that pyright rejects a misspelt type name, which would otherwise
+# be a comparison that silently never matches.
+_POINT_TYPE: Final[ObjectType] = "point"
+_SOLID_LAYER_TYPES: Final[tuple[ObjectType, ...]] = ("polygon", _POINT_TYPE)
 
 
 # ---------------------------------------------------------------------------
@@ -542,11 +548,11 @@ def validate_solid_layers(layers: Sequence[str], objects: Mapping[str, GeoObject
         obj = objects.get(layer_id)
         if obj is None:
             raise ValueError(f"Solid layer {layer_id!r} references a non-existent object")
-        if obj.type not in ("polygon", "point"):
+        if obj.type not in _SOLID_LAYER_TYPES:
             raise ValueError(
                 f"Solid layer {layer_id!r} must be a Polygon or Point; got type {obj.type!r}"
             )
-        if obj.type == "point":
+        if obj.type == _POINT_TYPE:
             point_indices.append(index)
 
     if len(point_indices) > 1:

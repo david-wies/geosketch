@@ -72,6 +72,9 @@ max-module-lines = 2500
 include = ["geometry", "scripts", "tests", "main.py"]
 pythonVersion = "3.14"
 typeCheckingMode = "standard"
+# Catches `x in (...)` tests that can never match, such as a tuple of misspelt
+# ObjectType names.
+reportUnnecessaryContains = "error"
 
 [tool.pymarkdown]
 # Runs on our own Markdown only; the gate skips .claude/ and .github/, which hold

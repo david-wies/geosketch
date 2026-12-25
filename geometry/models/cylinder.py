@@ -16,7 +16,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Literal
 
-from geometry.models.common import DirectionMode, DirectionUnits, GeoObject
+from geometry.models.common import DirectionMode, DirectionUnits, GeoObject, ObjectType
 from geometry.utils.constants import EPS_ANGLE, EPS_DISTANCE
 
 # ``axis_mode`` is typed ``Literal["vertical", "inclined"]``, but Python does
@@ -87,7 +87,7 @@ class Cylinder(GeoObject):
     direction_units: DirectionUnits
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="cylinder")
+    type: ObjectType = field(init=False, default="cylinder")
 
     def __post_init__(self) -> None:
         super().__post_init__()

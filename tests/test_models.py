@@ -18,6 +18,7 @@ import ast
 import dataclasses
 import math
 import pathlib
+from typing import get_args
 
 import pytest
 
@@ -37,6 +38,7 @@ from geometry.models import (
     Tangent,
     Vector,
 )
+from geometry.models.common import ObjectType
 from geometry.utils.constants import EPS_ANGLE, EPS_DISTANCE
 
 SUBCLASS_TYPES = [
@@ -101,6 +103,17 @@ def test_point_instantiation():
     assert pt.color == "#ff0000"
 
 
+def test_object_type_literal_matches_concrete_class_types():
+    # The alias and the per-class defaults are written out separately, so a name
+    # added or misspelled on either side would otherwise go unnoticed at runtime.
+    pinned = [
+        next(f.default for f in dataclasses.fields(cls) if f.name == "type")
+        for cls, _ in SUBCLASS_TYPES
+    ]
+    assert len(set(pinned)) == len(SUBCLASS_TYPES) == 10
+    assert set(get_args(ObjectType)) == set(pinned)
+
+
 @pytest.mark.parametrize(("cls", "expected_type"), SUBCLASS_TYPES)
 def test_type_not_in_init(cls, expected_type):
     init_field_names = [f.name for f in dataclasses.fields(cls) if f.init]
@@ -116,7 +129,7 @@ def test_subclass_inherits_geo_object(cls, _):
 
 def test_geo_object_direct_instantiation_rejected():
     with pytest.raises(TypeError, match="abstract base class"):
-        GeoObject(id="x_001", name="X", type="bogus", alpha=1.0, visibility=True)
+        GeoObject(id="x_001", name="X", type="bogus", alpha=1.0, visibility=True)  # pyright: ignore[reportArgumentType]
 
 
 def test_type_is_read_only_post_construction():
@@ -203,7 +216,7 @@ def test_elevated_object_direct_instantiation_rejected():
         ElevatedObject(
             id="x_001",
             name="X",
-            type="bogus",
+            type="bogus",  # pyright: ignore[reportArgumentType]
             alpha=1.0,
             visibility=True,
             direction=0.0,
