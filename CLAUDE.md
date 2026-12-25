@@ -151,12 +151,34 @@ When implementing an issue that contains **Acceptance Criteria** and/or a **Defi
 
 **Never commit directly to `main`.** All changes — including documentation, spec edits, and code — must go through a feature branch and a pull request.
 
-1. Create a branch before making any changes: `git checkout -b <type>/<short-description>` (e.g. `feat/point-model`, `fix/polygon-winding`, `docs/update-readme`).
-2. Commit your work on the branch.
-3. Open a PR against `main` on GitHub (`gh pr create`).
-4. Do not push directly to `main` or use `git push origin main`.
+1. Check whether another session is using this checkout (see "Parallel sessions" below). If so, work in a new worktree instead of switching branches here.
+2. Create a branch before making any changes (`git worktree add -b` already does this): `git checkout -b <type>/<short-description>` (e.g. `feat/point-model`, `fix/polygon-winding`, `docs/update-readme`).
+3. Commit your work on the branch.
+4. Open a PR against `main` on GitHub (`gh pr create`).
+5. Do not push directly to `main` or use `git push origin main`.
 
 Branch naming convention: `<type>/<kebab-description>` where type is one of `feat`, `fix`, `refactor`, `docs`, `chore`, `test`.
+
+### Parallel sessions: use a separate worktree
+
+**Before the first file edit or branch switch of a task, check whether another session is working in this checkout on a different task. If one is, do your work in a new git worktree.** Two sessions in one checkout share its branch and uncommitted files, so one can switch branches under the other or commit its changes.
+
+1. List the other sessions with whatever the environment offers: `list_sessions` in the desktop app (compare `cwd`), `ListAgents` in the CLI. Also run `git status` and `git worktree list`.
+2. A session counts if it is open in this same checkout and is not on your team. An idle session still counts while its work is unfinished: uncommitted changes, or a branch or PR that is not merged yet. Uncommitted changes you did not make count too, even if no session is listed.
+3. Your team is the subagents you spawned, the session that started yours, and sessions started for the same task. They may share a checkout, but never let two of them edit the same files at once.
+4. If a session counts, or you cannot tell, create a worktree from up-to-date `main` and move into it (`EnterWorktree` with `path`). Leave the original checkout's branch and files alone:
+
+   ```bash
+   git fetch origin
+   git worktree add .claude/worktrees/<short-description> -b <type>/<short-description> --no-track origin/main
+   ```
+
+5. Share the main checkout's virtualenv: from the worktree root, run `ln -s ../../../.venv .venv`. Create a separate one (with the command in "Environment + common commands") only if the task changes the venv, such as adding, upgrading or removing a dependency. Never run `pip install` or recreate the venv through the symlink, because that changes it for every session.
+6. If you are already in a worktree of your own, stay there. After the PR merges, remove the worktree as described in the `merge-pr` skill.
+
+Read-only work (questions, reviews that only read files) does not need a worktree.
+
+### History and merging
 
 **Never rewrite history unless the user explicitly instructs it.** That rules out `git rebase`, `git commit --amend` on pushed commits, squashing, `git reset` of published commits, and `git push --force` / `--force-with-lease`. Review follow-ups land as new commits on top of the branch. Dependabot rebasing its own branches is fine.
 
