@@ -33,6 +33,7 @@ from geometry.models.vector import Vector
 from geometry.services import geometry as geo
 from tests.builders import elevated_kwargs as _elevated_kwargs
 from tests.builders import ray as _ray
+from tests.builders import rectangle as _rectangle
 from tests.builders import ring as _ring
 
 # An L shape: a 4x4 square with its 2x2 top-right corner cut away.
@@ -98,10 +99,7 @@ def test_polygon_measurements_keep_precision_at_utm_scale():
     # Northings near 4e6 are spaced 4.7e-10 m apart, so a 10 m square is good to
     # about 1e-8. A shoelace on the raw coordinates rounds products of about
     # 2e12 (spacing 2.4e-4) and would miss these bounds.
-    east, north = 500000.3, 4000000.7
-    pts, poly = _ring(
-        ((east, north), (east + 10.1, north), (east + 10.1, north + 10.1), (east, north + 10.1))
-    )
+    pts, poly = _ring(_rectangle(500000.3, 4000000.7, 10.1, 10.1))
     assert geo.polygon_area(poly, pts) == pytest.approx(10.1 * 10.1, abs=1e-7)
     assert geo.polygon_perimeter(poly, pts) == pytest.approx(40.4, abs=1e-8)
 
@@ -263,14 +261,7 @@ def test_area_of_small_polygon_at_large_utm_coordinates(width, depth, tolerance,
     # A shoelace on raw coordinates cancels products near 8e12 (spaced about
     # 1e-3 apart): it gave 0.127 for the first case and 0, falsely degenerate,
     # for the second.
-    east, north = 833978.7, 9300000.3
-    corners = (
-        (east, north),
-        (east + width, north),
-        (east + width, north + depth),
-        (east, north + depth),
-    )
-    pts, poly = _ring(corners[::order])
+    pts, poly = _ring(_rectangle(833978.7, 9300000.3, width, depth)[::order])
     expected = width * depth
     assert geo.signed_area(poly, pts) == pytest.approx(order * expected, abs=tolerance)
     assert geo.polygon_area(poly, pts) == pytest.approx(expected, abs=tolerance)

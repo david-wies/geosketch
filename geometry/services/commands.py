@@ -1213,8 +1213,8 @@ class ModifyPolygonVerticesCommand:
 
     The construction sequence mirrors the polygon *creation* path (``CLAUDE.md``
     §3, spec/MVP.md: "Modifying a polygon's point list reorders CCW, validates
-    that the polygon is simple, and updates the convexity flag"). In
-    :meth:`__init__`, before any store mutation, the candidate ring is:
+    that the polygon is non-degenerate and simple, and updates the convexity
+    flag"). In :meth:`__init__`, before any store mutation, the candidate ring is:
 
     1. built with the new ``point_ids``;
     2. checked that every new vertex id resolves to a live ``Point`` (a missing

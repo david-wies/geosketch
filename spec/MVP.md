@@ -1049,6 +1049,7 @@ Both modes finish by validating: (1) non-degeneracy: area and thickness (see Num
 **Error Handling**:
 
 - If vertex count < 3: Error (minimum polygon size)
+- If polygon is degenerate (area or thickness below tolerance): Error and import rejected
 - If polygon is not simple (self-intersecting): Error and import rejected
 - If line cannot be parsed as valid floats: Error with line number
 - Imported polygon automatically ordered CCW

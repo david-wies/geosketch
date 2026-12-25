@@ -39,6 +39,7 @@ from geometry.services import validation as val
 from geometry.utils.constants import EPS_ANGLE, EPS_AREA, EPS_DISTANCE, EPS_VOLUME
 from tests.builders import poly as _poly
 from tests.builders import pt as _pt
+from tests.builders import rectangle as _rectangle
 from tests.builders import ring as _ring
 
 # ---------------------------------------------------------------------------
@@ -165,6 +166,7 @@ def test_polygon_non_degenerate_thickness_boundary(length, bearing, start):
         return _ring(corners[start:] + corners[:start])
 
     pts, poly = sliver(1.001 * EPS_DISTANCE)
+    pts["far"] = _pt("far", 1e9, 1e9)  # not a vertex, so it must not widen the box
     val.validate_polygon_non_degenerate(poly, pts)
     pts, poly = sliver(0.999 * EPS_DISTANCE)
     with pytest.raises(ValueError, match="degenerate.*thickness"):
@@ -197,15 +199,7 @@ def test_polygon_non_degenerate_rejects_collinear_decimals_at_utm_scale(corners)
 
 @pytest.mark.parametrize(("width", "depth"), [(0.01, 0.01), (1000.0, 0.001)])
 def test_polygon_non_degenerate_accepts_small_and_narrow_at_utm_scale(width, depth):
-    east, north = 833978.7, 9300000.3
-    pts, poly = _ring(
-        (
-            (east, north),
-            (east + width, north),
-            (east + width, north + depth),
-            (east, north + depth),
-        )
-    )
+    pts, poly = _ring(_rectangle(833978.7, 9300000.3, width, depth))
     val.validate_polygon_non_degenerate(poly, pts)
 
 

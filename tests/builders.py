@@ -59,6 +59,18 @@ def ring(
     return pts, poly("pg_m", list(pts))
 
 
+def rectangle(
+    east: float, north: float, width: float, depth: float
+) -> tuple[tuple[float, float], ...]:
+    """Corners of an axis-aligned rectangle, counter-clockwise from the south-west."""
+    return (
+        (east, north),
+        (east + width, north),
+        (east + width, north + depth),
+        (east, north + depth),
+    )
+
+
 def elevated_kwargs(direction: float = 0.0, mode: DirectionMode = DirectionMode.AZIMUTH) -> dict:
     """Common envelope + direction kwargs shared by the elevated-object builders."""
     return {
