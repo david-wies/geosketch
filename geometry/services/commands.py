@@ -63,9 +63,8 @@ Recompute on point move
 -----------------------
 A :class:`MovePointCommand` is the one command that derives new field values
 rather than merely restoring a snapshot: moving a Point changes the stored
-directions/distances of everything that references it. The per-type recompute
-rules live in :func:`MovePointCommand._recompute_dependent`; its docstring is
-the reference for which derived scalars each dependent type caches.
+directions/distances of everything that references it. The recompute itself
+lives in :mod:`geometry.services.recompute`.
 """
 
 from __future__ import annotations
@@ -79,24 +78,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from geometry.models import GeoObject
-from geometry.models.ball import Ball
-from geometry.models.circle import Circle
-from geometry.models.common import DirectionMode
-from geometry.models.line import Line
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
-from geometry.models.tangent import Tangent
-from geometry.models.vector import Vector
 from geometry.services import validation
 from geometry.services.dep_graph import DependencyGraph
-from geometry.services.geometry import azimuth as _azimuth
-from geometry.services.geometry import distance as _distance
-from geometry.services.geometry import elevation as _elevation
 from geometry.services.geometry import is_convex as _is_convex
 from geometry.services.geometry import signed_area as _signed_area
-from geometry.services.geometry import tangent_direction as _tangent_direction
-from geometry.utils.angles import azimuth_to_angle, normalize_to_2pi
-from geometry.utils.constants import EPS_DISTANCE
+from geometry.services.recompute import recompute_dependents
 from geometry.utils.events import (
     HISTORY_CHANGED,
     OBJECT_CREATED,
@@ -159,22 +147,6 @@ def _require(objects: dict[str, GeoObject], obj_id: str, cmd_name: str) -> GeoOb
         raise KeyError(f"{cmd_name}: no object with id {obj_id!r} in the store") from exc
 
 
-def _point_at(store: Mapping[str, GeoObject], point_id: str) -> Point:
-    """Return the :class:`Point` stored under ``point_id``.
-
-    Raises
-    ------
-    KeyError
-        If ``point_id`` is absent from ``store``.
-    TypeError
-        If the stored object is not a Point.
-    """
-    obj = store[point_id]
-    if not isinstance(obj, Point):
-        raise TypeError(f"object {point_id!r} is a {type(obj).__name__}, not a Point")
-    return obj
-
-
 def _require_finite_move(
     point_id: str, easting: float, northing: float, altitude: float | None
 ) -> None:
@@ -204,6 +176,19 @@ def _require_finite_move(
                 f"MovePointCommand: {axis_name} must be finite; got "
                 f"{axis_value!r} (point {point_id!r})"
             )
+
+
+def _install(
+    objects: dict[str, GeoObject], bus: EventBus, snapshot: Mapping[str, GeoObject]
+) -> None:
+    """Write ``snapshot`` into the store, then fire :data:`OBJECT_MODIFIED` per object.
+
+    Events follow the snapshot's own order and start only once the whole snapshot
+    is in the store, so a handler never sees a half-applied change.
+    """
+    objects.update(snapshot)
+    for oid in snapshot:
+        bus.fire(OBJECT_MODIFIED, obj_id=oid)
 
 
 #: Maximum number of commands retained in the undo buffer. Older commands are
@@ -957,14 +942,13 @@ class MovePointCommand:
         The object store this command mutates.
     _bus : EventBus
         Event bus for modify notifications.
-    _ids : list[str]
-        IDs touched by the move: the point first, then each recomputed
-        dependent. Drives the per-object :data:`OBJECT_MODIFIED` fan-out.
     _before : dict[str, GeoObject]
-        Pre-move deep copies of the point and every dependent, keyed by ID.
+        Pre-move deep copies of the point and every dependent, keyed by ID, in
+        the order of ``_after``.
     _after : dict[str, GeoObject]
-        Post-move deep copies (point with new coords; dependents recomputed
-        against the moved store), keyed by ID.
+        Post-move copies (point with new coords; dependents recomputed), keyed by
+        ID: the point first, then its dependents in dependency order. The order
+        drives the per-object :data:`OBJECT_MODIFIED` fan-out.
     """
 
     def __init__(
@@ -998,210 +982,24 @@ class MovePointCommand:
         _require_finite_move(point_id, easting, northing, altitude)
         self.description = f"Move {point.name}"
 
-        # ``dependents_of`` returns a frozenset, so iterating it directly would
-        # make the recompute order — and therefore the OBJECT_MODIFIED fan-out
-        # order in do()/undo() — non-deterministic. Sort the ids so do/undo fire
-        # events in a stable, reproducible order across runs.
-        dependent_ids = sorted(
-            dep_id for dep_id in graph.dependents_of(point_id) if dep_id in objects
-        )
-
-        # Snapshot the before-state: the point and every dependent, untouched.
-        self._before: dict[str, GeoObject] = {point_id: copy.deepcopy(point)}
-        for dep_id in dependent_ids:
-            self._before[dep_id] = copy.deepcopy(objects[dep_id])
-
-        # Build the moved point, then a store view that reflects the move so the
-        # recompute helper resolves dependents against the new coordinates.
         moved_point = copy.deepcopy(point)
         moved_point.easting = easting
         moved_point.northing = northing
         if altitude is not None:
             moved_point.altitude = altitude
-        moved_store = {**objects, point_id: moved_point}
-
-        self._after: dict[str, GeoObject] = {point_id: moved_point}
-        for dep_id in dependent_ids:
-            dependent = objects[dep_id]
-            try:
-                self._after[dep_id] = self._recompute_dependent(dependent, moved_store)
-            except ValueError as exc:
-                # A move can invalidate a dependent's geometry — e.g. it makes a
-                # Tangent's surface point coincide horizontally with its circle's
-                # center, so ``tangent_direction`` raises "zero-radius circle has
-                # no tangent". The failure happens here in ``__init__`` before any
-                # store mutation, so the store/graph stay clean; re-raise with the
-                # moved point and offending dependent named, and the move rejected.
-                _logger.exception(
-                    "MovePointCommand: moving point %r would invalidate dependent "
-                    "%r; rejecting the move",
-                    point_id,
-                    dep_id,
-                )
-                raise ValueError(
-                    f"Cannot move point {point_id!r}: it would invalidate dependent "
-                    f"{dep_id!r} ({exc}); the move was rejected"
-                ) from exc
-            except (KeyError, AttributeError, TypeError) as exc:
-                # A structural inconsistency rather than invalid geometry: the
-                # dependent names a store id (an endpoint, a circle center) that
-                # is absent, so ``_recompute_dependent`` raises ``KeyError``; or
-                # it resolves a field on a malformed object, raising
-                # ``AttributeError``; or it names an object of the wrong type, or
-                # yields a value of the wrong type to a geometry helper, raising
-                # ``TypeError``.
-                # None of these is a user-rejectable geometry error, so surface
-                # them all as a ``RuntimeError`` naming the move and the
-                # offending dependent, chained from the original exception.
-                _logger.exception(
-                    "MovePointCommand: recompute of dependent %r for moved point %r "
-                    "hit a structural inconsistency",
-                    dep_id,
-                    point_id,
-                )
-                raise RuntimeError(
-                    f"Cannot move point {point_id!r}: dependent {dep_id!r} is "
-                    f"structurally inconsistent ({exc!r}); the store is inconsistent"
-                ) from exc
+        result = recompute_dependents(moved_point, objects, graph, f"move point {point_id!r}")
 
         # Point first so the UI updates the marker before its dependents.
-        self._ids = [point_id, *dependent_ids]
-
-    @staticmethod
-    def _recompute_dependent(obj: GeoObject, store: dict[str, GeoObject]) -> GeoObject:
-        """Return a deep copy of ``obj`` with its point-derived scalars refreshed.
-
-        ``store`` must already reflect the moved point's new coordinates. The
-        per-type rules:
-
-        * **Line** — recompute ``direction`` (azimuth ``point_a -> point_b``,
-          converted to the line's ``direction_mode``) and ``elevation``.
-        * **Vector** — only in Origin+Endpoint mode (``endpoint_id is not None``):
-          recompute ``direction``, ``elevation``, and ``length`` from
-          ``origin -> endpoint``. In Length+Direction mode the vector merely
-          translates with its origin, so it is returned unchanged.
-        * **Ray** — a ray is an origin plus an *intrinsic* direction, so moving
-          its origin only translates it; nothing point-derived is stored, hence
-          a no-op copy (this is why Ray differs from Line/Vector despite the
-          issue grouping them together).
-        * **Tangent** — recompute ``direction`` from
-          :func:`~geometry.services.geometry.tangent_direction` (center -> point),
-          converted to the tangent's mode. ``elevation`` is intentionally left
-          as-is: a Circle tangent keeps ``elevation == 0.0`` and a Ball tangent
-          keeps its user-supplied elevation.
-        * **Polygon** — recompute the cached ``is_convex`` flag.
-        * **Circle / Ball / Cylinder / Solid** — no point-derived stored scalar,
-          returned as an unchanged copy.
-
-        Parameters
-        ----------
-        obj : GeoObject
-            The dependent to recompute (not mutated; a copy is returned).
-        store : dict[str, GeoObject]
-            Object store already reflecting the moved point's coordinates.
-
-        Returns
-        -------
-        GeoObject
-            A deep copy of ``obj`` with refreshed derived scalars.
-        """
-        result = copy.deepcopy(obj)
-        if isinstance(result, Line):
-            pa = _point_at(store, result.point_a_id)
-            pb = _point_at(store, result.point_b_id)
-            az = float(_azimuth(pa, pb))
-            result.direction = MovePointCommand._directed_value(az, result.direction_mode)
-            result.elevation = float(_elevation(pa, pb))
-        elif isinstance(result, Vector):
-            # Length+Direction vectors (endpoint_id is None) translate with the
-            # origin and store no point-derived geometry, so leave them as-is.
-            if result.endpoint_id is not None:
-                origin = _point_at(store, result.origin_id)
-                endpoint = _point_at(store, result.endpoint_id)
-                az = float(_azimuth(origin, endpoint))
-                result.direction = MovePointCommand._directed_value(az, result.direction_mode)
-                result.elevation = float(_elevation(origin, endpoint))
-                result.length = float(_distance(origin, endpoint))
-                # The deepcopy + setattr install path bypasses
-                # ``Vector.__post_init__``, so mirror its length guard here: a
-                # move that collapses the origin onto the endpoint yields
-                # length ~ 0 and would otherwise install a degenerate Vector
-                # silently. Raising ValueError routes through the ``except
-                # ValueError`` arm in ``__init__`` and surfaces as a rejected
-                # move (the Tangent zero-radius analogue does the same).
-                if not math.isfinite(result.length) or result.length <= EPS_DISTANCE:
-                    raise ValueError(
-                        f"moving the point collapses vector {result.id!r} onto its "
-                        f"endpoint (length {result.length!r} <= {EPS_DISTANCE}); the "
-                        f"vector would be degenerate"
-                    )
-        elif isinstance(result, Tangent):
-            shape = store[result.shape_id]
-            if not isinstance(shape, (Circle, Ball)):
-                raise TypeError(
-                    f"object {result.shape_id!r} is a {type(shape).__name__}, not a Circle or Ball"
-                )
-            center = _point_at(store, shape.center_id)
-            point = _point_at(store, result.point_id)
-            az = float(_tangent_direction(center, point))
-            result.direction = MovePointCommand._directed_value(az, result.direction_mode)
-            # elevation is deliberately not recomputed (see method docstring).
-        elif isinstance(result, Polygon):
-            # A point move refreshes only the cached convexity flag; it
-            # deliberately does NOT re-wind or re-validate simplicity of a
-            # polygon containing the moved point. MVP.md lists the point-move
-            # recomputes (line directions, vector endpoints, intersection
-            # points) and exempts point moves from the degeneracy rule
-            # ("Polygon Degeneracy"), while re-winding and validation are the
-            # vertex-edit command's job, so a coordinate move only touches
-            # is_convex. Do not "fix" this to call the polygon validators here.
-            vertices = {pid: _point_at(store, pid) for pid in result.point_ids}
-            result.is_convex = bool(_is_convex(result, vertices))
-        # Ray / Circle / Ball / Cylinder / Solid: unchanged copy.
-        return result
-
-    @staticmethod
-    def _directed_value(az: float, mode: DirectionMode) -> float:
-        """Convert an azimuth (radians) into the stored value for ``mode``.
-
-        In :attr:`DirectionMode.AZIMUTH` the azimuth is stored directly
-        (normalised into ``[0, 2π)``); in :attr:`DirectionMode.ANGLE` it is
-        converted to a math angle via :func:`azimuth_to_angle`, which already
-        returns a ``normalize_to_2pi`` result, so no second normalisation is
-        applied there. Mirrors the conversion the creation path uses so a moved
-        object's stored ``direction`` matches a freshly created one.
-
-        Parameters
-        ----------
-        az : float
-            Azimuth in radians (CW from North).
-        mode : DirectionMode
-            The dependent object's stored direction convention.
-
-        Returns
-        -------
-        float
-            The value to store in the object's ``direction`` field.
-        """
-        if mode is DirectionMode.AZIMUTH:
-            return float(normalize_to_2pi(az))
-        # azimuth_to_angle already normalises into [0, 2π), so no outer
-        # normalize_to_2pi is needed here (it would be a no-op).
-        return float(azimuth_to_angle(az))
+        self._after: dict[str, GeoObject] = {point_id: moved_point, **result.updated}
+        self._before = {oid: copy.deepcopy(objects[oid]) for oid in self._after}
 
     def do(self) -> None:
         """Install the moved point and recomputed dependents; fire per object."""
-        for oid in self._ids:
-            self._objects[oid] = self._after[oid]
-        for oid in self._ids:
-            self._bus.fire(OBJECT_MODIFIED, obj_id=oid)
+        _install(self._objects, self._bus, self._after)
 
     def undo(self) -> None:
         """Restore the pre-move point and dependents; fire per object."""
-        for oid in self._ids:
-            self._objects[oid] = self._before[oid]
-        for oid in self._ids:
-            self._bus.fire(OBJECT_MODIFIED, obj_id=oid)
+        _install(self._objects, self._bus, self._before)
 
 
 class ModifyPolygonVerticesCommand:
