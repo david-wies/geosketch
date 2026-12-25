@@ -57,7 +57,7 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 | 5 | #18 Schema versioning | M | Design the unknown-key storage together with #17. Must also keep unknown object *types* |
 | any | #109 2D scalar measurements | S | Polygon area and perimeter, circle area and circumference, angle between directions, prism and cylinder-by-height volume. Can go in alongside anything else |
 
-`project.py` may import `persistence/` (decided 2026-12-25), so `Project.load()` can call the serializer. `persistence/` still imports only `models/` and `utils/`, so there is no cycle.
+`project.py` may import `persistence/` (decided 2026-12-25), so `Project.load()` can call the serializer. `persistence/` still imports only `models/` and `utils/`: the serializer takes and returns plain `ProjectData`, never a `Project`, so there is no cycle. #17 still describes `load(data) → Project`; use the design's signatures instead.
 
 Loading must not force hull facet polygons to be CCW (#83), or saving and reopening a 3D hull corrupts it.
 
@@ -157,7 +157,7 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 ## Next pull requests
 
 1. #73, plus the missing #81 test.
-2. #108, after Decision 1.
+2. #108.
 3. #12 Project coordinator.
 4. #17 + #51 serializer, designed together with #18.
 

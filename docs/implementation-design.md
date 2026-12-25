@@ -1111,26 +1111,6 @@ ______________________________________________________________________
 Currently a license-headed stub. Full design:
 
 ```python
-@dataclass
-class ProjectMetadata:
-    """JSON metadata block.
-
-    Fields
-    ------
-    title : str
-    created : str
-        ISO-8601 datetime string.
-    last_modified : str
-        ISO-8601 datetime string.
-    description : str
-        Optional; defaults to empty string.
-    """
-    title: str
-    created: str
-    last_modified: str
-    description: str = field(default="")
-
-
 class Project:
     """Central coordinator: object store, selection, history, dep graph.
 
@@ -1147,6 +1127,7 @@ class Project:
     is_dirty : bool
         True when there are unsaved changes.
     metadata : ProjectMetadata
+        Imported from ``persistence/serializer.py`` (§7.2).
     """
 
     def __init__(self, bus: EventBus) -> None: ...
@@ -1164,12 +1145,20 @@ class Project:
         """Clear all objects, reset dirty, clear history, reset metadata. Fire PROJECT_LOADED."""
 
     def load(self, data: dict) -> None:
-        """Deserialize via persistence/serializer.py, populate self, reseed IDFactory,
-        clear history, fire PROJECT_LOADED.
+        """Replace the current project with the one in ``data``.
+
+        Steps:
+        1. serializer.load(data) returns a ProjectData. If it raises, the
+           current project is unchanged.
+        2. Replace objects and metadata; keep the unknown content for save().
+        3. Register every object in a fresh dep_graph.
+        4. id_factory.reseed(list(objects.keys())).
+        5. Clear selection, history and the dirty flag.
+        6. Fire PROJECT_LOADED.
         """
 
     def save(self) -> dict:
-        """Serialize via persistence/serializer.py. Clear dirty flag."""
+        """Pass a ProjectData to serializer.save() and return its dict. Clear dirty flag."""
 
     def next_id(self, prefix: str) -> str:
         """Delegate to self.id_factory.next_id(prefix)."""
@@ -1224,9 +1213,51 @@ Currently a stub. The JSON envelope structure: top-level fields `id`, `type`, `n
 
 `SlicePlane` is **never persisted**.
 
+The serializer works on `ProjectData`, not on `Project`. `project.py` imports this module, so importing `Project` here would create a cycle.
+
 ```python
-def save(project: "Project") -> dict:
-    """Serialize project to a JSON-compatible dict.
+@dataclass
+class ProjectMetadata:
+    """JSON metadata block.
+
+    Fields
+    ------
+    title : str
+    created : str
+        ISO-8601 datetime string.
+    last_modified : str
+        ISO-8601 datetime string.
+    description : str
+        Optional; defaults to empty string.
+    """
+    title: str
+    created: str
+    last_modified: str
+    description: str = field(default="")
+
+
+@dataclass
+class ProjectData:
+    """Plain contents of a project file.
+
+    Fields
+    ------
+    objects : dict[str, GeoObject]
+        Rebuilt objects, keyed by ID.
+    metadata : ProjectMetadata
+    unknown_keys : dict[str, dict]
+        Unknown keys per object ID, re-emitted on save.
+    unknown_objects : list[dict]
+        Raw objects of unknown types, re-emitted on save.
+    """
+    objects: dict[str, GeoObject]
+    metadata: ProjectMetadata
+    unknown_keys: dict[str, dict] = field(default_factory=dict)
+    unknown_objects: list[dict] = field(default_factory=list)
+
+
+def save(data: ProjectData) -> dict:
+    """Serialize a project's contents to a JSON-compatible dict.
 
     Returns
     -------
@@ -1236,21 +1267,20 @@ def save(project: "Project") -> dict:
         Unknown keys (from round-trip passthrough) re-appended verbatim.
     """
 
-def load(data: dict) -> "Project":
-    """Deserialize a JSON dict to a Project.
+def load(raw: dict) -> ProjectData:
+    """Deserialize a JSON dict to a ProjectData.
+
+    Project.load() (§6) does the rest: dependency graph, ID counters, history
+    and the PROJECT_LOADED event.
 
     Steps:
-    1. schema.check_version(data["version"])
+    1. schema.check_version(raw["version"])
     2. Reconstruct each object by dispatching on obj["type"].
     3. For Point: if "altitude" absent from properties, inject 0.0.
     4. For Line/Ray/Vector/Tangent: if "elevation" absent from properties, inject 0.0.
-    5. Unknown object types: store as opaque blob in a separate list, warn user,
-       do not insert into project.objects but re-emit on next save.
-    6. Load validation: verify every referenced ID exists in project.objects.
-    7. project.dep_graph: register all objects.
-    8. project.id_factory.reseed(list(project.objects.keys())).
-    10. project.history.clear().
-    11. project.bus.fire(PROJECT_LOADED).
+    5. Unknown object types: keep the raw dict in unknown_objects, warn user,
+       do not insert into objects but re-emit on next save.
+    6. Load validation: verify every referenced ID exists in objects.
     """
 ```
 
@@ -2001,7 +2031,7 @@ The non-trivial geometric algorithms are backed by papers stored in `docs/articl
 
 Two further algorithms are cited in the spec/design but have **no local paper** in `docs/articles/` (noted so the gap is explicit):
 
-- **Convex skull / potato-peeling** — Chang & Yap 1986 (O(n⁷) exact); used by the 2D convex-skull operation. No local copy.
+- **Convex skull / potato-peeling** — Chang & Yap 1986 (O(n⁷) exact); cited for the 2D convex-skull operation, which ships as an approximation in v1.0. No local copy.
 - **CudaHull** — Stein, Geva & El-Sana 2012; referenced only as a future GPU option, not implemented. No local copy.
 
 ______________________________________________________________________

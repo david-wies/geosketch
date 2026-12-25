@@ -36,7 +36,9 @@ Loading fails if a parent is missing, has the wrong type, or is part of a cycle.
 
 The point is recomputed in the same command as the edit, without a prompt, and one undo restores everything. Its altitude is kept, because intersections are 2D.
 
-When the parents cross several times, points with the same parents are matched to the new crossings by smallest total distance. Points at different positions never share a crossing. Points already at the same position count as one. Extra crossings create no new points.
+When the parents cross several times, all their crossings before the edit are matched to all their crossings after it, by smallest total distance. Each point then follows the old crossing it sits on. Matching every old crossing, not only those that have a point, is what shows that a crossing is gone: otherwise its point would jump to an unrelated one. Points at the same position follow the same crossing. Extra crossings create no new points.
+
+A crossing must not depend on rounding. A line through a polygon's corner, or along one of its edges, still meets that corner or edge when some other vertex moves.
 
 ## When the user is asked
 
@@ -60,7 +62,8 @@ A move that would break a tangent or collapse a vector is still rejected, as tod
 ## Changes to existing code
 
 - **`MovePointCommand`** recomputes dependents in ID order, against a store where only the moved point is updated. It must work in dependency order and feed each result into the next. It must also update the dependency graph when a point loses its parents, and restore it on undo.
-- **`ModifyPolygonVerticesCommand`** recomputes no dependents today. It must update intersection points and everything built on them. It must also reject a vertex that depends on the polygon itself, because that is a cycle.
+- **`line_polygon_intersections`** can miss a corner that the line touches, and return a point in the middle of an edge that the line follows, because it has no tolerance. It must accept a vertex within `EPS_DISTANCE` of the line, and return both ends of an edge that lies on the line.
+- **`ModifyPolygonVerticesCommand`** recomputes no dependents today. It must update intersection points and everything built on them. Like a move, it must update the dependency graph for points that lose their parents, and restore it on undo. It must also reject a vertex that depends on the polygon itself, because that is a cycle.
 - **Asking the user** stays out of the services. By default a command raises an error that lists the affected points and changes nothing. The UI shows the prompt, then either repeats the command with an explicit "detach" option, or runs `CreateObjectCommand` for the new point. Tests can cover all of this without a window.
 - **`spec/MVP.md`** and the design docs gain the field, its JSON form and the rules above.
 
@@ -77,8 +80,9 @@ A move that would break a tangent or collapse a vector is still rejected, as tod
 
 - Cascade delete from either parent, with undo and redo.
 - Recompute through a chain: point, line, intersection point, then a line built on it.
-- Several crossings: the count stays the same, grows and shrinks.
+- Several crossings: the count stays the same, grows and shrinks. A point whose crossing vanishes is lost, even when other crossings remain.
+- A line through a corner or along an edge, at UTM scale, while another vertex moves.
 - Lost intersection and direct move, each with Move, Create new point and Cancel, including undo and redo.
-- Polygon vertex edit: recompute, lost intersection and cycle rejection.
+- Polygon vertex edit: recompute, objects built on the points, lost intersection with undo and redo, and cycle rejection.
 
 JSON round-trip and load errors are tested in #17.
