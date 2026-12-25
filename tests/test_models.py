@@ -157,7 +157,7 @@ def test_geo_object_rejects_non_str_id():
     # an int) must raise ``TypeError`` at construction, not slip through.
     with pytest.raises(TypeError, match="id must be a str"):
         Point(
-            id=42,
+            id=42,  # pyright: ignore[reportArgumentType]
             name="A",
             alpha=1.0,
             visibility=True,
@@ -234,7 +234,7 @@ def test_polygon_point_ids_defensively_copied():
         name="P",
         alpha=1.0,
         visibility=True,
-        point_ids=shared,
+        point_ids=shared,  # pyright: ignore[reportArgumentType]
         is_convex=True,
         line_color="#000000",
         fill_color="#ffffff",
@@ -271,7 +271,7 @@ def test_polygon_instantiation():
         name="Tri",
         alpha=0.8,
         visibility=True,
-        point_ids=["pt_001", "pt_002", "pt_003"],
+        point_ids=("pt_001", "pt_002", "pt_003"),
         is_convex=True,
         line_color="#ffff00",
         fill_color="#ffffcc",
@@ -474,7 +474,7 @@ def test_solid_instantiation():
         name="S",
         alpha=0.9,
         visibility=True,
-        layers=["pg_001", "pg_002", "pg_003"],
+        layers=("pg_001", "pg_002", "pg_003"),
         line_color="#993300",
         fill_color="#cc9966",
     )
@@ -489,7 +489,7 @@ def test_solid_layers_defensively_copied():
         name="S2",
         alpha=1.0,
         visibility=True,
-        layers=shared,
+        layers=shared,  # pyright: ignore[reportArgumentType]
         line_color="#000000",
         fill_color="#ffffff",
     )
@@ -505,7 +505,7 @@ def test_solid_apex_layer():
         name="Pyramid",
         alpha=1.0,
         visibility=True,
-        layers=["pg_001", "pt_010"],
+        layers=("pg_001", "pt_010"),
         line_color="#000000",
         fill_color="#aaaaaa",
     )
@@ -638,7 +638,7 @@ def test_cylinder_inclined_rejects_out_of_range_axis_elevation():
 
 def test_solid_rejects_fewer_than_two_layers():
     with pytest.raises(ValueError, match="2"):
-        Solid(**_solid_kwargs(layers=["pg_001"]))
+        Solid(**_solid_kwargs(layers=("pg_001",)))
     with pytest.raises(ValueError, match="2"):
         Solid(**_solid_kwargs(layers=[]))
 
@@ -921,18 +921,18 @@ def test_cylinder_vertical_accepts_axis_angles_within_tolerance():
 
 def test_solid_rejects_multiple_point_layers():
     with pytest.raises(ValueError, match="at most one Point ID"):
-        Solid(**_solid_kwargs(layers=["pt_001", "pg_001", "pt_002"]))
+        Solid(**_solid_kwargs(layers=("pt_001", "pg_001", "pt_002")))
 
 
 def test_solid_rejects_interior_point_layer():
     with pytest.raises(ValueError, match="first or last"):
-        Solid(**_solid_kwargs(layers=["pg_001", "pt_001", "pg_002"]))
+        Solid(**_solid_kwargs(layers=("pg_001", "pt_001", "pg_002")))
 
 
 def test_solid_accepts_point_as_first_or_last_layer():
-    first = Solid(**_solid_kwargs(layers=["pt_001", "pg_001", "pg_002"]))
+    first = Solid(**_solid_kwargs(layers=("pt_001", "pg_001", "pg_002")))
     assert first.layers[0] == "pt_001"
-    last = Solid(**_solid_kwargs(layers=["pg_001", "pg_002", "pt_001"]))
+    last = Solid(**_solid_kwargs(layers=("pg_001", "pg_002", "pt_001")))
     assert last.layers[-1] == "pt_001"
 
 

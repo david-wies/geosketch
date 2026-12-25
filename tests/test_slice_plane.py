@@ -63,7 +63,7 @@ def test_slice_plane_custom_rejects_non_unit_normal():
 
 def test_slice_plane_rejects_invalid_mode():
     with pytest.raises(ValueError, match="mode"):
-        SlicePlane(mode="diagonal", a=0.0, b=0.0, c=1.0, d=0.0)
+        SlicePlane(mode="diagonal", a=0.0, b=0.0, c=1.0, d=0.0)  # pyright: ignore[reportArgumentType]
 
 
 def test_slice_plane_rejects_negative_thickness():

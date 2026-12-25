@@ -39,6 +39,7 @@ reads as a self-contained scene.
 # pylint: disable=too-many-lines
 
 import math
+from collections.abc import Sequence
 
 import pytest
 
@@ -436,6 +437,7 @@ def test_ring_buffer_drops_oldest_at_overflow():
     undone = []
     while history.can_undo:
         cmd = history.undo()
+        assert cmd is not None
         undone.append(cmd.description)
     assert len(undone) == MAX_HISTORY
     assert undone[0] == f"c{MAX_HISTORY}"
@@ -673,7 +675,7 @@ def test_create_object_undo_unregisters_even_when_already_absent():
     assert not counter.deleted  # no OBJECT_DELETED for the no-op branch
 
 
-def _create_round_trip_scene(kind: str) -> tuple[list[GeoObject], GeoObject, frozenset[str]]:
+def _create_round_trip_scene(kind: str) -> tuple[Sequence[GeoObject], GeoObject, frozenset[str]]:
     """Build the prerequisites and target object for a create round-trip.
 
     Returns ``(prereqs, target, expected_edges)``: ``prereqs`` are the
@@ -687,7 +689,7 @@ def _create_round_trip_scene(kind: str) -> tuple[list[GeoObject], GeoObject, fro
     polygon = make_polygon("pg_001", (p1, p2, p3))
     circle = make_circle("ci_001", p1)
     # Each entry: prerequisite objects, target object, expected forward edges.
-    table: dict[str, tuple[list[GeoObject], GeoObject, set[str]]] = {
+    table: dict[str, tuple[Sequence[GeoObject], GeoObject, set[str]]] = {
         "point": ([], make_point("pt_001", 0.0, 0.0), set()),
         "line": (pts[:2], make_line("ln_001", p1, p2), {p1, p2}),
         "polygon": (pts[:3], polygon, {p1, p2, p3}),
@@ -845,7 +847,7 @@ def test_cascade_delete_description_captured_before_do():
 
 
 def test_modify_object_round_trip_does_not_touch_graph():
-    objects = {"pt_001": make_point("pt_001", 0.0, 0.0)}
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
     bus = EventBus()
@@ -872,7 +874,7 @@ def test_modify_object_round_trip_does_not_touch_graph():
 
 def test_modify_object_leaves_original_instance_untouched():
     original = make_point("pt_001", 0.0, 0.0)
-    objects = {"pt_001": original}
+    objects: dict = {"pt_001": original}
     cmd = ModifyObjectCommand(objects, DependencyGraph(), EventBus(), "pt_001", {"name": "x"})
     cmd.do()
     # The command swaps in a deep copy; the caller's original is not mutated.
@@ -886,7 +888,7 @@ def test_modify_object_leaves_original_instance_untouched():
 
 
 def test_move_point_updates_coordinates_round_trip():
-    objects = {"pt_001": make_point("pt_001", 1.0, 2.0, 3.0)}
+    objects: dict = {"pt_001": make_point("pt_001", 1.0, 2.0, 3.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
     bus = EventBus()
@@ -907,7 +909,7 @@ def test_move_point_updates_coordinates_round_trip():
 
 
 def test_move_point_without_altitude_preserves_altitude():
-    objects = {"pt_001": make_point("pt_001", 0.0, 0.0, 9.0)}
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0, 9.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
     cmd = MovePointCommand(objects, graph, EventBus(), "pt_001", easting=1.0, northing=1.0)
@@ -928,7 +930,7 @@ def test_move_point_rejects_non_finite_coordinate(axis: str, kwargs: dict):
     # bypasses Point.__post_init__'s finiteness check, so a NaN/inf coordinate
     # would silently install a corrupt Point. __init__ must reject it up front
     # (before any snapshot/mutation), naming the axis and the point id.
-    objects = {"pt_001": make_point("pt_001", 0.0, 0.0)}
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
     with pytest.raises(ValueError, match=rf"{axis} must be finite.*pt_001"):
@@ -1357,6 +1359,30 @@ def test_move_point_dangling_dependent_reference_raises_runtime_error():
     assert isinstance(excinfo.value.__cause__, (KeyError, AttributeError))
 
 
+@pytest.mark.parametrize(
+    "dependent",
+    [make_line("ln_001", "pt_001", "ci_001"), make_tangent("tg_001", "pt_002", "pt_001")],
+    ids=["line-endpoint-is-circle", "tangent-shape-is-point"],
+)
+def test_move_point_wrong_type_reference_raises_runtime_error(dependent: GeoObject):
+    # A dependent whose reference resolves to an object of the wrong type is a
+    # structural inconsistency, so the move is refused before any mutation.
+    objects: dict = {
+        "pt_001": make_point("pt_001", 0.0, 0.0),
+        "pt_002": make_point("pt_002", 5.0, 0.0),
+        "ci_001": make_circle("ci_001", "pt_002"),
+        dependent.id: dependent,
+    }
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+
+    with pytest.raises(RuntimeError, match="structurally inconsistent") as excinfo:
+        MovePointCommand(objects, graph, EventBus(), "pt_001", easting=1.0, northing=1.0)
+    assert isinstance(excinfo.value.__cause__, TypeError)
+    assert objects["pt_001"].easting == 0.0
+
+
 def test_move_point_recomputes_dependent_ray_is_noop():
     objects = {
         "pt_001": make_point("pt_001", 0.0, 0.0),
@@ -1672,7 +1698,7 @@ def test_bulk_import_do_rollback_is_fault_tolerant():
     c = _RaisingUndoCreate("c", log)
     c.raise_on_do = True  # the batch fails on c's create
     a.raise_on_undo = True  # and a's rollback undo ALSO raises
-    cmd._commands = [a, b, c]  # pylint: disable=protected-access
+    cmd._commands = [a, b, c]  # pyright: ignore[reportAttributeAccessIssue]  # pylint: disable=protected-access
 
     with pytest.raises(RuntimeError, match="do failed for c"):
         cmd.do()
@@ -1694,7 +1720,7 @@ def test_bulk_import_undo_rollback_is_fault_tolerant():
     # then restoration redoes the already-reversed c and b — make c's do raise.
     a.raise_on_undo = True
     c.raise_on_do = True
-    cmd._commands = [a, b, c]  # pylint: disable=protected-access
+    cmd._commands = [a, b, c]  # pyright: ignore[reportAttributeAccessIssue]  # pylint: disable=protected-access
 
     with pytest.raises(RuntimeError, match="undo failed for a"):
         cmd.undo()
@@ -1891,7 +1917,7 @@ def test_cascade_delete_multi_hop_transitive_closure_round_trip():
 
 
 def test_modify_object_rejects_unknown_field():
-    objects = {"pt_001": make_point("pt_001", 0.0, 0.0)}
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
     with pytest.raises(ValueError, match=r"unknown field 'colour'"):
@@ -1970,7 +1996,7 @@ def test_modify_object_rejects_reference_field(obj_id: str, changes: dict):
 def test_modify_object_rejects_bad_alpha(bad_alpha: object):
     # alpha must be a real number in [0, 1]: a bool, a NaN, or an out-of-range
     # value is rejected before the deep-copy setattr can install it.
-    objects = {"pt_001": make_point("pt_001", 0.0, 0.0)}
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
     with pytest.raises(ValueError, match="alpha must be"):
@@ -1979,7 +2005,7 @@ def test_modify_object_rejects_bad_alpha(bad_alpha: object):
 
 
 def test_modify_object_rejects_non_bool_visibility():
-    objects = {"pt_001": make_point("pt_001", 0.0, 0.0)}
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
     with pytest.raises(ValueError, match="visibility must be a bool"):
