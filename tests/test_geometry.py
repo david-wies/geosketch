@@ -559,6 +559,8 @@ def test_intersection_crossings_rejects_other_types():
         ([(0, 0), (10, 0)], [(1, 0), (11, 0)], [0, 1]),
         ([(0, 0), (4, 0)], [(3, 0), (100, 0)], [0, 1]),  # smallest total, not nearest first
         ([(0, 0), (10, 0)], [(9, 0)], [None, 0]),  # one crossing left
+        ([(0, 0), (10, 0)], [(-20, 0), (-10, 0)], [0, 1]),  # equal totals: keep the order
+        ([(5, 5)], [(5, 5)], [0]),  # nothing moved
         ([(0, 0)], [(50, 0), (1, 0)], [1]),  # an extra crossing is ignored
         ([(0, 0), (1, 1)], [], [None, None]),
         ([], [(1, 0)], []),

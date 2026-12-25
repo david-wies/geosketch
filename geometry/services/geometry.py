@@ -166,6 +166,12 @@ _logger = logging.getLogger(__name__)
 
 _HALF_PI = math.pi / 2.0
 
+# Weight of the squared distances in :func:`match_crossings`. When crossings slide
+# along a line, several assignments have the same total distance, and only the sum
+# of squares prefers the one that keeps their order. The weight is large enough to
+# outvote rounding, and small enough to decide nothing but such ties.
+_TIE_BREAK_WEIGHT = 1e-6
+
 
 # ---------------------------------------------------------------------------
 # internal helpers
@@ -693,11 +699,12 @@ def intersection_crossings(
 def match_crossings(old: Sequence[np.ndarray], new: Sequence[np.ndarray]) -> list[int | None]:
     """Match the crossings before an edit to those after it.
 
-    The matching is one-to-one and has the smallest total distance. When there
-    are fewer new crossings than old ones, some old crossings stay unmatched:
-    those are gone. ``old`` must therefore hold *every* crossing before the edit,
-    not only those that have a point, or a point whose crossing vanished would
-    jump to an unrelated one.
+    The matching is one-to-one and has the smallest total distance; ties go to
+    the smallest total *squared* distance, which keeps crossings that slide along
+    a line in their order. When there are fewer new crossings than old ones, some
+    old crossings stay unmatched: those are gone. ``old`` must therefore hold
+    *every* crossing before the edit, not only those that have a point, or a point
+    whose crossing vanished would jump to an unrelated one.
 
     Parameters
     ----------
@@ -716,7 +723,11 @@ def match_crossings(old: Sequence[np.ndarray], new: Sequence[np.ndarray]) -> lis
     if not old or not new:  # linear_sum_assignment rejects an empty matrix
         return matches
     deltas = np.stack(old)[:, np.newaxis] - np.stack(new)[np.newaxis]
-    rows, columns = linear_sum_assignment(np.hypot(deltas[..., 0], deltas[..., 1]))
+    distances = np.hypot(deltas[..., 0], deltas[..., 1])
+    longest = distances.max()
+    if longest > 0.0:  # the squares are scaled so that the weight is unit-free
+        distances += _TIE_BREAK_WEIGHT * distances**2 / longest
+    rows, columns = linear_sum_assignment(distances)
     for row, column in zip(rows, columns, strict=True):
         matches[int(row)] = int(column)
     return matches

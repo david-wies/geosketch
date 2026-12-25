@@ -147,6 +147,30 @@ def test_vanished_crossing_does_not_jump():
     assert position(result.updated, "pt_009") == (5, 5)
 
 
+def test_points_sliding_along_the_parent_line_keep_their_order():
+    # The peak moves so far that both crossings pass each other's old position,
+    # so either assignment has the same total distance.
+    east, north = 500_000, 4_500_000
+    ring = [(0, 0), (100, 0), (100, 50), (60, 50), (50, 90), (40, 50), (0, 50)]
+    vertices = [pt(f"pt_{i:03d}", east + e, north + n) for i, (e, n) in enumerate(ring, 1)]
+    left, right = pt("pt_010", east + 45, north + 70), pt("pt_011", east + 55, north + 70)
+    left.parent_ids = right.parent_ids = ("ln_001", "pg_001")
+    objects, graph = build(
+        *vertices,
+        poly("pg_001", [vertex.id for vertex in vertices]),
+        pt("pt_008", east - 10, north + 70),
+        pt("pt_009", east + 110, north + 70),
+        line("ln_001", "pt_008", "pt_009"),
+        left,
+        right,
+    )
+    MovePointCommand(
+        objects, graph, EventBus(), "pt_005", easting=east + 10, northing=north + 90
+    ).do()
+    assert position(objects, "pt_010") == pytest.approx((east + 25, north + 70), abs=1e-6)
+    assert position(objects, "pt_011") == pytest.approx((east + 35, north + 70), abs=1e-6)
+
+
 def test_coincident_points_both_follow():
     twin = pt("pt_006", 5, 5)
     twin.parent_ids = ("ln_002", "ln_001")
