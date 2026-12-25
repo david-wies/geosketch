@@ -11,4 +11,5 @@ The UI design is fixed by `spec/design/geometry-app-ui-ux.md` (text spec) and `s
 - **Reference-point subcomponent** (checkbox + point combobox) is a single reusable widget; it appears in point text import, polygon file import, and polygon `Enter Vertices` tab.
 - **Polygon file import dialog** also exposes `Vertex ordering` radios (`Boundary order` / `Sort (centroid + polar angle)`); see `MVP.md`.
 - **Edit reuses the create dialog** with fields prefilled — do not build a separate edit form.
+- **Unsubscribe from the EventBus on destroy**: the bus holds strong references to its handlers, so a widget that calls `subscribe(event, handler)` must call `unsubscribe(event, handler)` with the same handler when it is destroyed. Otherwise the widget leaks and keeps receiving events. Use a bound method or named function; a new `lambda` never matches the one that was subscribed.
 - **Render-on-demand canvas**: each tab redraws only when triggered. The full trigger list lives in `MVP.md` §Canvas Display.
