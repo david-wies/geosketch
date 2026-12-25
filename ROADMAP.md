@@ -104,7 +104,7 @@ Closes the 2D scope of epics #6 and #7.
 | 1 | #42 Distances | S | Simplest; sets the dialog pattern |
 | 2 | #41 Intersections | M | Uses the M1 parent IDs |
 | 3 | #40 Direction, convexity, 2D hull | M | 3D hull moves to M5 |
-| 4 | #43 Measurements | M | Includes prism and cylinder-by-height volume; needs #109 |
+| 4 | #43 Measurements | M | Includes prism and cylinder-by-height volume |
 | 5 | #111 Convex skull service, then its dialog in #40 | L | See Decision 2 |
 | 6 | #112 Settings storage | S | #8 and #39 need settings that survive a restart; nothing defines where they live |
 | 7 | #44 Options dialog | M | Tolerances are constants imported by name, so editing them has no effect until services read them from one place. See Decision 3 |

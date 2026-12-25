@@ -72,8 +72,8 @@ max-module-lines = 2500
 include = ["geometry", "scripts", "tests", "main.py"]
 pythonVersion = "3.14"
 typeCheckingMode = "standard"
-# Catch comparisons, `match` patterns and `in (...)` tests that can never match,
-# such as a misspelt ObjectType name.
+# Catch most comparisons, `match` patterns and `in (...)` tests that can never
+# match, such as a misspelt ObjectType name.
 reportUnnecessaryComparison = "error"
 reportUnnecessaryContains = "error"
 

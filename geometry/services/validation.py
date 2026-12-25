@@ -37,11 +37,10 @@ Conventions
 * Every numeric tolerance is imported by name from
   :mod:`geometry.utils.constants` (``EPS_AREA``, ``EPS_DISTANCE``,
   ``EPS_ANGLE``, ``EPS_VOLUME``); this module inlines no bare literal.
-* Geometry is never re-derived here. Polygon signed area comes from
+* No formula of the geometry service is re-derived here. Polygon signed area comes from
   :func:`geometry.signed_area` and 3-D distance from
-  :func:`geometry.distance`, so a single source owns each formula. The one
-  measure computed here is the polygon thickness, which only the degeneracy rule
-  uses.
+  :func:`geometry.distance`, so a single source owns each formula. Polygon
+  thickness is computed here because only the degeneracy rule uses it.
 * Circle tangency is a **2-D** (horizontal ``(easting, northing)``) test
   because a circle is planar; ball tangency is a **3-D** test because a ball
   is a sphere. The two must not be conflated.

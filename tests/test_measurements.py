@@ -21,33 +21,19 @@ cases also lock the precision of ``signed_area``, which the area measurements us
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 
 import numpy as np
 import pytest
 
 from geometry.models.common import DirectionMode
 from geometry.models.line import Line
-from geometry.models.point import Point
-from geometry.models.polygon import Polygon
 from geometry.models.ray import Ray
 from geometry.models.tangent import Tangent
 from geometry.models.vector import Vector
 from geometry.services import geometry as geo
 from tests.builders import elevated_kwargs as _elevated_kwargs
-from tests.builders import poly as _poly
-from tests.builders import pt as _pt
 from tests.builders import ray as _ray
-
-
-def _ring(
-    coords: Sequence[tuple[float, float]], altitudes: Sequence[float] | None = None
-) -> tuple[dict[str, Point], Polygon]:
-    """Points and a Polygon visiting ``coords`` in the given order."""
-    heights = altitudes or [0.0] * len(coords)
-    pts = {f"m{i}": _pt(f"m{i}", e, n, z) for i, ((e, n), z) in enumerate(zip(coords, heights))}
-    return pts, _poly("pg_m", list(pts))
-
+from tests.builders import ring as _ring
 
 # An L shape: a 4x4 square with its 2x2 top-right corner cut away.
 _L_SHAPE = ((0, 0), (4, 0), (4, 2), (2, 2), (2, 4), (0, 4))
@@ -150,6 +136,8 @@ def test_prism_and_cylinder_volumes():
     assert prism == pytest.approx(30.0)
     assert cylinder == pytest.approx(12.0 * math.pi)
     assert geo.circle_cylinder_volume(0.0, 3.0) == 0.0
+    # Any positive height is allowed; no tolerance applies.
+    assert geo.circle_cylinder_volume(1.0, 1e-9) == pytest.approx(math.pi * 1e-9)
 
 
 @pytest.mark.parametrize("height", [0.0, -1.0, math.nan, math.inf, -math.inf])
@@ -216,6 +204,18 @@ def test_angle_between_directions_recovers_tiny_difference(mode_b, flip):
     assert result == pytest.approx(gap, abs=1e-12)
 
 
+@pytest.mark.parametrize("mode_b", [_AZ, _ANG], ids=["same-mode", "mixed-mode"])
+def test_angle_between_directions_near_perpendicular(mode_b):
+    # sin is flat here, so arcsin(|cross|) would report exactly pi/2.
+    gap = 1e-9
+    bearing = 1.0 + math.pi / 2 - gap
+    stored = bearing if mode_b is _AZ else math.pi / 2 - bearing
+    result = geo.angle_between_directions(
+        _ray("ry_a", "o", 1.0, _AZ), _ray("ry_b", "o", stored, mode_b)
+    )
+    assert math.pi / 2 - result == pytest.approx(gap, abs=1e-12)
+
+
 def test_angle_between_directions_accepts_every_bearing_type_and_ignores_elevation():
     common = {"name": "n", **_elevated_kwargs(0.25)}
     line = Line(id="ln", point_a_id="a", point_b_id="b", **common)
@@ -261,7 +261,7 @@ def test_angle_between_directions_rejects_non_finite_direction(position, bad):
 )
 def test_area_of_small_polygon_at_large_utm_coordinates(width, depth, tolerance, order):
     # A shoelace on raw coordinates cancels products near 8e12 (spaced about
-    # 2e-3 apart): it gave 0.127 for the first case and 0, falsely degenerate,
+    # 1e-3 apart): it gave 0.127 for the first case and 0, falsely degenerate,
     # for the second.
     east, north = 833978.7, 9300000.3
     corners = (

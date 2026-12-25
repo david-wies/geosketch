@@ -120,7 +120,7 @@ class ElevatedObject(GeoObject):
 
 The `GeoObject.__post_init__` guard message must be updated to reference the 10 concrete types.
 
-`common.py` also defines `ObjectType`, the `Literal` of the ten `type` names in §3.1, and annotates `GeoObject.type` with it. Pyright then rejects a misspelt name in an assignment, an argument, a comparison or a `match` pattern. It does not flag one misspelt name in an inline `in (...)` tuple that also holds a valid name, so annotate such a tuple with `ObjectType`.
+`common.py` also defines `ObjectType`, the `Literal` of the ten `type` names in §3.1, and annotates `GeoObject.type` with it. Pyright then rejects a misspelt name in an assignment, an argument, a comparison or a simple `match` pattern. It misses some inline `in` collections and nested or-patterns, so annotate a collection of names with `ObjectType`, and test each name of an or-pattern.
 
 ### 3.3 `geometry/models/point.py`
 

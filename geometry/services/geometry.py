@@ -433,7 +433,8 @@ def convex_hull(polygon: Polygon, points: Mapping[str, Point], new_id: str) -> P
         the error, because a hull over a degenerate polygon is undefined. The
         polygon-creation path already rejects degenerate polygons
         (:func:`geometry.services.validation.validate_polygon_non_degenerate`),
-        so a well-formed source polygon never triggers this.
+        so expect this only after a point move, or for a polygon that
+        :func:`convex_hull_3d` produced.
     """
     coords = _polygon_coords(polygon, points)
     if not np.all(np.isfinite(coords)):

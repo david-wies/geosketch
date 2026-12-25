@@ -50,6 +50,15 @@ def poly(pid: str, point_ids: Sequence[str], name: str = "poly") -> Polygon:
     )
 
 
+def ring(
+    coords: Sequence[tuple[float, float]], altitudes: Sequence[float] | None = None
+) -> tuple[dict[str, Point], Polygon]:
+    """Points and a Polygon visiting ``coords`` in the given order."""
+    heights = altitudes or [0.0] * len(coords)
+    pts = {f"m{i}": pt(f"m{i}", e, n, z) for i, ((e, n), z) in enumerate(zip(coords, heights))}
+    return pts, poly("pg_m", list(pts))
+
+
 def elevated_kwargs(direction: float = 0.0, mode: DirectionMode = DirectionMode.AZIMUTH) -> dict:
     """Common envelope + direction kwargs shared by the elevated-object builders."""
     return {

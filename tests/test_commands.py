@@ -52,6 +52,7 @@ from geometry.models import (
     DirectionUnits,
     GeoObject,
     Line,
+    ObjectType,
     Point,
     Polygon,
     Ray,
@@ -59,7 +60,6 @@ from geometry.models import (
     Tangent,
     Vector,
 )
-from geometry.models.common import ObjectType
 from geometry.services.commands import (
     MAX_HISTORY,
     REFERENCE_FIELDS,

@@ -71,7 +71,7 @@ Validation that a tangent point lies on its circle uses `|distance(point, center
 
 The thickness rule catches nearly collinear vertices, which the area rule misses. UTM coordinates are stored to about 1e-9 m, so points on one line enclose a small area that grows with their spacing.
 
-Moving a point does not re-check the polygons that use it, and the facet polygons of a 3D convex hull are exempt, so a saved project may contain polygons that fail these rules.
+Moving a point does not re-check the polygons that use it, and the polygons a 3D convex hull produces (its facets, or the single polygon of a flat hull) are exempt, so a saved project may contain polygons that fail these rules.
 
 ### Object Identity
 
@@ -681,7 +681,7 @@ Measurement tools compute scalar properties of existing objects. They are read-o
 **Input**: Two direction-bearing objects (any combination of Line, Ray, Vector, Tangent)\
 **Output**: Float, displayed in both radians and degrees, range `[0, π/2]` (unsigned angle between the lines they define)\
 **Formula**: `θ = arccos(|cos(d₁ − d₂)|)` where `d₁`, `d₂` are the horizontal directions in radians, both converted to the same convention (azimuth or angle). Using the absolute value collapses the 180°-supplementary pair so a line and its 180°-flipped twin measure as 0, not π.\
-**Description**: The unsigned acute/obtuse angle between two oriented objects, treating each as the infinite line it lies on. Parallel directions return 0; perpendicular returns π/2. Both `direction_mode` settings are normalized to radians before comparison, so the result is convention-independent.
+**Description**: The unsigned angle between two oriented objects, treating each as the infinite line it lies on. Parallel directions return 0; perpendicular returns π/2. Both directions are converted to one convention before comparison, so the result does not depend on `direction_mode`.
 
 ### Angle at Vertex (Three-Point Azimuth & Elevation)
 
@@ -814,7 +814,7 @@ ______________________________________________________________________
 - `Select Points` tab allows multi-select of existing points with selection order visible.
 - `Enter Vertices` tab shows a dynamic vertex table with a row count spinner and scroll behavior. The tab also exposes the same `Use reference point` checkbox + combobox pair used by the import dialogs; when active, each row's `easting`/`northing` is interpreted as a delta from the selected reference point. The reusable subcomponent is the single source of truth — point text import, polygon file import, and this tab share it.
 - Vertex rows include easting, northing, and optional labels.
-- Polygon validation checks for minimum vertex count and self-intersection before creation.
+- Polygon validation checks for minimum vertex count, degeneracy and self-intersection before creation.
 
 ### Interaction Behavior
 
@@ -1191,7 +1191,7 @@ ______________________________________________________________________
 - User can modify object properties: name, color, alpha, visibility
 - Modifying a point position (easting, northing) updates all dependent objects (direction calculations, distances, etc.)
 - Modifying an object opens the same form dialog used to add that object type, with all fields pre-filled using the object's current properties
-- Modifying a polygon's point list reorders CCW, validates that the polygon is simple, and updates the convexity flag
+- Modifying a polygon's point list reorders CCW, validates that the polygon is non-degenerate and simple, and updates the convexity flag
 
 ### Reference Integrity
 
@@ -1259,6 +1259,7 @@ ______________________________________________________________________
 | Name | Non-empty string, max 100 characters |
 | Point selection | Must select valid, existing point |
 | Polygon vertex count | Minimum 3 points required |
+| Polygon degeneracy | Area and thickness must reach their tolerances (see Numerical Tolerances) |
 | Polygon simplicity | Polygon must be simple (no self intersections) |
 | Tangent point | Must be on or near circle circumference (within tolerance) |
 | Alpha | Must be float between 0.0 and 1.0 |

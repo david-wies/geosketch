@@ -39,6 +39,7 @@ from geometry.services import validation as val
 from geometry.utils.constants import EPS_ANGLE, EPS_AREA, EPS_DISTANCE, EPS_VOLUME
 from tests.builders import poly as _poly
 from tests.builders import pt as _pt
+from tests.builders import ring as _ring
 
 # ---------------------------------------------------------------------------
 # builders
@@ -123,8 +124,7 @@ def test_polygon_non_degenerate_rejects_non_finite_coord(bad):
 
 def _right_triangle(leg_e: float, leg_n: float) -> tuple[dict[str, Point], Polygon]:
     """Right triangle at the origin: area ``leg_e * leg_n / 2``."""
-    pts = {"t0": _pt("t0", 0, 0), "t1": _pt("t1", leg_e, 0), "t2": _pt("t2", 0, leg_n)}
-    return pts, _poly("pg_t", tuple(pts))
+    return _ring(((0, 0), (leg_e, 0), (0, leg_n)))
 
 
 # A power of two, so the areas below are exact. It is short enough that a triangle
@@ -147,24 +147,28 @@ def test_polygon_non_degenerate_area_just_below_tolerance_rejects():
 
 @pytest.mark.parametrize("length", [1.0, 1e4])
 @pytest.mark.parametrize("bearing", [0.0, 45.0, 90.0])
-def test_polygon_non_degenerate_thickness_boundary(length, bearing):
-    # The sliver's long side lies at ``bearing`` degrees from East, so the rule
-    # must use the box diagonal and not one of its sides or their sum. All areas
-    # are far above EPS_AREA, so only the thickness rule can reject.
+@pytest.mark.parametrize("start", [0, 1, 2])
+def test_polygon_non_degenerate_thickness_boundary(length, bearing, start):
+    # The sliver's long side lies at ``bearing`` degrees from East and is listed
+    # first only for ``start`` 0, so the rule must use the diagonal of the box
+    # around all vertices. All areas are far above EPS_AREA, so only the
+    # thickness rule can reject.
     cos, sin = math.cos(math.radians(bearing)), math.sin(math.radians(bearing))
 
-    def sliver(height: float) -> tuple[Polygon, dict[str, Point]]:
+    def sliver(height: float) -> tuple[dict[str, Point], Polygon]:
         mid = length / 2
-        pts = {
-            "t0": _pt("t0", 0, 0),
-            "t1": _pt("t1", length * cos, length * sin),
-            "t2": _pt("t2", mid * cos - height * sin, mid * sin + height * cos),
-        }
-        return _poly("pg_t", tuple(pts)), pts
+        corners = [
+            (0.0, 0.0),
+            (length * cos, length * sin),
+            (mid * cos - height * sin, mid * sin + height * cos),
+        ]
+        return _ring(corners[start:] + corners[:start])
 
-    val.validate_polygon_non_degenerate(*sliver(1.001 * EPS_DISTANCE))
+    pts, poly = sliver(1.001 * EPS_DISTANCE)
+    val.validate_polygon_non_degenerate(poly, pts)
+    pts, poly = sliver(0.999 * EPS_DISTANCE)
     with pytest.raises(ValueError, match="degenerate.*thickness"):
-        val.validate_polygon_non_degenerate(*sliver(0.999 * EPS_DISTANCE))
+        val.validate_polygon_non_degenerate(poly, pts)
 
 
 def test_polygon_non_degenerate_thickness_at_tolerance_passes():
@@ -185,8 +189,7 @@ def test_polygon_non_degenerate_thickness_at_tolerance_passes():
 def test_polygon_non_degenerate_rejects_collinear_decimals_at_utm_scale(corners):
     # Collinear in decimal, but float64 cannot store the coordinates exactly, so
     # the stored triangle has an area above EPS_AREA. Its thickness is about 1e-10 m.
-    pts = {f"u{i}": _pt(f"u{i}", e, n) for i, (e, n) in enumerate(corners)}
-    poly = _poly("pg_u", tuple(pts))
+    pts, poly = _ring(corners)
     assert abs(geo.signed_area(poly, pts)) > EPS_AREA
     with pytest.raises(ValueError, match="degenerate.*thickness"):
         val.validate_polygon_non_degenerate(poly, pts)
@@ -195,9 +198,15 @@ def test_polygon_non_degenerate_rejects_collinear_decimals_at_utm_scale(corners)
 @pytest.mark.parametrize(("width", "depth"), [(0.01, 0.01), (1000.0, 0.001)])
 def test_polygon_non_degenerate_accepts_small_and_narrow_at_utm_scale(width, depth):
     east, north = 833978.7, 9300000.3
-    corners = ((0.0, 0.0), (width, 0.0), (width, depth), (0.0, depth))
-    pts = {f"n{i}": _pt(f"n{i}", east + e, north + n) for i, (e, n) in enumerate(corners)}
-    val.validate_polygon_non_degenerate(_poly("pg_n", tuple(pts)), pts)
+    pts, poly = _ring(
+        (
+            (east, north),
+            (east + width, north),
+            (east + width, north + depth),
+            (east, north + depth),
+        )
+    )
+    val.validate_polygon_non_degenerate(poly, pts)
 
 
 # ---------------------------------------------------------------------------

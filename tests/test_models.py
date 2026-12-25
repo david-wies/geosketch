@@ -31,6 +31,7 @@ from geometry.models import (
     ElevatedObject,
     GeoObject,
     Line,
+    ObjectType,
     Point,
     Polygon,
     Ray,
@@ -38,7 +39,6 @@ from geometry.models import (
     Tangent,
     Vector,
 )
-from geometry.models.common import ObjectType
 from geometry.utils.constants import EPS_ANGLE, EPS_DISTANCE
 
 SUBCLASS_TYPES = [
