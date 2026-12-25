@@ -28,9 +28,11 @@ target-version = "py314"
 extend-exclude = [".claude", ".github", "spec", "docs"]
 
 [tool.ruff.lint]
+# E, W, F, I, UP: pycodestyle, pyflakes, import order and modern syntax. Named
+# here so the gate does not depend on ruff's default rule set.
 # PLC0415: imports belong at the top of the file, never inside a function.
 # PTH: use pathlib.Path instead of os.path, os.remove or open(str).
-extend-select = ["PLC0415", "PTH"]
+extend-select = ["E", "W", "F", "I", "UP", "PLC0415", "PTH"]
 
 [tool.pylint.main]
 ignore-paths = ["spec", ".claude", ".github", ".venv"]
@@ -73,3 +75,14 @@ typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["geometry"]
+
+[tool.coverage.report]
+# Applies to `pytest --cov`, which the gate runs; plain `pytest` skips it, so a
+# single test file can still be run on its own. Coverage was 97% when this was
+# added.
+fail_under = 95
+show_missing = true
+skip_covered = true

@@ -9,7 +9,7 @@
 
 ## Test plan
 
-- [ ] Ran `./scripts/check.sh` — all five CI checks (ruff check, ruff format, pylint, pyright, pytest) pass locally
+- [ ] Ran `./scripts/check.sh` — all six CI checks (ruff check, ruff format, pylint, yamllint, pyright, pytest with coverage) pass locally
 - [ ] `git add`-ed any new files before running the gate (pylint/CI only sees tracked files)
 - [ ] Manually verified the feature / fix on the canvas
 

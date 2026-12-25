@@ -25,7 +25,9 @@ updates:
           - "pylint"
           - "pyright"
           - "pytest"
+          - "pytest-cov"
           - "flake8"
+          - "yamllint"
 
   # GitHub Actions — keeps the SHA-pinned action refs current.
   - package-ecosystem: "github-actions"

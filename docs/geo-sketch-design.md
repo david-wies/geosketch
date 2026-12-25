@@ -102,7 +102,7 @@ tests/                  ← pytest suite
 main.py                 ← thin shim for `python main.py` during development only
 pyproject.toml
 requirements.txt        ← numpy, matplotlib, shapely, scipy
-requirements-dev.txt    ← adds ruff, pytest, flake8, pylint, pyright
+requirements-dev.txt    ← adds ruff, pytest, pytest-cov, flake8, pylint, pyright, yamllint
 ```
 
 > **Entry-point note**: `pyproject.toml` declares `geosketch = "geometry.__main__:main"`, so the real entry point is `geometry/__main__.py`. The root `main.py` is a convenience shim (`from geometry.__main__ import main; main()`) for running with `python main.py` during development. Do not move startup logic into `main.py`.
@@ -555,15 +555,7 @@ shapely>=2.0
 scipy>=1.13
 ```
 
-`requirements-dev.txt`:
-```
--r requirements.txt
-ruff>=0.6
-pytest>=8.0
-flake8>=7.0
-pylint>=4.0
-pyright>=1.1.414
-```
+`requirements-dev.txt` adds the development tools; see the file for the current versions.
 
 ### Packaging
 
