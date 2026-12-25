@@ -320,7 +320,8 @@ ______________________________________________________________________
 | Ball tangent point on sphere | `abs(distance_3d(pt, center) - radius) < EPS_DISTANCE` | `1e-6` m |
 | Ball tangent perpendicular to radius | `abs(np.dot(dir_unit, rad_unit)) < EPS_ANGLE` | `1e-9` rad |
 | Lines parallel | `abs(np.cross(d1, d2)) < EPS_ANGLE` | `1e-9` rad |
-| Polygon non-degenerate | `abs(signed_area) >= EPS_AREA` | `1e-9` m² |
+| Polygon area | `abs(signed_area) >= EPS_AREA` | `1e-9` m² |
+| Polygon thickness | `2 * abs(signed_area) / bbox_diagonal >= EPS_DISTANCE` | `1e-6` m |
 | Polygon simple | `shapely.is_simple(shapely.Polygon(coords))` | GEOS |
 | Parametric clipping | segment `t ∈ [EPS_PARAM, 1 - EPS_PARAM]` | `1e-9` |
 | Cylinder axis elevation | `axis_elevation > 0` (0 = degenerate flat disk, rejected) | strict |

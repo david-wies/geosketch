@@ -1221,7 +1221,7 @@ class ModifyPolygonVerticesCommand:
     2. checked that every new vertex id resolves to a live ``Point`` (a missing
        id or a non-Point id is rejected up front rather than leaking a
        ``KeyError``/``AttributeError`` out of the geometry validators);
-    3. rejected if degenerate (``|signed_area| < EPS_AREA``);
+    3. rejected if degenerate (area or thickness below tolerance);
     4. reordered to CCW — if the signed area is negative (CW) the vertex tuple
        is reversed, since a positive signed area is CCW;
     5. validated for simplicity (no self-intersection) on the final, reordered

@@ -332,8 +332,8 @@ def signed_area(polygon: Polygon, points: Mapping[str, Point]) -> np.float64:
     Computed as ``0.5 * (e · roll(n, -1) - n · roll(e, -1))``. The sign
     encodes winding order — positive for counter-clockwise vertices — and is
     what the polygon-creation path uses to decide whether to reverse the
-    boundary. The magnitude is the polygon's area; ``abs(signed_area(...))``
-    compared against ``EPS_AREA`` is the degeneracy test.
+    boundary. The magnitude is the polygon's area, which the degeneracy test in
+    :func:`geometry.services.validation.validate_polygon_non_degenerate` uses.
 
     Returns
     -------
@@ -430,8 +430,8 @@ def convex_hull(polygon: Polygon, points: Mapping[str, Point], new_id: str) -> P
         functions — which degrade to ``None``/``inf``/``[]`` — this propagates
         the error, because a hull over a degenerate polygon is undefined. The
         polygon-creation path already rejects degenerate polygons
-        (``|signed_area| < EPS_AREA``), so a well-formed source polygon never
-        triggers this.
+        (:func:`geometry.services.validation.validate_polygon_non_degenerate`),
+        so a well-formed source polygon never triggers this.
     """
     coords = _polygon_coords(polygon, points)
     if not np.all(np.isfinite(coords)):

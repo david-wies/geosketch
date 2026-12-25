@@ -30,9 +30,9 @@ All floating-point comparisons use named constants from this module. No service 
 
 | Constant | Value | Unit | Use |
 | -- | -- | -- | -- |
-| `EPS_DISTANCE` | `1e-6` | m | Point-on-circle, segment-coincident, polygon-touch |
+| `EPS_DISTANCE` | `1e-6` | m | Point-on-circle, segment-coincident, polygon-touch, polygon thickness |
 | `EPS_ANGLE` | `1e-9` | rad | Parallelism (cross-product zero test), convexity |
-| `EPS_AREA` | `1e-9` | m² | Signed-area sign check, polygon degeneracy |
+| `EPS_AREA` | `1e-9` | m² | Smallest polygon area |
 | `EPS_VOLUME` | `1e-9` | m³ | Solid degeneracy: `\|volume\| < EPS_VOLUME` rejects (3D analog of `EPS_AREA`) |
 | `EPS_PARAM` | `1e-9` | dimensionless | Parametric `t` clipping on segment intersection |
 | `EPS_ALTITUDE` | `1e-6` | m | Slice-plane membership: `\|aE+bN+cZ−d\| ≤ EPS_ALTITUDE + slab_thickness` when normal is unit-length |
@@ -687,7 +687,11 @@ Currently a license-headed stub. Full implementation:
 def validate_polygon_non_degenerate(
     polygon: Polygon, points: Mapping[str, Point]
 ) -> None:
-    """Raise ValueError if |signed_area| < EPS_AREA."""
+    """Raise ValueError if the polygon is too small or too thin.
+
+    Too small: |signed_area| < EPS_AREA.
+    Too thin: 2 * |signed_area| / bounding-box diagonal < EPS_DISTANCE.
+    """
 
 def validate_polygon_simple(
     polygon: Polygon, points: Mapping[str, Point]
