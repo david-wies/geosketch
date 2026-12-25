@@ -18,6 +18,7 @@ import ast
 import dataclasses
 import math
 import pathlib
+from typing import get_args
 
 import pytest
 
@@ -30,6 +31,7 @@ from geometry.models import (
     ElevatedObject,
     GeoObject,
     Line,
+    ObjectType,
     Point,
     Polygon,
     Ray,
@@ -101,6 +103,11 @@ def test_point_instantiation():
     assert pt.color == "#ff0000"
 
 
+def test_object_type_literal_matches_concrete_class_types():
+    # test_type_not_in_init checks the names in SUBCLASS_TYPES against the classes.
+    assert sorted(get_args(ObjectType)) == sorted(name for _, name in SUBCLASS_TYPES)
+
+
 @pytest.mark.parametrize(("cls", "expected_type"), SUBCLASS_TYPES)
 def test_type_not_in_init(cls, expected_type):
     init_field_names = [f.name for f in dataclasses.fields(cls) if f.init]
@@ -116,7 +123,7 @@ def test_subclass_inherits_geo_object(cls, _):
 
 def test_geo_object_direct_instantiation_rejected():
     with pytest.raises(TypeError, match="abstract base class"):
-        GeoObject(id="x_001", name="X", type="bogus", alpha=1.0, visibility=True)
+        GeoObject(id="x_001", name="X", type="bogus", alpha=1.0, visibility=True)  # pyright: ignore[reportArgumentType]
 
 
 def test_type_is_read_only_post_construction():
@@ -203,7 +210,7 @@ def test_elevated_object_direct_instantiation_rejected():
         ElevatedObject(
             id="x_001",
             name="X",
-            type="bogus",
+            type="bogus",  # pyright: ignore[reportArgumentType]
             alpha=1.0,
             visibility=True,
             direction=0.0,

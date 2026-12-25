@@ -219,7 +219,7 @@ ______________________________________________________________________
 class GeoObject:
     id: str
     name: str
-    type: str          # "point", "line", etc.
+    type: ObjectType   # Literal of the ten names: "point", "line", etc.
     alpha: float       # [0.0, 1.0]
     visibility: bool
 ```
@@ -265,7 +265,7 @@ Model objects are mutable dataclasses (allows in-place undo). Commands snapshot 
 
 In particular, `Polygon.point_ids` is a plain mutable `list[str]`. It must only be modified by `ModifyPolygonVerticesCommand`; nothing else should append, remove, or reorder elements directly. The `Polygon` constructor defensively copies the supplied list (`self.point_ids = list(self.point_ids)`), so two polygons constructed from the same source list never share storage — undo snapshots and command-time mutations therefore cannot leak across polygons.
 
-`dataclasses.replace()` caveat for command authors: `replace(some_point, easting=5.0)` works as expected, but `replace(some_point, type="other")` raises `TypeError` because every concrete subclass declares `type` as `init=False`. This is correct behaviour — `type` is a *construction-time* invariant, pinned by each subclass's `field(init=False, default=...)`. Note that the dataclass is not frozen, so a raw `obj.type = "other"` assignment is still legal at the Python level; nothing in the runtime guards against it. Treat `type` as read-only by convention (the command layer never writes to it), and prefer subclass identity (`isinstance(obj, Point)`) over `obj.type` when the difference matters in code that has to defend itself.
+`dataclasses.replace()` caveat for command authors: `replace(some_point, easting=5.0)` works as expected, but `replace(some_point, type="other")` raises `TypeError` because every concrete subclass declares `type` as `init=False`. This is correct behaviour — `type` is a *construction-time* invariant, pinned by each subclass's `field(init=False, default=...)`. A raw `obj.type = "other"` assignment also fails: `GeoObject.__setattr__` raises `AttributeError` for `type` and `id` after construction. Prefer subclass identity (`isinstance(obj, Point)`) over `obj.type` when the difference matters in code that has to defend itself.
 
 `Line.direction` is authoritative only for UI round-trip (preserving the user's authoring convention). The geometric direction of a `Line` segment is fully determined by `point_a_id` and `point_b_id` coordinates and must be (re)computed from them — moving either endpoint via `MovePointCommand` would otherwise leave the stored `direction` stale. The cascading-update rule (point-move-recompute via `dep_graph`) is responsible for re-recording `Line.direction` whenever an endpoint moves; `Ray`, `Vector`, and `Tangent` do not have this concern because their `direction` is a primary input, not a derived value.
 
@@ -321,7 +321,8 @@ ______________________________________________________________________
 | Ball tangent point on sphere | `abs(distance_3d(pt, center) - radius) < EPS_DISTANCE` | `1e-6` m |
 | Ball tangent perpendicular to radius | `abs(np.dot(dir_unit, rad_unit)) < EPS_ANGLE` | `1e-9` rad |
 | Lines parallel | `abs(np.cross(d1, d2)) < EPS_ANGLE` | `1e-9` rad |
-| Polygon non-degenerate | `abs(signed_area) >= EPS_AREA` | `1e-9` m² |
+| Polygon area | `abs(signed_area) >= EPS_AREA` | `1e-9` m² |
+| Polygon thickness | `2 * abs(signed_area) / bbox_diagonal >= EPS_DISTANCE` | `1e-6` m |
 | Polygon simple | `shapely.is_simple(shapely.Polygon(coords))` | GEOS |
 | Parametric clipping | segment `t ∈ [EPS_PARAM, 1 - EPS_PARAM]` | `1e-9` |
 | Cylinder axis elevation | `axis_elevation > 0` (0 = degenerate flat disk, rejected) | strict |
@@ -477,7 +478,7 @@ class Project:
 
     def execute(self, cmd: Command) -> None: ...   # do() + push history + mark dirty + fire events
     def select(self, obj_id: str | None) -> None: ...
-    def get_objects_of_type(self, type_name: str) -> list[GeoObject]: ...
+    def get_objects_of_type(self, type_name: ObjectType) -> list[GeoObject]: ...
 ```
 
 `Project` depends on `services/`, `persistence/`, `models/` and `utils/`. It does not import `tkinter` or `matplotlib`.
@@ -601,7 +602,7 @@ ______________________________________________________________________
 
 The package structure, entry point, CI gate, models, and the geometry, validation, dependency-graph and command services are in place. Active work proceeds in this order:
 
-1. Complete `services/geometry.py` — remaining operations: convex skull, `polygon_area`, `polygon_perimeter`, `angle_between_directions`, circle area and circumference, and polygon prism volume.
+1. Complete `services/geometry.py` — remaining: the convex skull (#111), and Solid measures for unequal layers and 3D hull Solids (#113).
 2. Implement `project.py`, `services/slice.py` and `services/render.py` with tests.
 3. Implement `persistence/` with round-trip tests — serializer, version policy (1.1), unknown-type passthrough.
 4. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.

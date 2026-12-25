@@ -34,47 +34,28 @@ from geometry.models.common import GeoObject
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.models.solid import Solid
+from geometry.services import geometry as geo
 from geometry.services import validation as val
 from geometry.utils.constants import EPS_ANGLE, EPS_AREA, EPS_DISTANCE, EPS_VOLUME
+from tests.builders import poly as _poly
+from tests.builders import pt as _pt
+from tests.builders import rectangle as _rectangle
+from tests.builders import ring as _ring
 
 # ---------------------------------------------------------------------------
 # builders
 # ---------------------------------------------------------------------------
 
 
-# A single ``_envelope`` collapses the five model builders below to one-line
-# constructor calls. This keeps them readable, removes the intra-file
-# repetition of the shared ``alpha``/``visibility``/colour fields, and (by
-# design) makes the builder call shapes structurally distinct from the
-# multi-line keyword blocks in ``test_geometry.py`` so pylint's duplicate-code
-# (R0801) check does not flag the two suites as overlapping.
+# ``_envelope`` holds the ``alpha``/``visibility``/name fields that the three
+# model builders below share.
 _LINE = "#000000"
 _FILL = "#cccccc"
 
 
-def _envelope(pid: str, name: str | None = None) -> dict[str, Any]:
+def _envelope(pid: str) -> dict[str, Any]:
     """Shared ``GeoObject`` envelope kwargs (id, name, alpha, visibility)."""
-    return {"id": pid, "name": name or pid, "alpha": 1.0, "visibility": True}
-
-
-def _pt(pid: str, easting: float, northing: float, altitude: float = 0.0) -> Point:
-    return Point(
-        **_envelope(pid),
-        easting=float(easting),
-        northing=float(northing),
-        altitude=float(altitude),
-        color=_LINE,
-    )
-
-
-def _poly(pid: str, point_ids: tuple[str, ...], name: str = "poly") -> Polygon:
-    return Polygon(
-        **_envelope(pid, name),
-        point_ids=point_ids,
-        is_convex=False,
-        line_color=_LINE,
-        fill_color=_FILL,
-    )
+    return {"id": pid, "name": pid, "alpha": 1.0, "visibility": True}
 
 
 def _circle(pid: str, center_id: str, radius: float) -> Circle:
@@ -142,29 +123,84 @@ def test_polygon_non_degenerate_rejects_non_finite_coord(bad):
         val.validate_polygon_non_degenerate(poly, pts)
 
 
-def test_polygon_non_degenerate_boundary_at_tolerance_passes():
-    # Thin triangle (0,0),(1,0),(0, 2*EPS_AREA): shoelace area == 1 * 2*EPS_AREA / 2
-    # == EPS_AREA exactly. The gate rejects |area| < EPS_AREA, so area == EPS_AREA
-    # passes — pinning the `<` (not `<=`) boundary against a future flip.
-    pts = {
-        "ta0": _pt("ta0", 0, 0),
-        "ta1": _pt("ta1", 1, 0),
-        "ta2": _pt("ta2", 0, 2 * EPS_AREA),
-    }
-    poly = _poly("pg_ta", ("ta0", "ta1", "ta2"))
+def _right_triangle(leg_e: float, leg_n: float) -> tuple[dict[str, Point], Polygon]:
+    """Right triangle at the origin: area ``leg_e * leg_n / 2``."""
+    return _ring(((0, 0), (leg_e, 0), (0, leg_n)))
+
+
+# A power of two, so the areas below are exact. It is short enough that a triangle
+# of area EPS_AREA is still thicker than EPS_DISTANCE, which isolates the area rule.
+_SHORT_LEG = 2.0**-10
+
+
+def test_polygon_non_degenerate_area_boundary_at_tolerance_passes():
+    # The gate rejects |area| < EPS_AREA, so area == EPS_AREA passes — pinning the
+    # `<` (not `<=`) boundary against a future flip.
+    pts, poly = _right_triangle(_SHORT_LEG, 2 * EPS_AREA / _SHORT_LEG)
     val.validate_polygon_non_degenerate(poly, pts)
 
 
-def test_polygon_non_degenerate_boundary_just_below_tolerance_rejects():
-    # Same construction at half the height: area == EPS_AREA / 2 < EPS_AREA rejects.
-    pts = {
-        "tb0": _pt("tb0", 0, 0),
-        "tb1": _pt("tb1", 1, 0),
-        "tb2": _pt("tb2", 0, EPS_AREA),
-    }
-    poly = _poly("pg_tb", ("tb0", "tb1", "tb2"))
-    with pytest.raises(ValueError, match="degenerate"):
+def test_polygon_non_degenerate_area_just_below_tolerance_rejects():
+    pts, poly = _right_triangle(_SHORT_LEG, 1.999 * EPS_AREA / _SHORT_LEG)
+    with pytest.raises(ValueError, match="degenerate.*area"):
         val.validate_polygon_non_degenerate(poly, pts)
+
+
+@pytest.mark.parametrize("length", [1.0, 1e4])
+@pytest.mark.parametrize("bearing", [0.0, 45.0, 90.0])
+@pytest.mark.parametrize("start", [0, 1, 2])
+def test_polygon_non_degenerate_thickness_boundary(length, bearing, start):
+    # The sliver's long side lies at ``bearing`` degrees from East and is listed
+    # first only for ``start`` 0, so the rule must use the diagonal of the box
+    # around all vertices. All areas are far above EPS_AREA, so only the
+    # thickness rule can reject.
+    cos, sin = math.cos(math.radians(bearing)), math.sin(math.radians(bearing))
+
+    def sliver(height: float) -> tuple[dict[str, Point], Polygon]:
+        mid = length / 2
+        corners = [
+            (0.0, 0.0),
+            (length * cos, length * sin),
+            (mid * cos - height * sin, mid * sin + height * cos),
+        ]
+        return _ring(corners[start:] + corners[:start])
+
+    pts, poly = sliver(1.001 * EPS_DISTANCE)
+    pts["far"] = _pt("far", 1e9, 1e9)  # not a vertex, so it must not widen the box
+    val.validate_polygon_non_degenerate(poly, pts)
+    pts, poly = sliver(0.999 * EPS_DISTANCE)
+    with pytest.raises(ValueError, match="degenerate.*thickness"):
+        val.validate_polygon_non_degenerate(poly, pts)
+
+
+def test_polygon_non_degenerate_thickness_at_tolerance_passes():
+    # A power-of-two leg makes the computed thickness exactly EPS_DISTANCE, which
+    # pins the `<` (not `<=`) boundary.
+    pts, poly = _right_triangle(2.0**14, EPS_DISTANCE)
+    val.validate_polygon_non_degenerate(poly, pts)
+
+
+@pytest.mark.parametrize(
+    "corners",
+    [
+        ((500000.1, 4000000.1), (500037.2, 4000041.41), (500111.4, 4000124.03)),
+        ((500000.1, 4000000.1), (503710.3, 4004131.4), (511130.7, 4012394.0)),
+    ],
+    ids=["100-m", "10-km"],
+)
+def test_polygon_non_degenerate_rejects_collinear_decimals_at_utm_scale(corners):
+    # Collinear in decimal, but float64 cannot store the coordinates exactly, so
+    # the stored triangle has an area above EPS_AREA. Its thickness is about 1e-10 m.
+    pts, poly = _ring(corners)
+    assert abs(geo.signed_area(poly, pts)) > EPS_AREA
+    with pytest.raises(ValueError, match="degenerate.*thickness"):
+        val.validate_polygon_non_degenerate(poly, pts)
+
+
+@pytest.mark.parametrize(("width", "depth"), [(0.01, 0.01), (1000.0, 0.001)])
+def test_polygon_non_degenerate_accepts_small_and_narrow_at_utm_scale(width, depth):
+    pts, poly = _ring(_rectangle(833978.7, 9300000.3, width, depth))
+    val.validate_polygon_non_degenerate(poly, pts)
 
 
 # ---------------------------------------------------------------------------

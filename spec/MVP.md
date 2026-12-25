@@ -55,14 +55,23 @@ All comparisons that involve floating-point geometry use named tolerances, not b
 
 | Name | Value | Use |
 | -- | -- | -- |
-| `EPS_DISTANCE` | `1e-6` m | "is point on circle", "are segments coincident", "do polygons touch" |
+| `EPS_DISTANCE` | `1e-6` m | "is point on circle", "are segments coincident", "do polygons touch", "is a polygon too thin" |
 | `EPS_ANGLE` | `1e-9` rad | "are lines parallel", "is cross product zero" |
-| `EPS_AREA` | `1e-9` m² | signed-area sign check for CCW reorder |
+| `EPS_AREA` | `1e-9` m² | smallest polygon area (see Polygon Degeneracy below) |
 | `EPS_PARAM` | `1e-9` | parametric `t` clipping for segment/line intersection |
 | `EPS_ALTITUDE` | `1e-6` m | slice-plane membership test: `\|aE + bN + cZ − d\| / sqrt(a² + b² + c²) ≤ EPS_ALTITUDE + slab_thickness`. For the three axis-aligned presets the denominator equals 1. For Custom mode the UI must pre-normalize the coefficients so `sqrt(a² + b² + c²) = 1` before constructing `SlicePlane`; otherwise the effective tolerance widens by the normal's magnitude and points further from the plane than intended are silently included. |
 | `EPS_VOLUME` | `1e-9` m³ | 3D degeneracy check for Solid volume, analogous to `EPS_AREA` for 2D polygons: `\|volume\| < EPS_VOLUME` rejects. Ball and Cylinder are gated on their radius and height instead. |
 
 Validation that a tangent point lies on its circle uses `|distance(point, center) - radius| < EPS_DISTANCE`. Parallel-line detection uses `|cross(d1, d2)| < EPS_ANGLE`.
+
+**Polygon Degeneracy**: when a polygon is created or imported, or its vertex list is edited, it is degenerate, and rejected, if either of these holds:
+
+- **Area**: `|signed_area| < EPS_AREA`.
+- **Thickness**: `2 · |signed_area| / diagonal < EPS_DISTANCE`, where `diagonal` is the diagonal of the polygon's (Easting, Northing) bounding box. For a thin triangle this is its height, and for a thin rectangle about twice its width.
+
+The thickness rule catches nearly collinear vertices, which the area rule misses. UTM coordinates are stored to about 1e-9 m, so points on one line enclose a small area that grows with their spacing.
+
+Moving a point does not re-check the polygons that use it, and the polygons a 3D convex hull produces (its facets, or the single polygon of a flat hull) are exempt, so a saved project may contain polygons that fail these rules.
 
 ### Object Identity
 
@@ -174,7 +183,7 @@ ______________________________________________________________________
   - `Vertex ordering` radio-button group with two options:
     - **Boundary order (default)**: trust the file's row order as the polygon's boundary traversal. Apply signed-area reverse only if needed to make it CCW. Works for any simple polygon, convex or concave.
     - **Sort (centroid + polar angle)**: treat the file as an unordered point set; sort vertices CCW by polar angle around their centroid. **Convex polygons only** — for concave inputs the result will be a different (convex-ish) shape than the user drew. If the centroid lies on or near a vertex (`< EPS_DISTANCE`), the sort is ambiguous and import is rejected with a message asking the user to switch to Boundary order.
-  - In both modes the resulting polygon is then validated for **simplicity** (no self-intersections via segment-segment tests over non-adjacent edges) and **non-degeneracy** (`|signed_area| ≥ EPS_AREA`). A failure rejects the import with a specific reason; no polygon is created.
+  - In both modes the resulting polygon is then validated for **simplicity** (no self-intersections via segment-segment tests over non-adjacent edges) and **non-degeneracy** (area and thickness, see Numerical Tolerances). A failure rejects the import with a specific reason; no polygon is created.
 - **Simple Polygon Validation**: Polygon must be simple (no self-intersections); the system verifies simplicity before approval using segment-segment intersection tests over all non-adjacent edge pairs.
 
 **File Import Format**:
@@ -192,7 +201,7 @@ Subsequent lines: easting northing (space-separated)
 
 **Automatic Calculations**:
 
-- Vertex ordering: the user's input order is preserved. The system computes the signed shoelace area; if it is negative (CW), the vertex list is **reversed in place**. Centroid-based angle sorting is **not** used — it mangles concave polygons. If `|signed_area| < EPS_AREA`, the polygon is degenerate and rejected.
+- Vertex ordering: the user's input order is preserved. The system computes the signed shoelace area; if it is negative (CW), the vertex list is **reversed in place**. Centroid-based angle sorting is **not** used — it mangles concave polygons. A polygon whose area or thickness is below tolerance is degenerate and rejected (see Numerical Tolerances).
 - Convexity: Cached on creation; uses cross-product method for all consecutive vertex triplets. Sign of every cross product must agree.
 
 ______________________________________________________________________
@@ -671,8 +680,8 @@ Measurement tools compute scalar properties of existing objects. They are read-o
 
 **Input**: Two direction-bearing objects (any combination of Line, Ray, Vector, Tangent)\
 **Output**: Float, displayed in both radians and degrees, range `[0, π/2]` (unsigned angle between the lines they define)\
-**Formula**: `θ = arccos(|cos(d₁ − d₂)|)` where `d₁`, `d₂` are the stored radian directions. Using the absolute value collapses the 180°-supplementary pair so a line and its 180°-flipped twin measure as 0, not π.\
-**Description**: The unsigned acute/obtuse angle between two oriented objects, treating each as the infinite line it lies on. Parallel directions return 0; perpendicular returns π/2. Both `direction_mode` settings are normalized to radians before comparison, so the result is convention-independent.
+**Formula**: `θ = arccos(|cos(d₁ − d₂)|)` where `d₁`, `d₂` are the horizontal directions in radians, both converted to the same convention (azimuth or angle). Using the absolute value collapses the 180°-supplementary pair so a line and its 180°-flipped twin measure as 0, not π.\
+**Description**: The unsigned angle between two oriented objects, treating each as the infinite line it lies on. Parallel directions return 0; perpendicular returns π/2. Both directions are converted to one convention before comparison, so the result does not depend on `direction_mode`.
 
 ### Angle at Vertex (Three-Point Azimuth & Elevation)
 
@@ -805,7 +814,7 @@ ______________________________________________________________________
 - `Select Points` tab allows multi-select of existing points with selection order visible.
 - `Enter Vertices` tab shows a dynamic vertex table with a row count spinner and scroll behavior. The tab also exposes the same `Use reference point` checkbox + combobox pair used by the import dialogs; when active, each row's `easting`/`northing` is interpreted as a delta from the selected reference point. The reusable subcomponent is the single source of truth — point text import, polygon file import, and this tab share it.
 - Vertex rows include easting, northing, and optional labels.
-- Polygon validation checks for minimum vertex count and self-intersection before creation.
+- Polygon validation checks for minimum vertex count, degeneracy and self-intersection before creation.
 
 ### Interaction Behavior
 
@@ -1026,7 +1035,7 @@ ______________________________________________________________________
 - **Boundary order**: rows are treated as a boundary traversal. Apply signed-area reverse if needed to canonicalize to CCW. This is the only path that supports concave polygons.
 - **Sort (centroid + polar angle)**: rows are treated as an unordered point set. Compute the centroid `(Σe / n, Σn / n)`, sort vertices by `atan2(n_i − n_c, e_i − e_c)` ascending, then reverse if needed to canonicalize to CCW. Result is always a simple polygon **only if the input is convex-positioned**; non-convex point sets will produce a different shape than the user may have intended, which is why this mode is opt-in.
 
-Both modes finish by validating: (1) `|signed_area| ≥ EPS_AREA`, (2) simplicity via segment-segment intersection tests on non-adjacent edges, (3) vertex count ≥ 3. Any failure rejects the import with the failing rule named in the error dialog.
+Both modes finish by validating: (1) non-degeneracy: area and thickness (see Numerical Tolerances), (2) simplicity via segment-segment intersection tests on non-adjacent edges, (3) vertex count ≥ 3. Any failure rejects the import with the failing rule named in the error dialog.
 
 **Example**:
 
@@ -1040,6 +1049,7 @@ Both modes finish by validating: (1) `|signed_area| ≥ EPS_AREA`, (2) simplicit
 **Error Handling**:
 
 - If vertex count < 3: Error (minimum polygon size)
+- If polygon is degenerate (area or thickness below tolerance): Error and import rejected
 - If polygon is not simple (self-intersecting): Error and import rejected
 - If line cannot be parsed as valid floats: Error with line number
 - Imported polygon automatically ordered CCW
@@ -1182,7 +1192,7 @@ ______________________________________________________________________
 - User can modify object properties: name, color, alpha, visibility
 - Modifying a point position (easting, northing) updates all dependent objects (direction calculations, distances, etc.)
 - Modifying an object opens the same form dialog used to add that object type, with all fields pre-filled using the object's current properties
-- Modifying a polygon's point list reorders CCW, validates that the polygon is simple, and updates the convexity flag
+- Modifying a polygon's point list reorders CCW, validates that the polygon is non-degenerate and simple, and updates the convexity flag
 
 ### Reference Integrity
 
@@ -1250,6 +1260,7 @@ ______________________________________________________________________
 | Name | Non-empty string, max 100 characters |
 | Point selection | Must select valid, existing point |
 | Polygon vertex count | Minimum 3 points required |
+| Polygon degeneracy | Area and thickness must reach their tolerances (see Numerical Tolerances) |
 | Polygon simplicity | Polygon must be simple (no self intersections) |
 | Tangent point | Must be on or near circle circumference (within tolerance) |
 | Alpha | Must be float between 0.0 and 1.0 |

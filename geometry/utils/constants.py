@@ -27,14 +27,15 @@ Constants
 ---------
 EPS_DISTANCE : float
     1e-6 m. Used for "is point on circle?", "are segments coincident?",
-    "do polygons touch?", and similar metric comparisons. Matches the
-    precision of typical UTM surveying inputs.
+    "do polygons touch?", "is a polygon too thin?", and similar metric
+    comparisons. Matches the precision of typical UTM surveying inputs.
 EPS_ANGLE : float
     1e-9 rad. Used for "are lines parallel?" (zero-cross-product) and
     other angular tolerance checks where radians are the natural unit.
 EPS_AREA : float
-    1e-9 m**2. Used for the signed-area sign check that decides whether
-    a polygon is degenerate (``|signed_area| < EPS_AREA`` rejects).
+    1e-9 m**2. Smallest polygon area: ``|signed_area| < EPS_AREA`` rejects.
+    Nearly collinear polygons are caught separately, by thickness against
+    EPS_DISTANCE.
 EPS_PARAM : float
     1e-9. Used for parametric ``t`` clipping on segment/line intersection
     where the parameter is dimensionless and lives roughly in [0, 1].

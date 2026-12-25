@@ -37,9 +37,10 @@ Conventions
 * Every numeric tolerance is imported by name from
   :mod:`geometry.utils.constants` (``EPS_AREA``, ``EPS_DISTANCE``,
   ``EPS_ANGLE``, ``EPS_VOLUME``); this module inlines no bare literal.
-* Geometry is never re-derived here. Polygon signed area comes from
+* No formula of the geometry service is re-derived here. Polygon signed area comes from
   :func:`geometry.signed_area` and 3-D distance from
-  :func:`geometry.distance`, so a single source owns each formula.
+  :func:`geometry.distance`, so a single source owns each formula. Polygon
+  thickness is computed here because only the degeneracy rule uses it.
 * Circle tangency is a **2-D** (horizontal ``(easting, northing)``) test
   because a circle is planar; ball tangency is a **3-D** test because a ball
   is a sphere. The two must not be conflated.
@@ -65,11 +66,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from typing import Final
 
 import numpy as np
 import shapely
 
-from geometry.models.common import GeoObject
+from geometry.models.common import GeoObject, ObjectType
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.services import geometry as geo
@@ -89,6 +91,9 @@ __all__ = [
     "validate_solid_layers",
     "validate_solid_non_degenerate",
 ]
+
+# Annotated because pyright does not flag one misspelt name in an inline tuple.
+_SOLID_LAYER_TYPES: Final[tuple[ObjectType, ...]] = ("polygon", "point")
 
 
 # ---------------------------------------------------------------------------
@@ -135,12 +140,24 @@ def _require_finite_coords(point: Point, *fields: str) -> None:
 
 
 def validate_polygon_non_degenerate(polygon: Polygon, points: Mapping[str, Point]) -> None:
-    """Reject a polygon whose signed area is below the degeneracy tolerance.
+    """Reject a polygon that is too small or too thin to enclose a region.
 
-    A polygon with ``|signed_area| < EPS_AREA`` encloses no meaningful region
-    (collinear vertices, a zero-width sliver, or coincident points) and cannot
-    be rendered, filled, or measured, so it is rejected before creation. The
-    area is taken from :func:`geometry.signed_area` so the shoelace formula
+    Such a polygon (collinear vertices, a zero-width sliver, or coincident
+    points) cannot be rendered, filled, or measured, so it is rejected before
+    creation. Two rules apply:
+
+    * **Area** — ``|signed_area| < EPS_AREA`` rejects.
+    * **Thickness** — ``2·|signed_area| / diagonal < EPS_DISTANCE`` rejects,
+      where ``diagonal`` is that of the ``(easting, northing)`` bounding box.
+      For a thin triangle this is its height; for a thin rectangle it is about
+      twice the width.
+
+    Area alone cannot detect collinear vertices. UTM coordinates are stored to
+    about 1e-9 m, so points on one line enclose a small area that grows with
+    their spacing and passes ``EPS_AREA`` within 100 m. Their thickness stays
+    near 1e-9 m at any spacing.
+
+    The area is taken from :func:`geometry.signed_area` so the shoelace formula
     lives in exactly one place; only its magnitude matters here (winding is the
     creation path's concern, not validation's).
 
@@ -156,8 +173,8 @@ def validate_polygon_non_degenerate(polygon: Polygon, points: Mapping[str, Point
     ValueError
         If the signed area is non-finite (a ``nan`` / ``±inf`` coordinate on a
         vertex poisons the shoelace sum, and ``nan < EPS_AREA`` is ``False``, so
-        the degeneracy branch would be unreachable), or if
-        ``abs(signed_area) < EPS_AREA``.
+        the degeneracy branch would be unreachable), or if the area or the
+        thickness is below its tolerance.
     KeyError
         If a point ID in ``polygon.point_ids`` is absent from ``points`` (a
         programmer error under the documented precondition that
@@ -179,6 +196,16 @@ def validate_polygon_non_degenerate(polygon: Polygon, points: Mapping[str, Point
         raise ValueError(
             f"Polygon {polygon.id!r} is degenerate: |signed area| must be "
             f">= {EPS_AREA}; got {area!r}"
+        )
+    # The area is non-zero here, so the bounding box has a non-zero diagonal.
+    eastings = [points[pid].easting for pid in polygon.point_ids]
+    northings = [points[pid].northing for pid in polygon.point_ids]
+    diagonal = math.hypot(max(eastings) - min(eastings), max(northings) - min(northings))
+    thickness = 2.0 * area / diagonal
+    if thickness < EPS_DISTANCE:
+        raise ValueError(
+            f"Polygon {polygon.id!r} is degenerate: its vertices are nearly "
+            f"collinear; thickness must be >= {EPS_DISTANCE} m; got {thickness!r}"
         )
 
 
@@ -542,7 +569,7 @@ def validate_solid_layers(layers: Sequence[str], objects: Mapping[str, GeoObject
         obj = objects.get(layer_id)
         if obj is None:
             raise ValueError(f"Solid layer {layer_id!r} references a non-existent object")
-        if obj.type not in ("polygon", "point"):
+        if obj.type not in _SOLID_LAYER_TYPES:
             raise ValueError(
                 f"Solid layer {layer_id!r} must be a Polygon or Point; got type {obj.type!r}"
             )

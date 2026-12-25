@@ -15,7 +15,7 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
-from geometry.models.common import ElevatedObject
+from geometry.models.common import ElevatedObject, ObjectType
 from geometry.utils.constants import EPS_ANGLE
 
 _VALID_SHAPE_TYPES = frozenset({"circle", "ball"})
@@ -67,7 +67,7 @@ class Tangent(ElevatedObject):
     point_id: str
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="tangent")
+    type: ObjectType = field(init=False, default="tangent")
 
     def __post_init__(self) -> None:
         super().__post_init__()

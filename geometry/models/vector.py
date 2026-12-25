@@ -15,7 +15,7 @@
 import math
 from dataclasses import dataclass, field
 
-from geometry.models.common import ElevatedObject
+from geometry.models.common import ElevatedObject, ObjectType
 from geometry.utils.constants import EPS_DISTANCE
 
 
@@ -65,7 +65,7 @@ class Vector(ElevatedObject):
     endpoint_id: str | None
     line_color: str
     fill_color: str
-    type: str = field(init=False, default="vector")
+    type: ObjectType = field(init=False, default="vector")
 
     def __post_init__(self) -> None:
         super().__post_init__()

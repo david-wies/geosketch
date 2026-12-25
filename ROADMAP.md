@@ -1,12 +1,12 @@
 # GeoSketch Roadmap
 
-Snapshot: 2026-12-25, `main` at `db1a102`. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
+Snapshot: 2026-12-25, with #73, #81 and #109 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
 
 ## Where the project stands
 
-- **Built and tested:** models (10 types), utils, and the geometry, validation, dependency-graph and command services. All four gate checks pass, with 806 tests.
+- **Built and tested:** models (10 types), utils, and the geometry, validation, dependency-graph and command services. All nine gate checks pass.
 - **Not started:** `project.py`, `persistence/`, `services/render.py`, `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
-- **GitHub:** 60 open issues (8 epics, 52 work items), including eight created from this roadmap, 14 closed. No open PRs apart from this roadmap.
+- **GitHub:** 55 open issues (8 epics, 47 work items), 20 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
@@ -40,9 +40,9 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 | -- | -- | -- |
 | #106 Fix the wheel build | S | **Done.** Packages are declared explicitly and CI builds the wheel |
 | #107 Refresh `README.md` | S | **Done** |
-| Add the missing test for #81, then close it | S | Deleting the polygon behind a flat hull already removes the Solid, and undo restores it (checked by running it). Only a test is missing |
+| #81 Cascade delete with a duplicated layer ID | S | **Done.** The code already handled it; a test now covers delete, undo and redo |
 | Settle #82 | S | Rotated and reversed rings are now matched and tested. What remains is the documented limit for layers that turn 90° or more; move that to the Solid form (#68) |
-| Merge #79 into #80, #81 and #82 | S | It repeats them. Keep its one extra item, rejecting degenerate Solids, in #80 |
+| Merge #79 into #80 and #82 | S | It repeats them, and #81. Keep its one extra item, rejecting degenerate Solids, in #80 |
 
 ## M1: Headless core
 
@@ -50,12 +50,12 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 
 | Order | Issue | Size | Notes |
 | -- | -- | -- | -- |
-| 1 | #73 `Literal` type names | S | Do first; the serializer dispatches on these names |
+| 1 | #73 `Literal` type names | S | **Done** |
 | 2 | #108 Parent IDs on intersection points | M | Decision 1. #41 needs it, no model field exists, and it changes the JSON schema |
 | 3 | #12 Project coordinator | M | Everything after this depends on it |
 | 4 | #17 + #51 Serializer | L | One PR; #51 is a constraint on #17, not separate work |
 | 5 | #18 Schema versioning | M | Design the unknown-key storage together with #17. Must also keep unknown object *types* |
-| any | #109 2D scalar measurements | S | Polygon area and perimeter, circle area and circumference, angle between directions, prism and cylinder-by-height volume. Can go in alongside anything else |
+| any | #109 2D scalar measurements | S | **Done** |
 
 `project.py` may import `persistence/` (decided 2026-12-25), so `Project.load()` can call the serializer. `persistence/` still imports only `models/` and `utils/`: the serializer takes and returns plain `ProjectData`, never a `Project`, so there is no cycle.
 
@@ -104,7 +104,7 @@ Closes the 2D scope of epics #6 and #7.
 | 1 | #42 Distances | S | Simplest; sets the dialog pattern |
 | 2 | #41 Intersections | M | Uses the M1 parent IDs |
 | 3 | #40 Direction, convexity, 2D hull | M | 3D hull moves to M5 |
-| 4 | #43 Measurements | M | Includes prism and cylinder-by-height volume; needs #109 |
+| 4 | #43 Measurements | M | Includes prism and cylinder-by-height volume |
 | 5 | #111 Convex skull service, then its dialog in #40 | L | See Decision 2 |
 | 6 | #112 Settings storage | S | #8 and #39 need settings that survive a restart; nothing defines where they live |
 | 7 | #44 Options dialog | M | Tolerances are constants imported by name, so editing them has no effect until services read them from one place. See Decision 3 |
@@ -156,9 +156,6 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 ## Next pull requests
 
-1. #73, plus the missing #81 test.
-2. #108, after Decision 1.
-3. #12 Project coordinator.
-4. #17 + #51 serializer, designed together with #18.
-
-#109 can go in alongside any of these.
+1. #108, after Decision 1.
+2. #12 Project coordinator.
+3. #17 + #51 serializer, designed together with #18.
