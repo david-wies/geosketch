@@ -70,7 +70,7 @@ ______________________________________________________________________
 
 | Type | Base class | Key type-specific fields | `type` literal | Has `fill_color` rendered |
 | -- | -- | -- | -- | -- |
-| Point | `GeoObject` | `easting`, `northing`, `altitude`, `color` | `"point"` | N/A (single `color`) |
+| Point | `GeoObject` | `easting`, `northing`, `color`, `altitude`, `parent_ids` | `"point"` | N/A (single `color`) |
 | Line | `ElevatedObject` | `point_a_id`, `point_b_id`, `line_color`, `fill_color` | `"line"` | No |
 | Polygon | `GeoObject` | `point_ids`, `is_convex`, `line_color`, `fill_color` | `"polygon"` | Yes |
 | Ray | `ElevatedObject` | `origin_id`, `line_color`, `fill_color` | `"ray"` | No |
@@ -124,19 +124,20 @@ The `GeoObject.__post_init__` guard message must be updated to reference the 10 
 
 ### 3.3 `geometry/models/point.py`
 
-**Δ from current**: add a required `altitude: float` field (no constructor default, matching every other model field).
-
 ```python
 @dataclass
 class Point(GeoObject):
     easting: float
     northing: float
-    altitude: float
     color: str
+    altitude: float = 0.0
+    parent_ids: tuple[str, str] | None = None
     type: ObjectType = field(init=False, default="point")
 ```
 
-Field order follows the spec (`easting`, `northing`, `altitude`, `color`). All four are required; the only defaulted field is the `init=False` `type` literal, so dataclass ordering needs no special handling. Per the spec, `altitude` *defaults to 0.0 when absent or null in the JSON* — that tolerance lives in the loader (§7), which injects `0.0` before constructing the Point, and in the UI form, which pre-fills `0.0`. The serializer always writes `altitude` explicitly.
+`altitude` *defaults to 0.0 when absent or null in the JSON*. The serializer always writes it.
+
+`parent_ids` is `None` for an ordinary point. On an intersection point it holds two different IDs, each starting with `ln_` or `pg_`, in no meaningful order; `__post_init__` stores a tuple and raises `ValueError` otherwise. Its behaviour is specified in `spec/MVP.md` §Point → Intersection Points and Their Parents.
 
 ### 3.4 `geometry/models/line.py`
 
@@ -866,7 +867,7 @@ Currently a stub. The dependency edge table for all 10 types:
 
 | Object type | Direct dependencies (forward edges) |
 | -- | -- |
-| Point | ∅ |
+| Point | `set(parent_ids)`, or ∅ for an ordinary point |
 | Line | `{point_a_id, point_b_id}` |
 | Polygon | `set(point_ids)` |
 | Ray | `{origin_id}` |
@@ -1005,45 +1006,87 @@ class CascadeDeleteCommand:
 class ModifyObjectCommand:
     """Modify scalar properties (name, color, alpha, visibility, direction settings).
 
-    Snapshots the before-state dict via dataclasses.asdict(); restores on undo.
-    Does NOT handle coordinate moves (use MovePointCommand) or vertex list
-    changes (use ModifyPolygonVerticesCommand).
+    Snapshots the object before and after the edit; undo restores the first.
+    Does NOT handle coordinate moves or vertex list changes. Rejects easting,
+    northing and altitude (use MovePointCommand) and reference fields such as
+    point_ids (use ModifyPolygonVerticesCommand) and parent_ids.
     """
     def __init__(
         self,
-        project: "Project",
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
         obj_id: str,
-        **new_values,     # field-name → new value; validated before command construction
+        changes: dict[str, Any],  # field name → new value; validated on construction
     ) -> None: ...
 
 class MovePointCommand:
     """Move a Point's (easting, northing, altitude) and recompute all dependents.
 
-    Snapshots the Point's old coordinates and the old computed values of every
-    dependent (line directions, vector endpoints, intersection-derived points).
-    On do(): moves the point, recomputes dependents, fires object_modified for
-    the point and all dependents. On undo(): restores all values from snapshot.
+    Snapshots the Point and every dependent before and after the move, using
+    recompute_dependents (§5.7). On do(): installs the after-state, updates the
+    graph for detached points, fires object_modified for the point and all
+    dependents. On undo(): restores the before-state and the graph edges.
+
+    A point loses its intersection when a parent edit removes its crossing, or
+    when it is itself moved in easting or northing. Then the constructor raises
+    IntersectionLostError and nothing changes, unless detach=True, which clears
+    parent_ids on those points.
     """
     def __init__(
         self,
-        project: "Project",
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
         point_id: str,
-        new_easting: float,
-        new_northing: float,
-        new_altitude: float,
+        *,
+        easting: float,
+        northing: float,
+        altitude: float | None = None,
+        detach: bool = False,
     ) -> None: ...
 
 class ModifyPolygonVerticesCommand:
-    """Replace a polygon's vertex list and update is_convex.
+    """Replace a polygon's vertex list, update is_convex, recompute dependents.
 
-    Snapshots both point_ids and is_convex before do().
+    Snapshots the polygon and every dependent. Rejects a vertex that depends on
+    the polygon (cycle). A lost intersection raises IntersectionLostError unless
+    detach=True; do() and undo() then update the graph for the detached points.
     """
     def __init__(
         self,
-        project: "Project",
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
         polygon_id: str,
-        new_point_ids: list[str],
+        new_point_ids: Sequence[str],
+        *,
+        detach: bool = False,
     ) -> None: ...
+
+class IntersectionLostError(ValueError):
+    """An edit would remove an intersection.
+
+    Fields
+    ------
+    point_ids : tuple[str, ...]
+        Points that would lose their parents, sorted.
+    dependent_ids : tuple[str, ...]
+        Everything built on those points, sorted.
+    """
+
+def independent_copy(
+    point: Point,
+    new_id: str,
+    *,
+    easting: float,
+    northing: float,
+    altitude: float | None = None,
+) -> Point:
+    """Ordinary copy of a point at a new position, named '<name>_new'.
+
+    The "Create new point" choice: pass the result to CreateObjectCommand.
+    """
 
 class BulkImportCommand:
     """Create multiple objects as a single undoable unit (text import, file import).
@@ -1125,6 +1168,30 @@ def build_slice_instructions(
 ```
 
 **Selection highlight**: The selected object's instruction gets an additional entry in `style` with `linewidth` doubled and an accent color overlay. The blitting strategy uses this — the non-selected background is saved, then only the highlight instruction is drawn on top.
+
+______________________________________________________________________
+
+### 5.7 `geometry/services/recompute.py`
+
+Recomputes everything that depends on an edited object. `MovePointCommand` and `ModifyPolygonVerticesCommand` both use it. It changes nothing that is passed in.
+
+```python
+@dataclass(frozen=True)
+class RecomputeResult:
+    updated: dict[str, GeoObject]  # new copies, in dependency order, without the root
+    lost: tuple[str, ...]  # points whose intersection disappeared, sorted
+
+def recompute_dependents(
+    root: GeoObject,
+    before: Mapping[str, GeoObject],
+    graph: DependencyGraph,
+    action: str,
+) -> RecomputeResult: ...
+```
+
+`root` is the edited copy, `before` is the store before the edit, and `action` completes the message "Cannot ...". Objects are processed in dependency order, smallest ready ID first, and each result feeds the next.
+
+Intersection points use two functions in `services/geometry.py`: `intersection_crossings(parent_a, parent_b, points)` and `match_crossings(old, new)`, which pairs old and new crossings by smallest total distance, with ties broken by squared distance.
 
 ______________________________________________________________________
 
@@ -1222,7 +1289,7 @@ Currently a stub. The JSON envelope structure: top-level fields `id`, `type`, `n
 
 | Type | Top-level color fields | `properties` keys |
 | -- | -- | -- |
-| Point | `"color"` | `easting`, `northing`, `altitude` |
+| Point | `"color"` | `easting`, `northing`, `altitude`, `parent_ids` (intersection points only) |
 | Line | `"line_color"`, `"fill_color"` | `point_a_id`, `point_b_id`, `direction`, `elevation`, `direction_mode`, `direction_units` |
 | Polygon | `"line_color"`, `"fill_color"` | `point_ids`, `is_convex` |
 | Ray | `"line_color"`, `"fill_color"` | `origin_id`, `direction`, `elevation`, `direction_mode`, `direction_units` |
@@ -1298,11 +1365,14 @@ def load(raw: dict) -> ProjectData:
     Steps:
     1. schema.check_version(raw["version"])
     2. Reconstruct each object by dispatching on obj["type"].
-    3. For Point: if "altitude" absent from properties, inject 0.0.
+    3. For Point: if "altitude" absent from properties, inject 0.0; if
+       "parent_ids" is absent, the point is ordinary (None).
     4. For Line/Ray/Vector/Tangent: if "elevation" absent from properties, inject 0.0.
     5. Unknown object types: keep the raw dict in unknown_objects, warn user,
        do not insert into objects but re-emit on next save.
-    6. Load validation: verify every referenced ID exists in objects.
+    6. Load validation: verify every referenced ID exists in objects, each
+       parent in parent_ids is a Line or Polygon, and there is no cycle.
+       Saved coordinates are trusted, not recomputed.
     """
 ```
 
@@ -1859,7 +1929,7 @@ ______________________________________________________________________
 │  project.py  (coordinator)                           │
 ├──────────────────────────────────────────────────────┤
 │  services/   (geometry, validation, commands,        │
-│               render, dep_graph, slice)              │
+│               recompute, render, dep_graph, slice)   │
 ├──────────────────────────────────────────────────────┤
 │  models/     (pure dataclasses; no logic)            │
 ├──────────────────────────────────────────────────────┤
@@ -1885,9 +1955,9 @@ ______________________________________________________________________
 
 | Object type | Forward edges (`_deps[obj_id]`) | Cascade note |
 | -- | -- | -- |
-| Point | `∅` | Deleting a Point cascades to all dependents |
-| Line | `{point_a_id, point_b_id}` |  |
-| Polygon | `set(point_ids)` | Deleting a Polygon cascades to any Solid referencing it |
+| Point | `set(parent_ids)`, or `∅` for an ordinary point | Deleting a Point cascades to all dependents |
+| Line | `{point_a_id, point_b_id}` | Deleting a Line cascades to its intersection Points |
+| Polygon | `set(point_ids)` | Deleting a Polygon cascades to any Solid referencing it and to its intersection Points |
 | Ray | `{origin_id}` |  |
 | Vector | `{origin_id}` ∪ (`{endpoint_id}` if set) |  |
 | Circle | `{center_id}` | Deleting a Circle cascades to Tangents with shape_type="circle" |
@@ -1931,6 +2001,7 @@ Implement in this order; each phase depends only on phases before it.
 - [ ] `geometry/services/validation.py` — full implementation (all 7 public validators)
 - [ ] `geometry/services/dep_graph.py` — full implementation
 - [ ] `geometry/services/commands.py` — full implementation
+- [ ] `geometry/services/recompute.py` — dependency-order recompute (§5.7)
 - [ ] `geometry/services/slice.py` — NEW; full implementation
 - [ ] `geometry/services/render.py` — full implementation (all three builders)
 
@@ -2078,6 +2149,7 @@ The above is the complete implementation design document.
 - `/home/david/VS Code Projects/Geometry/geometry/models/solid.py`
 - `/home/david/VS Code Projects/Geometry/geometry/models/slice_plane.py`
 - `/home/david/VS Code Projects/Geometry/geometry/services/slice.py`
+- `/home/david/VS Code Projects/Geometry/geometry/services/recompute.py`
 - `/home/david/VS Code Projects/Geometry/geometry/canvas/canvas_view_3d.py`
 - `/home/david/VS Code Projects/Geometry/geometry/canvas/canvas_view_slice.py`
 - `/home/david/VS Code Projects/Geometry/geometry/ui/canvas_tabs.py`

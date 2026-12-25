@@ -1,6 +1,6 @@
 # GeoSketch Roadmap
 
-Snapshot: 2026-12-25, with #73, #81 and #109 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
+Snapshot: 2026-12-25, with #73, #81, #108 and #109 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
 
 ## Where the project stands
 
@@ -51,7 +51,7 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 | Order | Issue | Size | Notes |
 | -- | -- | -- | -- |
 | 1 | #73 `Literal` type names | S | **Done** |
-| 2 | #108 Parent IDs on intersection points | M | Decision 1. #41 needs it, no model field exists, and it changes the JSON schema |
+| 2 | #108 Parent IDs on intersection points | M | **Done** |
 | 3 | #12 Project coordinator | M | Everything after this depends on it |
 | 4 | #17 + #51 Serializer | L | One PR; #51 is a constraint on #17, not separate work |
 | 5 | #18 Schema versioning | M | Design the unknown-key storage together with #17. Must also keep unknown object *types* |
@@ -102,7 +102,7 @@ Closes the 2D scope of epics #6 and #7.
 | Order | Issue | Size | Notes |
 | -- | -- | -- | -- |
 | 1 | #42 Distances | S | Simplest; sets the dialog pattern |
-| 2 | #41 Intersections | M | Uses the M1 parent IDs |
+| 2 | #41 Intersections | M | Uses the M1 parent IDs and adds the lost-intersection prompt |
 | 3 | #40 Direction, convexity, 2D hull | M | 3D hull moves to M5 |
 | 4 | #43 Measurements | M | Includes prism and cylinder-by-height volume |
 | 5 | #111 Convex skull service, then its dialog in #40 | L | See Decision 2 |
@@ -139,7 +139,7 @@ The forms and the 3D tab can run in parallel with the slice work.
 
 | # | Decision | Needed before | Recommendation |
 | -- | -- | -- | -- |
-| 1 | Should points made by an intersection remember their parents? The spec leaves it optional, but #41 requires it. | M1 serializer | **Accepted 2026-12-25: yes**, as optional parent IDs (#108). Adding it later means a schema change |
+| 1 | Should points made by an intersection remember their parents? | M1 serializer | **Accepted 2026-12-25: yes**, as optional parent IDs. **Done** in #108 |
 | 2 | How exact must the convex skull be? | M4 | **Accepted 2026-12-25:** ship a flagged approximation and leave the O(n⁷) exact method out of v1.0. The spec only asks to "consider" it |
 | 3 | Should tolerances be editable by users? | M4 | Drop the tab from v1.0. It touches every service and model, and changing a tolerance can invalidate existing objects |
 
@@ -150,12 +150,11 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 | Risk | Early check |
 | -- | -- |
 | Selection is slower than 10 ms on large scenes | Benchmark #20 in M2, before M3 builds on it |
-| The schema changes after files exist | Decision 1 is settled; merge #108 before #17 |
+| The schema changes after files exist | Decision 1 is settled and `parent_ids` (#108) is in place for #17 |
 | Seven similar forms drift apart | Prove the base with Point and Line first |
 | Solid measures are harder than expected | Keep that work independent, so it blocks only its own panel section |
 
 ## Next pull requests
 
-1. #108.
-2. #12 Project coordinator.
-3. #17 + #51 serializer, designed together with #18.
+1. #12 Project coordinator.
+2. #17 + #51 serializer, designed together with #18.
