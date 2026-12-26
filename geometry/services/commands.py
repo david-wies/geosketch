@@ -301,8 +301,9 @@ MAX_HISTORY = 100
 #: any change whose key is in this set and steers callers to the create/delete or
 #: vertex commands, which keep the graph in sync. The set is the union of every
 #: reference field consumed by :func:`geometry.services.dep_graph.deps_for_type`
-#: (all ten types); keep it in lockstep with that function if a new reference
-#: field is ever added.
+#: (all ten types), plus ``shape_type``, which states the type that ``shape_id``
+#: refers to and must not change without it. Keep it in lockstep with that function
+#: if a new reference field is ever added.
 REFERENCE_FIELDS = frozenset(
     {
         "parent_ids",  # Point
@@ -314,10 +315,43 @@ REFERENCE_FIELDS = frozenset(
         "center_id",  # Circle, Ball
         "base_center_id",  # Cylinder
         "shape_id",  # Tangent
+        "shape_type",  # Tangent
         "point_id",  # Tangent
         "layers",  # Solid
     }
 )
+
+
+#: Value types that :class:`ModifyObjectCommand` requires because the models do not
+#: check them, each with its wording for the error message.
+_FIELD_TYPES: dict[str, tuple[type | tuple[type, ...], str]] = {
+    "name": (str, "a string"),
+    "color": (str, "a string"),
+    "line_color": (str, "a string"),
+    "fill_color": (str, "a string"),
+    "alpha": ((int, float), "a real number"),
+    "visibility": (bool, "a bool"),
+    "is_convex": (bool, "a bool"),
+}
+
+
+def _require_field_types(changes: Mapping[str, Any], obj_id: str) -> None:
+    """Reject a new value whose type the models would accept but a file cannot hold.
+
+    Raises
+    ------
+    ValueError
+        If a value does not have the type in :data:`_FIELD_TYPES`, or is a ``bool``
+        for any field that is not listed there.
+    """
+    for key, value in changes.items():
+        expected, label = _FIELD_TYPES.get(key, (object, "something other than a bool"))
+        # ``bool`` is a subclass of ``int``, so it would pass as a number.
+        is_stray_bool = isinstance(value, bool) and expected is not bool
+        if is_stray_bool or not isinstance(value, expected):
+            raise ValueError(
+                f"ModifyObjectCommand: {key} must be {label}; got {value!r} (object {obj_id!r})"
+            )
 
 
 #: Point coordinates. :class:`ModifyObjectCommand` rejects them because it neither
@@ -434,8 +468,14 @@ class CommandHistory:
         bus.subscribe(PROJECT_LOADED, self._on_project_loaded)
 
     def _on_project_loaded(self) -> None:
-        """Clear all history when a new project is loaded (bus handler)."""
-        self.clear()
+        """Clear all history when a new project is loaded (bus handler).
+
+        Does nothing if :class:`~geometry.project.Project` has already cleared it, so
+        a :data:`HISTORY_CHANGED` handler that raises cannot do so a second time and
+        keep :data:`PROJECT_LOADED` from the listeners after this one.
+        """
+        if self.can_undo or self.can_redo:
+            self.clear()
 
     def _fire_history_changed(self) -> None:
         """Publish :data:`HISTORY_CHANGED` with the current undo/redo flags."""
@@ -463,7 +503,15 @@ class CommandHistory:
         ----------
         cmd : Command
             The command to apply and record.
+
+        Raises
+        ------
+        ValueError
+            If ``cmd`` is already applied. Applying it again would overwrite the
+            state that its undo restores.
         """
+        if cmd.is_applied:
+            raise ValueError(f"CommandHistory.push: {cmd.description!r} is already applied")
         try:
             cmd.do()
         finally:
@@ -831,7 +879,8 @@ class CascadeDeleteCommand:
         cleanup partially fails. When every rollback step succeeds the ORIGINAL
         exception is re-raised unchanged. ``_snapshot`` is kept, because it holds the
         only copies of the deleted objects: the command stays on the undo stack and
-        a retry restores them.
+        a retry restores them. The restored objects go to the end of the store, in
+        their earlier relative order.
         """
         restored: list[GeoObject] = []
         try:
@@ -899,9 +948,10 @@ class ModifyObjectCommand:
     reference field in :data:`REFERENCE_FIELDS` — those alter the dependency
     graph, which this command does not touch, so they must go through the
     create/delete or :class:`ModifyPolygonVerticesCommand` paths. The
-    constructor also checks the types of ``alpha`` (a real number) and
-    ``visibility`` (a ``bool``), which the models do not. Any other value that the
-    model rejects raises the model's own ``ValueError`` or ``TypeError``.
+    constructor also makes the type checks that the models leave out: names and
+    colors must be strings, flags must be ``bool``, ``alpha`` must be a real number,
+    and no other field accepts a ``bool``. Any other value that the model rejects
+    raises the model's own ``ValueError`` or ``TypeError``.
 
     Direction convention caveat
     ---------------------------
@@ -993,24 +1043,7 @@ class ModifyObjectCommand:
                 f"{offending_coords} (object {obj_id!r}); use MovePointCommand, "
                 f"which also recomputes the dependents."
             )
-        # The models check neither the type of ``alpha`` nor ``visibility`` at all.
-        if "alpha" in changes:
-            alpha = changes["alpha"]
-            if isinstance(alpha, bool) or not isinstance(alpha, (int, float)):
-                raise ValueError(
-                    f"ModifyObjectCommand: alpha must be a real number in "
-                    f"[0.0, 1.0]; got {alpha!r} (object {obj_id!r})"
-                )
-            if not 0.0 <= float(alpha) <= 1.0:
-                raise ValueError(
-                    f"ModifyObjectCommand: alpha must be in [0.0, 1.0]; got "
-                    f"{alpha!r} (object {obj_id!r})"
-                )
-        if "visibility" in changes and not isinstance(changes["visibility"], bool):
-            raise ValueError(
-                f"ModifyObjectCommand: visibility must be a bool; got "
-                f"{changes['visibility']!r} (object {obj_id!r})"
-            )
+        _require_field_types(changes, obj_id)
         self._before = before
         self._after = dataclasses.replace(copy.deepcopy(before), **changes)
         self.description = f"Modify {before.type} '{before.name}'"

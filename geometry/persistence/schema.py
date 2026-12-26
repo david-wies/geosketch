@@ -21,14 +21,28 @@ from typing import Any, Literal
 CURRENT_VERSION = "1.1"
 
 _VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)")
+_MAX_MESSAGE_LENGTH = 500
+
+
+def shorten(message: str) -> str:
+    """Cut a message for the user to 500 characters.
+
+    Messages quote the project file, whose names and IDs can have any length.
+    """
+    if len(message) <= _MAX_MESSAGE_LENGTH:
+        return message
+    return message[: _MAX_MESSAGE_LENGTH - 3] + "..."
 
 
 class ProjectFormatError(ValueError):
     """A project file cannot be loaded.
 
     Every rejection by :func:`geometry.persistence.serializer.load` is of this
-    type, so a caller needs to catch nothing else.
+    type, so a caller needs to catch nothing else. Long messages are shortened.
     """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(shorten(message))
 
 
 class VersionError(ProjectFormatError):
@@ -136,4 +150,5 @@ __all__ = [
     "VersionError",
     "check_version",
     "extract_unknown_keys",
+    "shorten",
 ]

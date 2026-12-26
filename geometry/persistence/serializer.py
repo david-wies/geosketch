@@ -20,7 +20,6 @@ describes that split for all ten types, and both :func:`save` and :func:`load`
 work from it. This module handles dicts only and never touches a file.
 """
 
-import copy
 import math
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -53,6 +52,7 @@ from geometry.persistence.schema import (
     ProjectFormatError,
     check_version,
     extract_unknown_keys,
+    shorten,
 )
 from geometry.utils.id_factory import parse_id
 
@@ -404,9 +404,11 @@ def _references(obj: GeoObject) -> Iterator[_Reference]:
 # ---------------------------------------------------------------------------
 
 
-def _with_unknown(known: dict[str, Any], unknown: dict[str, Any]) -> dict[str, Any]:
+def _with_unknown(known: dict[str, Any], unknown: dict[str, Any], where: str) -> dict[str, Any]:
     """Append a deep copy of ``unknown`` to ``known``; a known key wins a clash."""
-    return known | {key: copy.deepcopy(value) for key, value in unknown.items() if key not in known}
+    return known | {
+        key: value for key, value in _copy_unknown(unknown, where).items() if key not in known
+    }
 
 
 def _encode_fields(obj: GeoObject, fields: tuple[_Field, ...]) -> dict[str, Any]:
@@ -427,13 +429,16 @@ def _encode_object(obj: GeoObject, unknown: UnknownKeys | None) -> dict[str, Any
     """Convert one object to its entry in the ``objects`` list."""
     spec = _SPECS[obj.type]
     unknown = unknown or UnknownKeys({}, {})
+    where = f"object {obj.id!r}"
     known = {
         "id": obj.id,
         "type": obj.type,
         **_encode_fields(obj, spec.top_level),
-        "properties": _with_unknown(_encode_fields(obj, spec.properties), unknown.properties),
+        "properties": _with_unknown(
+            _encode_fields(obj, spec.properties), unknown.properties, where
+        ),
     }
-    return _with_unknown(known, unknown.top_level)
+    return _with_unknown(known, unknown.top_level, where)
 
 
 def utc_timestamp() -> str:
@@ -481,10 +486,15 @@ def save(data: ProjectData) -> dict[str, Any]:
     document = _with_unknown(
         {
             "version": data.version,
-            "metadata": _with_unknown(metadata, data.unknown_metadata),
-            "objects": objects + [_copy_raw(raw_obj) for raw_obj in data.unknown_objects],
+            "metadata": _with_unknown(metadata, data.unknown_metadata, "metadata"),
+            "objects": objects
+            + [
+                _copy_unknown(raw_obj, f"object {raw_obj['id']!r}")
+                for raw_obj in data.unknown_objects
+            ],
         },
         data.unknown_top_level,
+        "the project file",
     )
     load(document)
     data.metadata.last_modified = now
@@ -496,12 +506,25 @@ def save(data: ProjectData) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _copy_raw[T](value: T) -> T:
-    """Deep-copy unknown content from the file."""
-    try:
-        return copy.deepcopy(value)
-    except RecursionError as exc:
-        raise ProjectFormatError("the project file is nested too deeply") from exc
+# Deepest nesting of unknown content. A fixed limit makes the result independent of
+# how much of the interpreter's stack the caller has already used.
+_MAX_NESTING = 100
+
+
+def _copy_unknown(value: Any, where: str, depth: int = 0) -> Any:
+    """Deep-copy unknown JSON content, rejecting what could not be written again.
+
+    ``json.loads`` accepts ``NaN`` and ``Infinity``, but they are not valid JSON.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ProjectFormatError(f"{where}: unknown content must be finite; got {value}")
+    if not isinstance(value, (dict, list)):
+        return value
+    if depth == _MAX_NESTING:
+        raise ProjectFormatError(f"{where}: unknown content is nested too deeply")
+    if isinstance(value, dict):
+        return {key: _copy_unknown(item, where, depth + 1) for key, item in value.items()}
+    return [_copy_unknown(item, where, depth + 1) for item in value]
 
 
 def _require(raw: dict[str, Any], key: str, where: str) -> Any:
@@ -539,7 +562,7 @@ def _decode_metadata(raw: Any) -> tuple[ProjectMetadata, dict[str, Any]]:
         description=text("description") if "description" in raw else "",
     )
     unknown = {key: value for key, value in raw.items() if key not in _METADATA_KEYS}
-    return metadata, _copy_raw(unknown)
+    return metadata, _copy_unknown(unknown, "metadata")
 
 
 def _decode_identity(raw: Any, position: str) -> tuple[str, str]:
@@ -585,12 +608,14 @@ def _decode_object(
         obj = spec.cls(id=obj_id, **attributes)
     except (TypeError, ValueError) as exc:
         raise ProjectFormatError(f"{where}: {exc}") from exc
-    unknown = extract_unknown_keys(
+    top_level, unknown_properties = extract_unknown_keys(
         {**raw, "properties": properties},
         {"id", "type", *(spec_field.name for spec_field in spec.top_level)},
         {spec_field.name for spec_field in spec.properties},
     )
-    return obj, UnknownKeys(*_copy_raw(unknown))
+    return obj, UnknownKeys(
+        _copy_unknown(top_level, where), _copy_unknown(unknown_properties, where)
+    )
 
 
 def _check_references(objects: dict[str, GeoObject], unknown_ids: set[str]) -> None:
@@ -619,6 +644,12 @@ def _check_references(objects: dict[str, GeoObject], unknown_ids: set[str]) -> N
         raise ProjectFormatError(
             f"object {cycle[0]!r} is part of a reference cycle: {' -> '.join(shown)}"
         ) from exc
+
+
+def _unknown_types_warning(unknown_types: Counter[str]) -> str:
+    """Tell the user which types this version does not know, with object counts."""
+    counts = ", ".join(f"{name!r} ({count})" for name, count in unknown_types.items())
+    return shorten(f"Objects of unknown types are kept but not shown: {counts}")
 
 
 def load(raw: dict[str, Any]) -> ProjectData:
@@ -655,8 +686,10 @@ def load(raw: dict[str, Any]) -> ProjectData:
     if check_version(raw) == "warn":
         version = raw["version"]
         warnings.append(
-            f"The project was saved by a newer version of the format ({version}). "
-            f"Content that this application does not know is kept but not shown."
+            shorten(
+                f"Content that this application does not know is kept but not shown. "
+                f"The project was saved by a newer version of the format ({version})."
+            )
         )
     metadata, unknown_metadata = _decode_metadata(_require(raw, "metadata", "the project file"))
     raw_objects = _require(raw, "objects", "the project file")
@@ -666,8 +699,9 @@ def load(raw: dict[str, Any]) -> ProjectData:
     data = ProjectData(
         objects={},
         metadata=metadata,
-        unknown_top_level=_copy_raw(
-            {key: value for key, value in raw.items() if key not in _DOCUMENT_KEYS}
+        unknown_top_level=_copy_unknown(
+            {key: value for key, value in raw.items() if key not in _DOCUMENT_KEYS},
+            "the project file",
         ),
         unknown_metadata=unknown_metadata,
         version=version,
@@ -683,17 +717,15 @@ def load(raw: dict[str, Any]) -> ProjectData:
         if spec is None:
             unknown_ids.add(obj_id)
             unknown_types[type_name] += 1
-            data.unknown_objects.append(_copy_raw(raw_obj))
+            data.unknown_objects.append(_copy_unknown(raw_obj, f"object {obj_id!r}"))
             continue
         data.objects[obj_id], unknown = _decode_object(raw_obj, obj_id, spec)
         if unknown.top_level or unknown.properties:
             data.unknown_keys[obj_id] = unknown
     _check_references(data.objects, unknown_ids)
 
-    warnings.extend(
-        f"Objects of unknown type {type_name!r} are kept but not shown ({count})."
-        for type_name, count in unknown_types.items()
-    )
+    if unknown_types:
+        warnings.append(_unknown_types_warning(unknown_types))
     return data
 
 

@@ -84,6 +84,7 @@ from geometry.utils.events import (
     EventBus,
 )
 from geometry.utils.id_factory import IDFactory
+from tests.builders import full_scene
 
 # ---------------------------------------------------------------------------
 # Model builders. Each factory fills the display envelope and direction
@@ -618,14 +619,12 @@ def _command_scene(
     kind: str, bus: EventBus, graph: DependencyGraph | None = None
 ) -> tuple[dict, DependencyGraph, Command]:
     """Build the shared scene plus ``pt_004``, and one command of ``kind`` on it."""
-    objects, default_graph = _point_line_polygon_scene()
+    objects, _ = _point_line_polygon_scene()
     objects["pt_004"] = make_point("pt_004", 10.0, 10.0)
-    default_graph.add(objects["pt_004"])
     if graph is None:
-        graph = default_graph
-    else:
-        for obj in objects.values():
-            graph.add(obj)
+        graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
     args = (objects, graph, bus)
     imported = [
         make_point("pt_005", 1.0, 1.0),
@@ -2301,14 +2300,55 @@ def test_modify_object_rejects_coordinate_fields(field_name: str):
 def test_reference_fields_set_matches_expected():
     # Pin the exported set so a drift between REFERENCE_FIELDS and
     # deps_for_type's reference fields is caught here. The set is the union of
-    # every inter-object reference field the dependency graph consumes. Written
-    # as a whitespace-split string to avoid duplicating commands.py's frozenset
-    # block (which would otherwise trip pylint's duplicate-code check).
+    # every inter-object reference field the dependency graph consumes, plus
+    # shape_type, which belongs to shape_id. Written as a whitespace-split string
+    # to avoid duplicating commands.py's frozenset block (which would otherwise
+    # trip pylint's duplicate-code check).
     expected = (
         "parent_ids point_a_id point_b_id point_ids origin_id endpoint_id "
-        "center_id base_center_id shape_id point_id layers"
+        "center_id base_center_id shape_id shape_type point_id layers"
     )
     assert REFERENCE_FIELDS == frozenset(expected.split())
+
+
+@pytest.mark.parametrize(
+    ("obj_id", "field_name", "value"),
+    [
+        ("pt_001", "name", None),
+        ("pt_001", "color", 5),
+        ("ln_001", "line_color", None),
+        ("ci_001", "fill_color", 5),
+        ("ci_001", "radius", True),
+        ("ln_001", "elevation", False),
+        ("pg_001", "is_convex", "yes"),
+        ("pg_001", "is_convex", 1),
+        ("tg_001", "shape_type", "ball"),
+    ],
+)
+def test_modify_object_rejects_values_that_could_not_be_saved(obj_id, field_name, value):
+    # The models accept all of these, but the saved file could not be loaded again.
+    objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+
+    with pytest.raises(ValueError, match=rf"{field_name}.*{obj_id}"):
+        ModifyObjectCommand(objects, graph, EventBus(), obj_id, {field_name: value})
+
+
+def test_push_of_an_applied_command_is_refused_and_changes_nothing():
+    bus = EventBus()
+    objects, graph, cmd = _command_scene("cascade-delete", bus)
+    before = _state(objects, graph)
+    history = CommandHistory(bus)
+    history.push(cmd)
+
+    with pytest.raises(ValueError, match="already applied"):
+        history.push(cmd)
+
+    assert history.undo() is cmd
+    assert not history.can_undo
+    assert _state(objects, graph) == before
 
 
 def _line_scene_for_modify() -> tuple[dict, DependencyGraph]:

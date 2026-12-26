@@ -17,7 +17,6 @@
 import copy
 import json
 import math
-import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -128,7 +127,8 @@ def test_save_of_loaded_sample_gives_the_same_nested_document():
 
     saved = save(load(sample_document()))
 
-    assert saved == expected
+    # Compared as text, so that key order and number types count too.
+    assert json.dumps(saved) == json.dumps(expected)
     assert entry_of(saved, "vc_001")["properties"]["endpoint_id"] is None
 
 
@@ -181,11 +181,6 @@ def test_utc_timestamp_is_the_time_in_utc(monkeypatch):
     monkeypatch.setattr(serializer, "datetime", Clock)
 
     assert utc_timestamp() == "2026-01-02T10:00:00Z"
-
-
-def test_utc_timestamp_is_iso_8601_utc():
-    # The autouse fixture replaces the module global, not this imported function.
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", utc_timestamp())
 
 
 def test_warnings_are_neither_saved_nor_compared():
@@ -332,7 +327,7 @@ def test_load_direct_reference_cycle_is_rejected():
     document = _with_crossing(["ln_001", "ln_002"])
     entry_of(document, "ln_001")["properties"]["point_a_id"] = "pt_005"
 
-    _assert_rejected(document, "reference cycle", "ln_001", "pt_005")
+    _assert_rejected(document, "reference cycle", "pt_005 -> ln_001", "ln_001 -> pt_005")
 
 
 def _chain_document(length: int, closed: bool) -> dict[str, Any]:
@@ -396,6 +391,16 @@ def test_unknown_keys_of_each_type_survive_a_round_trip(type_name):
         {"style": {"dash": [1, 2]}}, {"tags": ["a", None]}
     )
     assert saved == entry_of(_newer_document(), obj_id)
+
+
+def test_unknown_keys_that_other_types_use_survive_a_round_trip():
+    document = sample_document()
+    entry_of(document, "ln_001")["color"] = "#123456"
+    entry_of(document, "ln_001")["properties"]["radius"] = 5
+    entry_of(document, "ci_001")["properties"]["circle_id"] = "ci_009"
+    expected = copy.deepcopy(document["objects"])
+
+    assert save(load(document))["objects"] == expected
 
 
 def test_newer_document_round_trips_verbatim():
@@ -481,12 +486,51 @@ def test_saved_dict_shares_nothing_with_the_record():
     assert data == before
 
 
-def test_load_too_deeply_nested_unknown_content_is_rejected():
+def _nested(levels: int) -> list[Any]:
     nested: list[Any] = []
-    for _ in range(100_000):
+    for _ in range(levels - 1):
         nested = [nested]
+    return nested
 
-    _assert_rejected(sample_document() | {"extra": nested}, "nested too deeply")
+
+@pytest.mark.parametrize("levels", [100, 100_000])
+def test_load_too_deeply_nested_unknown_content_is_rejected(levels):
+    _assert_rejected(sample_document() | {"extra": _nested(levels)}, "nested too deeply")
+
+
+def test_deepest_accepted_unknown_content_survives_a_round_trip():
+    extra = _nested(99)
+
+    assert save(load(sample_document() | {"extra": extra}))["extra"] == extra
+
+
+@pytest.mark.parametrize("number", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize(
+    "place",
+    [
+        lambda document: document,
+        lambda document: document["metadata"],
+        lambda document: entry_of(document, "pt_001"),
+        lambda document: entry_of(document, "pt_001")["properties"],
+        lambda document: document["objects"][-1],
+    ],
+    ids=["document", "metadata", "object", "properties", "unknown-object"],
+)
+def test_load_non_finite_number_in_unknown_content_is_rejected(place, number):
+    document = _newer_document()
+    place(document)["future"] = [{"value": number}]
+
+    _assert_rejected(document, "unknown content must be finite")
+
+
+def test_load_shortens_messages_that_quote_the_file():
+    message = _assert_rejected(_with_value("pt_001", "id", "x" * 10_000), "objects[0]")
+    assert len(message) == 500
+
+    document = sample_document()
+    document["objects"].append(_unknown("to_001") | {"type": "t" * 10_000})
+    (warning,) = load(document).warnings
+    assert len(warning) == 500
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +553,12 @@ def test_load_defaults_altitude_and_elevation_to_zero(obj_id, key, absent):
 
     assert getattr(data.objects[obj_id], key) == pytest.approx(0.0, abs=0.0)
     assert entry_of(save(data), obj_id)["properties"][key] == pytest.approx(0.0, abs=0.0)
+
+
+def test_load_converts_whole_numbers_to_float():
+    data = load(_with_property("pt_001", "easting", 5))
+
+    assert isinstance(_typed(data, "pt_001", Point).easting, float)
 
 
 def test_load_absent_description_is_empty():
@@ -840,6 +890,7 @@ def test_load_properties_that_are_not_an_object_are_rejected(properties):
         " pt_001",
         "pt_١",
         "pt_" + "9" * 5000,
+        "pt_" + "9" * 19,
     ],
     ids=ascii,
 )

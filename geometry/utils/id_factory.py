@@ -57,6 +57,10 @@ _ID_RE: re.Pattern[str] = re.compile(r"([a-z]+)_([0-9]+)")
 # the spec's example IDs (``pt_001``) keeps file diffs readable.
 _PAD_WIDTH = 3
 
+# The most digits a suffix may have. Without a limit, a file could hold an ID so
+# long that Python refuses to convert the number after it to text.
+_MAX_DIGITS = 18
+
 
 def parse_id(raw: str) -> tuple[str, int]:
     """Split an ID into its prefix and its number.
@@ -74,13 +78,18 @@ def parse_id(raw: str) -> tuple[str, int]:
     Raises
     ------
     ValueError
-        If ``raw`` is not ``<prefix>_<positive_int>`` with a lowercase ASCII prefix.
+        If ``raw`` is not ``<prefix>_<positive_int>`` with a lowercase ASCII prefix,
+        or if its number has more than 18 digits.
     """
     match = _ID_RE.fullmatch(raw)
     if match is None:
         raise ValueError(
             f"Malformed ID {raw!r}; expected format '<prefix>_<positive_int>' "
             f"with a lowercase letter prefix and digit-only suffix."
+        )
+    if len(match[2]) > _MAX_DIGITS:
+        raise ValueError(
+            f"ID suffix must have at most {_MAX_DIGITS} digits; got {len(match[2])} digits."
         )
     value = int(match[2])
     if value < 1:
@@ -139,13 +148,15 @@ class IDFactory:
         ------
         ValueError
             If ``prefix`` is empty or contains anything other than
-            lowercase ASCII letters.
+            lowercase ASCII letters, or if its last possible ID is taken.
         """
         if not prefix or not prefix.isascii() or not prefix.isalpha() or not prefix.islower():
             raise ValueError(
                 f"IDFactory prefix must be a non-empty lowercase ASCII string; got {prefix!r}."
             )
         nxt = self._counters.get(prefix, 0) + 1
+        if nxt >= 10**_MAX_DIGITS:
+            raise ValueError(f"IDFactory has no IDs left for prefix {prefix!r}.")
         self._counters[prefix] = nxt
         return f"{prefix}_{nxt:0{_PAD_WIDTH}d}"
 

@@ -21,18 +21,20 @@ read or write files and never imports ``tkinter`` or ``matplotlib``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from geometry.models import GeoObject, ObjectType
 from geometry.persistence import serializer
+from geometry.persistence.schema import ProjectFormatError
 from geometry.persistence.serializer import ProjectData, ProjectMetadata, utc_timestamp
 from geometry.services.commands import Command, CommandHistory
 from geometry.services.dep_graph import DependencyGraph
 from geometry.utils.events import CANVAS_STALE, PROJECT_LOADED, SELECTION_CHANGED, EventBus
 from geometry.utils.id_factory import IDFactory
 
-__all__ = ["Project"]
+__all__ = ["Project", "ProjectFormatError"]
 
 
 def _empty_data() -> ProjectData:
@@ -57,6 +59,11 @@ class Project:
     :attr:`selection` may name an object that was just deleted. ``CANVAS_STALE``
     fires last, when everything is up to date.
 
+    An event handler must not change the project while a change is in progress:
+    :meth:`execute`, :meth:`undo`, :meth:`redo`, :meth:`new` and :meth:`load` then
+    raise ``RuntimeError``. The history is not up to date until the events have been
+    delivered. Schedule such a change to run after the event instead.
+
     Fields
     ------
     objects : dict[str, GeoObject]
@@ -65,7 +72,7 @@ class Project:
         Title, description and timestamps. Read-only property, but its fields can
         be edited; a caller that does so must set :attr:`is_dirty`.
     selection : str | None
-        ID of the selected object. Set it with :meth:`select`.
+        ID of the selected object. Read-only property; set it with :meth:`select`.
     history : CommandHistory
         Undo and redo buffers.
     dep_graph : DependencyGraph
@@ -84,8 +91,9 @@ class Project:
         self.history = CommandHistory(bus)
         self.dep_graph = DependencyGraph()
         self.id_factory = IDFactory()
-        self.selection: str | None = None
         self.is_dirty = False
+        self._selection: str | None = None
+        self._is_changing = False
         self._data = _empty_data()
 
     @property
@@ -98,12 +106,18 @@ class Project:
         """The metadata of the open project."""
         return self._data.metadata
 
+    @property
+    def selection(self) -> str | None:
+        """ID of the selected object, or None."""
+        return self._selection
+
     def execute(self, cmd: Command) -> None:
         """Apply ``cmd``, record it for undo and fire ``CANVAS_STALE``.
 
         If ``cmd`` raises, the exception propagates, but the project is still
         marked dirty and the canvas stale, because an event handler can raise
-        after the store has changed. Such a change is recorded and can be undone.
+        after the store has changed. Such a change is recorded and can be undone, so
+        do not execute the command again: that raises ``ValueError``.
         """
         self._change(lambda: self.history.push(cmd))
 
@@ -129,7 +143,7 @@ class Project:
         """
         if obj_id is not None and obj_id not in self.objects:
             raise KeyError(f"Project.select: no object with id {obj_id!r}")
-        self.selection = obj_id
+        self._selection = obj_id
         self.bus.fire(SELECTION_CHANGED, obj_id=obj_id)
 
     def get_objects_of_type(self, type_name: ObjectType) -> list[GeoObject]:
@@ -137,18 +151,30 @@ class Project:
         return [obj for obj in self.objects.values() if obj.type == type_name]
 
     def next_id(self, prefix: str) -> str:
-        """Mint the next object ID for ``prefix``."""
+        """Mint the next object ID for ``prefix``, such as ``"pt"`` for a Point.
+
+        The prefix is not the type name. An object whose ID has the wrong prefix for
+        its type cannot be saved.
+        """
         return self.id_factory.next_id(prefix)
 
     def new(self) -> None:
-        """Replace the open project with an empty one and fire ``PROJECT_LOADED``."""
+        """Replace the open project with an empty one.
+
+        Fires the same events as :meth:`load`.
+        """
         self._replace(_empty_data(), DependencyGraph(), IDFactory())
 
     def load(self, raw: dict[str, Any]) -> list[str]:
         """Replace the open project with the one in ``raw``.
 
-        Fires ``PROJECT_LOADED``. A rejected document leaves the open project
-        unchanged.
+        Fires ``HISTORY_CHANGED``, then ``SELECTION_CHANGED`` if something was
+        selected, and ``PROJECT_LOADED`` last. A rejected document leaves the open
+        project unchanged.
+
+        Any exception other than the two below comes from an event handler. The new
+        project is then already open, ``PROJECT_LOADED`` has still been fired, and the
+        warnings are lost.
 
         Parameters
         ----------
@@ -164,6 +190,8 @@ class Project:
         ------
         geometry.persistence.schema.ProjectFormatError
             If the document cannot be loaded.
+        RuntimeError
+            If called by an event handler while a change is in progress.
         """
         data = serializer.load(raw)
         graph = DependencyGraph()
@@ -185,29 +213,50 @@ class Project:
         self.is_dirty = False
         return raw
 
+    @contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        """Refuse a change that starts while another one is in progress."""
+        if self._is_changing:
+            raise RuntimeError("an event handler must not change the project during a change")
+        self._is_changing = True
+        try:
+            yield
+        finally:
+            self._is_changing = False
+
     def _change[T](self, action: Callable[[], T]) -> T:
         """Run a history action, then update dirty flag, selection and canvas."""
-        self.is_dirty = True
-        try:
-            return action()
-        finally:
+        with self._exclusive():
+            self.is_dirty = True
             try:
-                if self.selection is not None and self.selection not in self.objects:
-                    self.select(None)
+                return action()
             finally:
-                self.bus.fire(CANVAS_STALE)
+                try:
+                    if self.selection is not None and self.selection not in self.objects:
+                        self.select(None)
+                finally:
+                    self.bus.fire(CANVAS_STALE)
 
     def _replace(self, data: ProjectData, graph: DependencyGraph, id_factory: IDFactory) -> None:
-        """Swap in a whole new project state, then announce it."""
-        had_selection = self.selection is not None
-        self._data = data
-        self.dep_graph = graph
-        self.id_factory = id_factory
-        self.selection = None
-        self.is_dirty = False
-        # CommandHistory also clears on PROJECT_LOADED, but a listener subscribed
-        # before it would see the old project's undo state.
-        self.history.clear()
-        if had_selection:
-            self.bus.fire(SELECTION_CHANGED, obj_id=None)
-        self.bus.fire(PROJECT_LOADED)
+        """Swap in a whole new project state, then announce it.
+
+        ``PROJECT_LOADED`` fires even if a handler of an earlier event raises,
+        because the listeners would otherwise keep showing the old project.
+        """
+        with self._exclusive():
+            had_selection = self.selection is not None
+            self._data = data
+            self.dep_graph = graph
+            self.id_factory = id_factory
+            self._selection = None
+            self.is_dirty = False
+            try:
+                # CommandHistory also clears on PROJECT_LOADED, but a listener
+                # subscribed before it would see the old project's undo state.
+                self.history.clear()
+            finally:
+                try:
+                    if had_selection:
+                        self.bus.fire(SELECTION_CHANGED, obj_id=None)
+                finally:
+                    self.bus.fire(PROJECT_LOADED)

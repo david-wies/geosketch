@@ -936,9 +936,9 @@ class CommandHistory:
 
     Fields
     ------
-    _done : deque[Command]
+    _undo : deque[Command]
         Commands that have been executed (maxlen=100).
-    _undone : list[Command]
+    _redo : list[Command]
         Commands available for redo. Cleared on new do().
     _bus : EventBus
         Fires history_changed after every push/undo/redo.
@@ -951,16 +951,18 @@ class CommandHistory:
     def __init__(self, bus: "EventBus") -> None: ...
 
     def push(self, cmd: Command) -> None:
-        """Execute cmd.do(), push onto _done, clear _undone, fire history_changed."""
-
-    def undo(self) -> None:
-        """Pop _done, call undo(), push to _undone, fire history_changed.
-        No-op if _done is empty.
+        """Call cmd.do(); once is_applied is set, record cmd in _undo, clear _redo
+        and fire history_changed. ValueError if cmd is already applied.
         """
 
-    def redo(self) -> None:
-        """Pop _undone, call do(), push to _done, fire history_changed.
-        No-op if _undone is empty.
+    def undo(self) -> Command | None:
+        """Call undo() on the newest command; once is_applied is False, move it to
+        _redo and fire history_changed. Return it, or None if there is none.
+        """
+
+    def redo(self) -> Command | None:
+        """Call do() on the last undone command; once is_applied is set, move it to
+        _undo and fire history_changed. Return it, or None if there is none.
         """
 
     @property
@@ -970,7 +972,11 @@ class CommandHistory:
     def can_redo(self) -> bool: ...
 
     def clear(self) -> None:
-        """Called by project on project_loaded. Clears both stacks."""
+        """Clear both stacks and fire history_changed.
+
+        Project calls it when it replaces its contents. The history also calls it on
+        project_loaded, if there is still something to clear.
+        """
 ```
 
 **Command classes** (all in `services/commands.py`):
@@ -979,32 +985,33 @@ class CommandHistory:
 class CreateObjectCommand:
     """Create any single GeoObject.
 
-    do():  insert into project.objects, register in dep_graph,
-           fire object_created, mark canvas stale.
-    undo(): unregister, remove from project.objects,
-            fire object_deleted([obj_id]), mark canvas stale.
+    do():  insert into objects, register in graph, fire object_created.
+    undo(): remove from objects, unregister, fire object_deleted([obj_id]).
     """
     def __init__(
         self,
-        project: "Project",
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
         obj: GeoObject,
-        dep_ids: set[str],
     ) -> None: ...
 
 class CascadeDeleteCommand:
     """Delete an object and all its transitive dependents as one atomic unit.
 
-    Snapshots the full set of removed objects before do(); restores them
-    (in dependency-safe insertion order) on undo().
+    do() keeps the removed objects; undo() puts them back at the end of the store,
+    in their earlier relative order.
 
-    do():  collect closure via dep_graph.dependents_of(),
-           remove all from project.objects, fire object_deleted(all_ids).
+    do():  collect closure via graph.dependents_of(),
+           remove all from objects, fire object_deleted(all_ids).
     undo(): re-insert all objects, re-register all dep edges,
-            fire object_created for each.
+            then fire object_created for each.
     """
     def __init__(
         self,
-        project: "Project",
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
         root_id: str,
     ) -> None: ...
 
@@ -1014,7 +1021,8 @@ class ModifyObjectCommand:
     Snapshots the object before and after the edit; undo restores the first.
     Does NOT handle coordinate moves or vertex list changes. Rejects easting,
     northing and altitude (use MovePointCommand) and reference fields such as
-    point_ids (use ModifyPolygonVerticesCommand) and parent_ids.
+    point_ids (use ModifyPolygonVerticesCommand), parent_ids and shape_type.
+    Rejects values that the model rejects or that could not be saved.
     """
     def __init__(
         self,
@@ -1098,14 +1106,18 @@ def independent_copy(
 class BulkImportCommand:
     """Create multiple objects as a single undoable unit (text import, file import).
 
-    do():  create all objects in dependency order (Points before Polygons).
-    undo(): delete all in reverse dependency order.
+    do():  create all objects in the given order; the caller puts Points before
+           the objects that use them.
+    undo(): delete all in reverse order.
     Both fire their events only after every object has been changed.
     """
     def __init__(
         self,
-        project: "Project",
-        objects: list[tuple[GeoObject, set[str]]],  # (obj, dep_ids) pairs
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
+        objs: Sequence[GeoObject],
+        description: str | None = None,
     ) -> None: ...
 ```
 
@@ -1216,7 +1228,7 @@ class Project:
     metadata : ProjectMetadata
         Read-only property; the class comes from persistence/serializer.py (§7.2).
     selection : str | None
-        ID of the currently selected object, or None.
+        ID of the currently selected object, or None. Read-only property.
     history : CommandHistory
     dep_graph : DependencyGraph
     id_factory : IDFactory
@@ -1246,7 +1258,7 @@ class Project:
         """Delegate to self.id_factory.next_id(prefix)."""
 
     def new(self) -> None:
-        """Replace the open project with an empty one. Fire PROJECT_LOADED."""
+        """Replace the open project with an empty one. Same events as load()."""
 
     def load(self, raw: dict[str, Any]) -> list[str]:
         """Replace the open project with the one in ``raw``; return the warnings.
@@ -1256,10 +1268,10 @@ class Project:
         2. Register every object in a fresh DependencyGraph.
         3. Reseed a fresh IDFactory with the IDs of the known and unknown objects.
            If any of steps 1-3 raises, the open project is unchanged.
-        4. Replace the record, graph and factory; clear the selection, the dirty
-           flag and the history.
+        4. Replace the record, graph and factory; clear the selection and the dirty
+           flag, then the history, which fires HISTORY_CHANGED.
         5. Fire SELECTION_CHANGED if something was selected.
-        6. Fire PROJECT_LOADED.
+        6. Fire PROJECT_LOADED, even if a handler of steps 4-5 raises.
         """
 
     def save(self) -> dict[str, Any]:
@@ -1274,6 +1286,9 @@ class Project:
 - The fields of `metadata` can be edited; a caller that does so sets `is_dirty`.
 - A command that raises still marks the project dirty and fires `CANVAS_STALE`, because an event handler can raise after the store has changed.
 - If a command removes the selected object, `Project` clears the selection and fires `SELECTION_CHANGED` before `CANVAS_STALE`.
+- An event handler must not call `execute`, `undo`, `redo`, `new` or `load` while a change is in progress; they raise `RuntimeError`. The history is not up to date until the events have been delivered.
+- `execute` raises `ValueError` for a command that is already applied. After a handler raised, the change is in place, so do not execute the command again.
+- `load` raises `ProjectFormatError` for a rejected document. Any other exception comes from a handler, after the new project has been opened. `project.py` re-exports `ProjectFormatError`, so that `ui/` can catch it without importing `persistence/`.
 - `new` and `load` replace the store, metadata, graph and ID factory. Do not keep references to them across those calls, and do not execute a command built before one.
 - `save` writes no file. A caller whose write fails must set `is_dirty` back to `True`.
 
@@ -1291,7 +1306,10 @@ Imports the standard library only.
 CURRENT_VERSION = "1.1"
 
 class ProjectFormatError(ValueError):
-    """The file cannot be loaded. Every rejection by load() is of this type."""
+    """The file cannot be loaded. Every rejection by load() is of this type.
+
+    The message is cut to 500 characters, because it can quote the file.
+    """
 
 class VersionError(ProjectFormatError):
     """The version is missing, malformed or incompatible."""
@@ -1317,6 +1335,9 @@ def extract_unknown_keys(
     "properties" always counts as a known top-level key. Raises ProjectFormatError
     if it is present but not a JSON object.
     """
+
+def shorten(message: str) -> str:
+    """Cut a message for the user to 500 characters."""
 ```
 
 ### 7.2 `geometry/persistence/serializer.py`
@@ -1440,10 +1461,11 @@ def load(raw: dict[str, Any]) -> ProjectData:
     1. schema.check_version(raw); a "warn" result adds a warning.
     2. Decode the metadata. title, created and lastModified are required;
        description defaults to "".
-    3. For each object, check the ID (<letters>_<positive int>, unique in the
-       file, and the prefix of its type for a known type), then dispatch on type.
-    4. Unknown object types: keep a copy of the raw dict in unknown_objects, add
-       a warning, and do not insert into objects.
+    3. For each object, check the ID (<letters>_<positive int> with at most 18
+       digits, unique in the file, and the prefix of its type for a known type),
+       then dispatch on type.
+    4. Unknown object types: keep a copy of the raw dict in unknown_objects and do
+       not insert into objects. One warning lists the types and their counts.
     5. For a known type, rebuild the model. An absent or null altitude or
        elevation becomes 0.0; an absent or null parent_ids means an ordinary
        point; an absent endpoint_id means null. Every other known key is
@@ -1451,6 +1473,9 @@ def load(raw: dict[str, Any]) -> ProjectData:
        shape_type is read as a tangent to that Circle.
     6. Check references: each referenced ID exists and has the right type, no
        known object refers to one of unknown type, and there is no cycle.
+
+    Unknown content that holds NaN or Infinity, or that is nested 100 levels deep
+    or more, is rejected, because it could not be written as JSON again.
 
     Coordinates, directions and vertex order are trusted, not recomputed; the
     models only reduce bearings into [0, 2π).

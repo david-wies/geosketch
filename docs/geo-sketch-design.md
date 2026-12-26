@@ -141,7 +141,7 @@ ______________________________________________________________________
 2. **Selection**: canvas click or list click → `project.py.select(id)` → fires `selection_changed` → properties panel refreshes → canvas_view blits selection highlight (no full redraw)
 3. **Canvas full refresh**: explicit user action or viewport change → `canvas_view` calls `services/render.py` to get `RenderInstruction` list → draws all visible objects → saves background buffer for blitting → clears stale indicator
 4. **Cascade delete**: command calls `dep_graph.dependents_of(id)` to collect full closure → confirmation dialog lists them → user confirms → single command removes all; undo restores all
-5. **Persistence**: save/load uses `persistence/serializer.py` ↔ `project.py`; no UI involvement
+5. **Persistence**: `project.py` converts the project to and from a dict through `persistence/serializer.py`; the UI reads and writes the file, shows the warnings and sets the dirty flag again if a write fails
 
 ______________________________________________________________________
 
@@ -476,7 +476,7 @@ ______________________________________________________________________
 class Project:
     objects: dict[str, GeoObject]    # id → object (read-only property)
     metadata: ProjectMetadata        # title, created, last_modified, description (read-only property)
-    selection: str | None
+    selection: str | None            # read-only property; set by select()
     history: CommandHistory
     dep_graph: DependencyGraph
     id_factory: IDFactory
@@ -520,6 +520,7 @@ Unknown keys of the document, the metadata and the objects, and objects of unkno
 
 - Per-type counters: `{type_prefix: int}` (e.g. `"pt": 3` means next ID is `pt_004`)
 - `next_id(type_prefix) → str` — atomically increments and returns the formatted ID
+- An ID has at most 18 digits
 - `reseed(ids: list[str])` — on project load, finds the max `N` per type and sets counters above it
 
 ______________________________________________________________________

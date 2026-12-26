@@ -19,6 +19,7 @@
 import copy
 import json
 import math
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -185,6 +186,8 @@ def test_new_project_instance_is_empty_clean_and_untitled(project: Project) -> N
     assert not project.is_dirty
     assert not project.history.can_undo and not project.history.can_redo
     assert project.metadata.title == "Untitled"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", project.metadata.created)
+    assert project.metadata.last_modified == project.metadata.created
     assert project.next_id("pt") == "pt_001"
 
 
@@ -321,18 +324,66 @@ def test_history_action_that_raises_marks_dirty_and_stale_and_history_follows_st
     assert set(project.objects) == stored_after_step_back
 
 
-def test_undo_after_execute_with_a_raising_handler_restores_the_scene(scene: Project) -> None:
+def test_execute_of_an_applied_delete_is_refused_and_keeps_it_undoable(scene: Project) -> None:
     complete = dict(scene.objects)
     command = delete(scene, "pt_001")
     scene.bus.subscribe(OBJECT_DELETED, raise_boom)
     with pytest.raises(RuntimeError, match="boom"):
         scene.execute(command)
-    scene.bus.unsubscribe(OBJECT_DELETED, raise_boom)
+
+    with pytest.raises(ValueError, match="already applied"):
+        scene.execute(command)
 
     assert scene.undo() is command
-
     assert scene.objects == complete
-    assert scene.dep_graph.dependents_of("pt_001") >= {"ln_001", "ci_001", "ba_001"}
+
+
+@pytest.mark.parametrize("event", [OBJECT_CREATED, HISTORY_CHANGED, CANVAS_STALE])
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda project: project.execute(create(project, pt("pt_009", 0.0, 0.0))),
+        lambda project: project.undo(),
+        lambda project: project.redo(),
+        lambda project: project.new(),
+        lambda project: project.load(Project(EventBus()).save()),
+    ],
+    ids=["execute", "undo", "redo", "new", "load"],
+)
+def test_handler_that_changes_the_project_during_a_change_is_refused(
+    project: Project, event: str, act: Callable[[Project], Any]
+) -> None:
+    # Leave one command to undo and two to redo, so that both have work to do.
+    for number in range(1, 4):
+        project.execute(create(project, pt(f"pt_00{number}", 1.0, 2.0)))
+    project.undo()
+    project.undo()
+    refused: list[str] = []
+
+    def interfere(**_payload: Any) -> None:
+        with pytest.raises(RuntimeError, match="during a change") as caught:
+            act(project)
+        refused.append(str(caught.value))
+
+    project.bus.subscribe(event, interfere)
+    project.redo()
+    project.bus.unsubscribe(event, interfere)
+
+    assert len(refused) == 1
+    assert list(project.objects) == ["pt_001", "pt_002"]
+    project.undo()
+    assert list(project.objects) == ["pt_001"]
+
+
+def test_project_can_be_changed_after_a_handler_raised(project: Project) -> None:
+    project.bus.subscribe(CANVAS_STALE, raise_boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        project.execute(create(project, pt("pt_001", 1.0, 2.0)))
+    project.bus.unsubscribe(CANVAS_STALE, raise_boom)
+
+    project.undo()
+
+    assert not project.objects
 
 
 def test_execute_whose_mutation_fails_keeps_the_redo_stack(project: Project) -> None:
@@ -350,6 +401,7 @@ def test_undo_of_cascade_delete_restores_everything_before_the_first_event(
     scene: Project,
 ) -> None:
     complete = set(scene.objects)
+    order = list(scene.objects)
     scene.execute(delete(scene, "pt_001"))
     removed = complete - set(scene.objects)
     assert {"pt_001", "ln_001", "ci_001", "ba_001"} <= removed
@@ -358,29 +410,8 @@ def test_undo_of_cascade_delete_restores_everything_before_the_first_event(
 
     scene.undo()
 
-    assert {obj_id for obj_id, _ in seen} == removed
-    assert len(seen) == len(removed)
+    assert [obj_id for obj_id, _ in seen] == [obj_id for obj_id in order if obj_id in removed]
     assert all(store == complete for _, store in seen)
-
-
-def test_undo_of_cascade_delete_with_a_raising_handler_can_be_redone(scene: Project) -> None:
-    complete = dict(scene.objects)
-    command = delete(scene, "pt_001")
-    scene.execute(command)
-
-    def raise_on_create(obj_id: str) -> None:
-        raise RuntimeError(f"boom {obj_id}")
-
-    scene.bus.subscribe(OBJECT_CREATED, raise_on_create)
-    with pytest.raises(RuntimeError, match="boom"):
-        scene.undo()
-    assert scene.objects == complete
-    scene.bus.unsubscribe(OBJECT_CREATED, raise_on_create)
-
-    assert scene.redo() is command
-    assert "pt_001" not in scene.objects and "ln_001" not in scene.objects
-    assert scene.undo() is command
-    assert scene.objects == complete
 
 
 @pytest.mark.parametrize(
@@ -616,8 +647,26 @@ def test_load_restores_objects_and_metadata_and_returns_warnings(
     assert project.objects == built
     assert project.metadata.title == "Survey"
     assert project.metadata.created == document["metadata"]["created"]
-    assert len(warnings) == 2
-    assert "'spline'" in warnings[0] and "'mesh'" in warnings[1]
+    assert len(warnings) == 1
+    assert "'spline' (1), 'mesh' (1)" in warnings[0]
+
+
+@pytest.mark.parametrize("event", [HISTORY_CHANGED, SELECTION_CHANGED])
+def test_load_announces_the_new_project_even_if_an_earlier_handler_raises(
+    scene: Project, recorder: Recorder, document: dict[str, Any], event: str
+) -> None:
+    scene.select("pt_001")
+    scene.bus.subscribe(event, raise_boom)
+    late: list[str] = []
+    scene.bus.subscribe(PROJECT_LOADED, lambda: late.append(scene.metadata.title))
+    recorder.events.clear()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        scene.load(document)
+
+    assert recorder.names == [HISTORY_CHANGED, SELECTION_CHANGED, PROJECT_LOADED]
+    assert late == ["Survey"], "a listener after the history must be told as well"
+    assert not scene.is_dirty and not scene.history.can_undo
 
 
 def test_load_of_a_document_without_unknown_content_returns_no_warnings(

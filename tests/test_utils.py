@@ -512,3 +512,14 @@ def test_synchronous_dispatch():
     bus.fire(CANVAS_STALE)
     log.append("after")
     assert log == ["before", "during", "after"]
+
+
+def test_id_factory_refuses_to_mint_beyond_the_longest_valid_id():
+    factory = IDFactory()
+    factory.reseed(["pt_" + "9" * 17 + "8"])
+
+    assert factory.next_id("pt") == "pt_" + "9" * 18
+    with pytest.raises(ValueError, match="no IDs left"):
+        factory.next_id("pt")
+    with pytest.raises(ValueError, match="at most 18 digits"):
+        factory.reseed(["pt_1" + "0" * 18])
