@@ -137,7 +137,7 @@ class Point(GeoObject):
 
 `altitude` *defaults to 0.0 when absent or null in the JSON*. The serializer always writes it.
 
-`parent_ids` is `None` for an ordinary point. On an intersection point it holds two different IDs, each starting with `ln_` or `pg_`, in no meaningful order; `__post_init__` stores a tuple and raises `ValueError` otherwise. Its behaviour is specified in `spec/MVP.md` §Point → Intersection Points and Their Parents.
+`parent_ids` is `None` for an ordinary point. On an intersection point it holds two different IDs, each starting with `ln_` or `pg_`, in no meaningful order; `__post_init__` stores a tuple. It raises `ValueError` for a wrong count, a repeated ID or a wrong prefix, and `TypeError` if the value is not iterable. Its behaviour is specified in `spec/MVP.md` §Point → Intersection Points and Their Parents.
 
 ### 3.4 `geometry/models/line.py`
 
@@ -1069,6 +1069,8 @@ class IntersectionLostError(ValueError):
 
     Fields
     ------
+    action : str
+        The rejected edit, for example "move point 'pt_001'".
     point_ids : tuple[str, ...]
         Points that would lose their parents, sorted.
     dependent_ids : tuple[str, ...]
@@ -1191,7 +1193,7 @@ def recompute_dependents(
 
 `root` is the edited copy, `before` is the store before the edit, and `action` completes the message "Cannot ...". Objects are processed in dependency order, smallest ready ID first, and each result feeds the next.
 
-Intersection points use two functions in `services/geometry.py`: `intersection_crossings(parent_a, parent_b, points)` and `match_crossings(old, new)`, which pairs old and new crossings by smallest total distance, with ties broken by squared distance.
+Intersection points use two functions in `services/geometry.py`: `intersection_crossings(parent_a, parent_b, points)` and `match_crossings(old, new)`, which pairs old and new crossings by smallest total distance, with near-ties (about one millionth of the longest distance) broken by squared distance. Points with the same two parents share one matching. An edit that changes no crossing leaves the points as they are.
 
 ______________________________________________________________________
 

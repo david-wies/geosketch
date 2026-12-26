@@ -131,7 +131,9 @@ Only an intersection calculation sets `parent_ids`, and it cannot be edited. A R
 
 *Following the parents.* When a parent's geometry changes, the point's `easting` and `northing` are recomputed as part of the same edit, without a prompt, and one Undo restores everything. `altitude` is kept, because intersections are 2D.
 
-- All crossings of the two parents before the edit are matched to all their crossings after it, by smallest total distance; ties go to the smallest total squared distance, so points that slide along a line keep their order. Each point follows the old crossing it sits on. Points at the same position follow the same crossing. Extra crossings create no new points.
+- All crossings of the two parents before the edit are matched to all their crossings after it, by smallest total distance. Totals that differ by no more than about one millionth of the longest distance count as a tie, which goes to the smallest total squared distance, so points that slide along a line keep their order. Each point follows the old crossing it sits on. Points at the same position follow the same crossing. Extra crossings create no new points.
+- Only positions are compared. If one edit removes the crossing at one end of a line and adds one at the other end, that can look the same as every crossing sliding along by one place, and the points then move that way.
+- An edit that changes no crossing, such as one to an altitude, leaves the point as it is.
 - A point loses its intersection when its crossing has no match, even if the parents still cross elsewhere.
 - A crossing does not depend on rounding: a line through a polygon's corner, or along one of its edges, meets that corner or edge within `EPS_DISTANCE`, wherever the other vertices are. The same holds for a corner of one polygon that touches another polygon's boundary.
 
@@ -140,7 +142,7 @@ Only an intersection calculation sets `parent_ids`, and it cannot be edited. A R
 | Choice | Result |
 | -- | -- |
 | **Move** | The move happens and every object that uses the moved point updates. A point that lost its intersection becomes an ordinary point: `parent_ids` is cleared, and it stays at its last position, or goes to the requested position if it is the point being moved. Objects built on it are kept |
-| **Create new point** | The original point and all its objects stay unchanged. A new ordinary point is created at the requested position, with the original's colour, alpha and visibility, and its name plus `_new` |
+| **Create new point** | The point being moved and all the objects that use it stay unchanged. A new ordinary point is created at the requested position, with the colour, alpha and visibility of the point being moved, and its name plus `_new` |
 | **Cancel** | Nothing changes |
 
 Move and Create new point are each one undo step. Editing a polygon's vertex list can also remove an intersection; no point is being moved there, so the prompt offers only **Apply** (detach the points, as for Move) and **Cancel**.

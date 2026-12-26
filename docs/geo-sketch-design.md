@@ -17,8 +17,8 @@ ______________________________________________________________________
 | `numpy` | `>=2.0` | float64 arithmetic, vectorized operations | BSD-3 |
 | `matplotlib` | `>=3.8` | embedded 2D canvas, navigation toolbar | PSF |
 | `tkinter` / `ttk` | stdlib | desktop UI, forms, dialogs | Python stdlib |
-| `shapely` | `>=2.0` | polygon validity, intersection, distance | BSD |
-| `scipy` | `>=1.13` | convex hull (QHull), spatial indexing | BSD-3 |
+| `shapely` | `>=2.0` | polygon validity, distance, spatial indexing (`STRtree`) | BSD |
+| `scipy` | `>=1.13` | convex hull (QHull), crossing matching (`linear_sum_assignment`) | BSD-3 |
 
 ### Performance rationale
 
@@ -292,7 +292,7 @@ ______________________________________________________________________
 | Solid volume + centroid | Mirtich (1996) O(n) polyhedral mass algorithm | Layer stack → closed B-rep (polygon caps + triangulated lateral faces) → divergence theorem reduction. Cross-check: Vol = ⅓ Σₖ Ar(Γₖ)·r\_⊥ₖ (Wuttke 2021, Eq. 22). For two congruent parallel layers the volume simplifies to base_area × height (Wuttke 2021, §3.5). |
 | Line-line intersection | Parametric solve with `np.linalg.solve` | Returns None for parallel |
 | Line-polygon intersections | Signed distance of each vertex from the line; interpolation on edges that change side | A vertex within `EPS_DISTANCE` counts as on the line |
-| Polygon-polygon intersections | Vertices within `EPS_DISTANCE` of the other boundary, plus proper edge crossings | Same tolerance rule as line-polygon |
+| Polygon-polygon intersections | Vertices within `EPS_DISTANCE` of the other boundary, plus proper edge crossings | Same tolerance rule as line-polygon. An `STRtree` limits the test to edges whose bounding boxes nearly meet |
 | Ray-polygon distance | Parametric ray + shapely boundary intersection | Custom: filters t ≥ 0 |
 | Point-polygon distance | `0 if shapely.contains else shapely.distance` | GEOS distance is exact |
 | Polygon-polygon distance | `0 if shapely.intersects else shapely.distance` | GEOS distance |

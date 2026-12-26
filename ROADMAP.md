@@ -6,7 +6,7 @@ Snapshot: 2026-12-25, with #73, #81, #108 and #109 done. Scope comes from `spec/
 
 - **Built and tested:** models (10 types), utils, and the geometry, validation, dependency-graph and command services. All nine gate checks pass.
 - **Not started:** `project.py`, `persistence/`, `services/render.py`, `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
-- **GitHub:** 55 open issues (8 epics, 47 work items), 20 closed.
+- **GitHub:** 54 open issues (8 epics, 46 work items), 21 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
