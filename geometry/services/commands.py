@@ -74,7 +74,7 @@ import dataclasses
 import logging
 import math
 from collections import deque
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from geometry.models import GeoObject
@@ -189,6 +189,8 @@ class IntersectionLostError(ValueError):
 
     Fields
     ------
+    action : str
+        The rejected edit, for example ``"move point 'pt_001'"``.
     point_ids : tuple[str, ...]
         Sorted IDs of the Points that would lose their parents.
     dependent_ids : tuple[str, ...]
@@ -199,12 +201,17 @@ class IntersectionLostError(ValueError):
     def __init__(
         self, action: str, point_ids: tuple[str, ...], dependent_ids: tuple[str, ...]
     ) -> None:
-        super().__init__(
-            f"Cannot {action} without detaching intersection point(s) "
-            f"{', '.join(point_ids)} from their parents"
-        )
+        # All three go to the base class, so that copying and pickling work.
+        super().__init__(action, point_ids, dependent_ids)
+        self.action = action
         self.point_ids = point_ids
         self.dependent_ids = dependent_ids
+
+    def __str__(self) -> str:
+        return (
+            f"Cannot {self.action} without detaching intersection point(s) "
+            f"{', '.join(self.point_ids)} from their parents"
+        )
 
 
 def _require_detach(
@@ -261,17 +268,16 @@ def _install(
     graph: DependencyGraph,
     bus: EventBus,
     snapshot: Mapping[str, GeoObject],
-    rewired: Iterable[str],
 ) -> None:
     """Write ``snapshot`` into the store, then fire :data:`OBJECT_MODIFIED` per object.
 
-    ``rewired`` names the objects whose references differ between the before- and
-    after-snapshot; their graph edges are registered again. Events
-    follow the snapshot's own order and start only once the whole snapshot is in
-    the store, so a handler never sees a half-applied change.
+    Every object's graph edges are registered again, which changes nothing for one
+    whose references are the same. Events follow the snapshot's own order and
+    start only once the whole snapshot is in the store, so a handler never sees a
+    half-applied change.
     """
-    for oid in rewired:
-        graph.add(snapshot[oid])
+    for obj in snapshot.values():
+        graph.add(obj)
     objects.update(snapshot)
     for oid in snapshot:
         bus.fire(OBJECT_MODIFIED, obj_id=oid)
@@ -287,7 +293,7 @@ MAX_HISTORY = 100
 #: sequences). Mutating any of these changes which objects an object depends on,
 #: which means the dependency graph's edge set must be rebuilt — work that
 #: :class:`ModifyObjectCommand` deliberately does NOT do. Changing one through
-#: that command would leave the graph stale (a cascade delete or point-move would
+#: that command would leave the graph stale (a cascade delete or recompute would
 #: silently miss the new/old referent), so :class:`ModifyObjectCommand` rejects
 #: any change whose key is in this set and steers callers to the create/delete or
 #: vertex commands, which keep the graph in sync. The set is the union of every
@@ -946,7 +952,7 @@ class ModifyObjectCommand:
         # objects this one depends on, but ModifyObjectCommand intentionally
         # leaves the dependency graph untouched (it handles only envelope and
         # property fields). Editing a reference here would leave the graph stale
-        # — a later cascade delete or point-move would miss the new/old referent
+        # — a later cascade delete or recompute would miss the new/old referent
         # — a silent corruption. Reference edits must go through the
         # create/delete commands or :class:`ModifyPolygonVerticesCommand`, which
         # re-register the graph edges.
@@ -957,7 +963,8 @@ class ModifyObjectCommand:
                 f"{offending_refs} (object {obj_id!r}); this command handles "
                 f"envelope/property fields only and does not update the "
                 f"dependency graph. Route reference changes through the "
-                f"create/delete or vertex commands, which re-register graph edges."
+                f"create/delete or vertex commands, which re-register graph edges. "
+                f"parent_ids is only ever cleared, by an edit with detach=True."
             )
         offending_coords = sorted(changes.keys() & _COORDINATE_FIELDS)
         if offending_coords:
@@ -1028,8 +1035,8 @@ class MovePointCommand:
     northing. By default the constructor then raises
     :class:`IntersectionLostError` and nothing changes. With ``detach=True`` those
     Points become ordinary ones: ``parent_ids`` is cleared, and a Point whose
-    crossing vanished stays where it was. Only then does the command touch the
-    graph, which :meth:`undo` restores. Changing just the altitude of an
+    crossing vanished stays where it was. The graph follows, and :meth:`undo`
+    restores it. Changing just the altitude of an
     intersection Point detaches nothing.
 
     Eager-snapshot contract
@@ -1053,9 +1060,6 @@ class MovePointCommand:
         The dependency graph, updated for the detached Points on do/undo.
     _bus : EventBus
         Event bus for modify notifications.
-    _detached : set[str]
-        IDs of the Points that lose their parents; empty unless ``detach`` was
-        given and needed.
     _before : dict[str, GeoObject]
         Pre-move deep copies of the point and every dependent, keyed by ID, in
         the order of ``_after``.
@@ -1105,11 +1109,11 @@ class MovePointCommand:
             moved_point.altitude = altitude
         action = f"move point {point_id!r}"
         result = recompute_dependents(moved_point, objects, graph, action)
-        self._detached = set(result.lost)
+        detached = set(result.lost)
         if point.parent_ids is not None and (easting, northing) != (point.easting, point.northing):
-            self._detached.add(point_id)
+            detached.add(point_id)
             moved_point.parent_ids = None
-        _require_detach(self._detached, graph, action, detach=detach)
+        _require_detach(detached, graph, action, detach=detach)
 
         # Point first so the UI updates the marker before its dependents.
         self._after: dict[str, GeoObject] = {point_id: moved_point, **result.updated}
@@ -1117,11 +1121,11 @@ class MovePointCommand:
 
     def do(self) -> None:
         """Install the moved point and recomputed dependents; fire per object."""
-        _install(self._objects, self._graph, self._bus, self._after, self._detached)
+        _install(self._objects, self._graph, self._bus, self._after)
 
     def undo(self) -> None:
         """Restore the pre-move point and dependents; fire per object."""
-        _install(self._objects, self._graph, self._bus, self._before, self._detached)
+        _install(self._objects, self._graph, self._bus, self._before)
 
 
 class ModifyPolygonVerticesCommand:
@@ -1173,9 +1177,6 @@ class ModifyPolygonVerticesCommand:
         The dependency graph re-registered on do/undo.
     _bus : EventBus
         Event bus for modify notifications.
-    _rewired : tuple[str, ...]
-        IDs whose graph edges change: the polygon, and the Points detached by the
-        edit.
     _before : dict[str, GeoObject]
         Pre-edit deep copies of the polygon and every dependent, keyed by ID, in
         the order of ``_after``.
@@ -1245,18 +1246,17 @@ class ModifyPolygonVerticesCommand:
         action = f"edit vertices of polygon {polygon_id!r}"
         result = recompute_dependents(after, objects, graph, action)
         _require_detach(result.lost, graph, action, detach=detach)
-        self._rewired = (polygon_id, *result.lost)
         self._after: dict[str, GeoObject] = {polygon_id: after, **result.updated}
         self._before = {oid: copy.deepcopy(objects[oid]) for oid in self._after}
         self.description = f"Edit vertices of '{polygon.name}'"
 
     def do(self) -> None:
         """Install the polygon and its dependents, re-register edges, fire per object."""
-        _install(self._objects, self._graph, self._bus, self._after, self._rewired)
+        _install(self._objects, self._graph, self._bus, self._after)
 
     def undo(self) -> None:
         """Restore the polygon and its dependents, re-register edges, fire per object."""
-        _install(self._objects, self._graph, self._bus, self._before, self._rewired)
+        _install(self._objects, self._graph, self._bus, self._before)
 
 
 class BulkImportCommand:

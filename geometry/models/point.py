@@ -50,7 +50,8 @@ class Point(GeoObject):
         IDs of the two objects this point is the intersection of: two different
         Line (``ln_``) or Polygon (``pg_``) IDs. Their order carries no meaning.
         ``None`` (the default) means an ordinary point. The constructor converts
-        any other sequence to a tuple.
+        any other iterable to a tuple; it raises ``ValueError`` for a wrong count,
+        a repeated ID or a wrong prefix, and ``TypeError`` for a non-iterable.
 
     See Also
     --------
@@ -78,7 +79,10 @@ class Point(GeoObject):
             if (
                 len(parent_ids) != 2
                 or parent_ids[0] == parent_ids[1]
-                or not all(str(parent_id).startswith(("ln_", "pg_")) for parent_id in parent_ids)
+                or not all(
+                    isinstance(parent_id, str) and parent_id.startswith(("ln_", "pg_"))
+                    for parent_id in parent_ids
+                )
             ):
                 raise ValueError(
                     f"Point.parent_ids must be None or two different Line ('ln_') or "

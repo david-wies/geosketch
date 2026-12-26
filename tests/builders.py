@@ -25,7 +25,14 @@ from geometry.models.polygon import Polygon
 from geometry.models.ray import Ray
 
 
-def pt(pid: str, easting: float, northing: float, altitude: float = 0.0) -> Point:
+def pt(
+    pid: str,
+    easting: float,
+    northing: float,
+    altitude: float = 0.0,
+    *,
+    parent_ids: tuple[str, str] | None = None,
+) -> Point:
     return Point(
         id=pid,
         name=pid,
@@ -35,6 +42,7 @@ def pt(pid: str, easting: float, northing: float, altitude: float = 0.0) -> Poin
         northing=float(northing),
         altitude=float(altitude),
         color="#000000",
+        parent_ids=parent_ids,
     )
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import math
+import pickle
 
 import pytest
 
@@ -65,8 +66,7 @@ def position(store: dict[str, GeoObject], point_id: str) -> tuple[float, float]:
 
 def crossing_scene(*extra: GeoObject) -> tuple[dict[str, GeoObject], DependencyGraph]:
     """Two lines crossing at (5, 5), with pt_005 as their intersection point."""
-    crossing = pt("pt_005", 5, 5, altitude=7)
-    crossing.parent_ids = ("ln_001", "ln_002")
+    crossing = pt("pt_005", 5, 5, altitude=7, parent_ids=("ln_001", "ln_002"))
     return build(
         pt("pt_001", 0, 0),
         pt("pt_002", 10, 10),
@@ -130,8 +130,7 @@ def test_lost_point_is_detached_in_place():
 
 def test_second_level_intersection_follows():
     # pt_009 is the intersection of ln_004 with ln_003, which is built on pt_005.
-    second = pt("pt_009", 5, 2.5)
-    second.parent_ids = ("ln_003", "ln_004")
+    second = pt("pt_009", 5, 2.5, parent_ids=("ln_003", "ln_004"))
     scene = crossing_scene(
         pt("pt_006", 5, 0),
         line("ln_003", "pt_006", "pt_005"),
@@ -154,8 +153,7 @@ def teeth_scene(second_peak: float) -> tuple[dict[str, GeoObject], DependencyGra
     """
     ring = [(0, 0), (100, 0), (90, second_peak), (80, 2), (20, 2), (10, 10)]
     vertices = [pt(f"pt_{i:03d}", *corner) for i, corner in enumerate(ring, 1)]
-    crossing = pt("pt_009", 5, 5)
-    crossing.parent_ids = ("ln_001", "pg_001")
+    crossing = pt("pt_009", 5, 5, parent_ids=("ln_001", "pg_001"))
     return build(
         *vertices,
         poly("pg_001", [vertex.id for vertex in vertices]),
@@ -187,22 +185,38 @@ def test_point_whose_parents_did_not_cross_before_is_lost():
     assert position(result.updated, "pt_005") == (5, 5)
 
 
+@pytest.mark.parametrize("stored", [(5, 5), (900, 900)])
+def test_edit_that_changes_no_crossing_leaves_the_point_alone(stored):
+    # A loaded file is trusted, so a point may not match its parents.
+    objects, graph = crossing_scene()
+    objects["pt_005"] = pt("pt_005", *stored, parent_ids=("ln_001", "ln_002"))
+    move(objects, graph, "pt_002", (10, 10), altitude=3).do()
+    assert position(objects, "pt_005") == stored
+    assert point_in(objects, "pt_005").parent_ids == ("ln_001", "ln_002")
+
+
+def test_altitude_edit_of_parents_that_do_not_cross_detaches_nothing():
+    objects, graph = crossing_scene()
+    objects["pt_002"] = pt("pt_002", 10, -10)  # ln_001 is now parallel to ln_002
+    move(objects, graph, "pt_002", (10, -10), altitude=3).do()
+    assert point_in(objects, "pt_005").parent_ids == ("ln_001", "ln_002")
+
+
 def test_points_sliding_along_the_parent_line_keep_their_order():
     # The peak moves so far that both crossings pass each other's old position,
     # so either assignment has the same total distance.
     east, north = 500_000, 4_500_000
     ring = [(0, 0), (100, 0), (100, 50), (60, 50), (50, 90), (40, 50), (0, 50)]
     vertices = [pt(f"pt_{i:03d}", east + e, north + n) for i, (e, n) in enumerate(ring, 1)]
-    left, right = pt("pt_010", east + 45, north + 70), pt("pt_011", east + 55, north + 70)
-    left.parent_ids = right.parent_ids = ("ln_001", "pg_001")
+    parents = ("ln_001", "pg_001")
     objects, graph = build(
         *vertices,
         poly("pg_001", [vertex.id for vertex in vertices]),
         pt("pt_008", east - 10, north + 70),
         pt("pt_009", east + 110, north + 70),
         line("ln_001", "pt_008", "pt_009"),
-        left,
-        right,
+        pt("pt_010", east + 45, north + 70, parent_ids=parents),
+        pt("pt_011", east + 55, north + 70, parent_ids=parents),
     )
     MovePointCommand(
         objects, graph, EventBus(), "pt_005", easting=east + 10, northing=north + 90
@@ -212,8 +226,7 @@ def test_points_sliding_along_the_parent_line_keep_their_order():
 
 
 def test_coincident_points_both_follow():
-    twin = pt("pt_006", 5, 5)
-    twin.parent_ids = ("ln_002", "ln_001")
+    twin = pt("pt_006", 5, 5, parent_ids=("ln_002", "ln_001"))
     result = recompute_move(*crossing_scene(twin), "pt_002", (10, 20))
     assert position(result.updated, "pt_005") == pytest.approx((10 / 3, 20 / 3))
     assert position(result.updated, "pt_006") == position(result.updated, "pt_005")
@@ -267,8 +280,7 @@ def test_inputs_are_not_changed():
 
 def test_cycle_is_a_structural_error():
     # pg_001 has its own intersection point as a vertex.
-    crossing = pt("pt_004", 5, 0)
-    crossing.parent_ids = ("ln_001", "pg_001")
+    crossing = pt("pt_004", 5, 0, parent_ids=("ln_001", "pg_001"))
     objects, graph = build(
         pt("pt_001", 0, 0),
         pt("pt_002", 10, 0),
@@ -277,7 +289,7 @@ def test_cycle_is_a_structural_error():
         poly("pg_001", ["pt_001", "pt_002", "pt_004"]),
         crossing,
     )
-    with pytest.raises(RuntimeError, match=r"move point 'pt_003'.*cycle"):
+    with pytest.raises(RuntimeError, match=r"move point 'pt_003'.*dependents form a cycle"):
         recompute_move(objects, graph, "pt_003", (6, 6))
 
 
@@ -288,10 +300,22 @@ def test_parent_of_the_wrong_type_is_a_structural_error():
         recompute_move(objects, graph, "pt_002", (10, 20))
 
 
-def test_corrupt_dependent_is_a_structural_error():
+@pytest.mark.parametrize("line_id", ["ln_001", "ln_002"], ids=["affected", "unaffected"])
+@pytest.mark.parametrize("bad_id", ["", 5])
+def test_corrupt_line_is_a_structural_error(line_id, bad_id, caplog):
+    # The move changes ln_001. ln_002 is only read, as the other parent of pt_005.
     objects, graph = crossing_scene()
-    line_in(objects, "ln_001").point_b_id = ""
-    with pytest.raises(RuntimeError, match=r"move point 'pt_001'.*ln_001.*inconsistent"):
+    line_in(objects, line_id).point_b_id = bad_id
+    with pytest.raises(RuntimeError, match=rf"move point 'pt_001'.*{line_id}.*inconsistent"):
+        recompute_move(objects, graph, "pt_001", (1, 1))
+    assert "Cannot move point 'pt_001'" in caplog.text
+
+
+@pytest.mark.parametrize("parent_ids", [("ln_001",), ("ln_001", ""), ("ln_001", 5), "ln_001"])
+def test_corrupt_parent_ids_are_a_structural_error(parent_ids):
+    objects, graph = crossing_scene()
+    point_in(objects, "pt_005").parent_ids = parent_ids
+    with pytest.raises(RuntimeError, match=r"pt_005.*parent_ids.*inconsistent"):
         recompute_move(objects, graph, "pt_001", (1, 1))
 
 
@@ -347,15 +371,44 @@ def test_direct_move_raises_and_changes_nothing():
     assert_move_asks_first("pt_005", (5, 6))
 
 
+def test_the_smallest_direct_move_raises():
+    # The rule is any difference at all, so no tolerance may hide this one.
+    objects, graph = built_on_scene()
+    with pytest.raises(IntersectionLostError):
+        move(objects, graph, "pt_005", (5 + 1e-9, 5))
+
+
+def test_lost_and_dependent_ids_are_sorted():
+    # Five of each, so that neither set order nor dependency order passes by luck.
+    parents = ("ln_001", "ln_002")
+    twins = [pt(f"pt_{i:03d}", 5, 5, parent_ids=parents) for i in (24, 21, 23, 20, 22)]
+    lines = [line(f"ln_{i:03d}", f"pt_{i:03d}", "pt_006") for i in (24, 21, 23, 20, 22)]
+    objects, graph = crossing_scene(*twins, pt("pt_006", 5, 0), *lines)
+    with pytest.raises(IntersectionLostError) as excinfo:
+        move(objects, graph, "pt_002", (10, -10))
+    assert excinfo.value.point_ids == ("pt_005", *(f"pt_{i:03d}" for i in range(20, 25)))
+    assert excinfo.value.dependent_ids == tuple(f"ln_{i:03d}" for i in range(20, 25))
+    result = recompute_move(objects, graph, "pt_002", (10, -10))
+    assert result.lost == excinfo.value.point_ids
+
+
+def test_intersection_lost_error_can_be_copied():
+    error = IntersectionLostError("move point 'pt_001'", ("pt_005",), ("ln_003",))
+    for twin in (copy.copy(error), pickle.loads(pickle.dumps(error))):
+        assert str(twin) == str(error)
+        assert (twin.point_ids, twin.dependent_ids) == (("pt_005",), ("ln_003",))
+
+
 def test_lost_points_are_not_listed_as_built_on():
-    # pt_009 is lost with pt_005, although it is also built on it through ln_003.
-    chained = pt("pt_009", 5, 5)
-    chained.parent_ids = ("ln_001", "ln_003")
+    # pt_000 is lost with pt_005, although it is also built on it through ln_003.
+    chained = pt("pt_000", 5, 5, parent_ids=("ln_001", "ln_003"))
     objects, graph = crossing_scene(pt("pt_006", 0, 5), line("ln_003", "pt_006", "pt_005"), chained)
     with pytest.raises(IntersectionLostError) as excinfo:
         move(objects, graph, "pt_002", (0, 0))
-    assert excinfo.value.point_ids == ("pt_005", "pt_009")
+    assert excinfo.value.point_ids == ("pt_000", "pt_005")
     assert excinfo.value.dependent_ids == ("ln_003",)
+    # pt_000 is recomputed last, but the IDs are sorted.
+    assert recompute_move(objects, graph, "pt_002", (0, 0)).lost == ("pt_000", "pt_005")
 
 
 @pytest.mark.parametrize(
@@ -383,8 +436,7 @@ def test_detach_do_undo_redo(point_id, to, expected):
 
 
 def test_detaching_coincident_points_updates_the_graph_for_both():
-    twin = pt("pt_006", 5, 5)
-    twin.parent_ids = ("ln_002", "ln_001")
+    twin = pt("pt_006", 5, 5, parent_ids=("ln_002", "ln_001"))
     objects, graph = crossing_scene(twin)
     before = copy.deepcopy(objects)
     points = {"pt_005", "pt_006"}
@@ -487,9 +539,8 @@ def test_corner_built_on_an_edge_keeps_touching_it(northing):
     # touch. The edge turns, but the corner turns with it.
     east, north = 500_000, 4_500_000
     corners = [(0, 0), (100, -10), (100, 60), (0, 60), (30, -50), (30, -20), (30, -70), (70, -70)]
-    corner, touch = pt("pt_009", east + 30, north - 3), pt("pt_010", east + 30, north - 3)
-    corner.parent_ids = ("ln_001", "pg_001")
-    touch.parent_ids = ("pg_001", "pg_002")
+    corner = pt("pt_009", east + 30, north - 3, parent_ids=("ln_001", "pg_001"))
+    touch = pt("pt_010", east + 30, north - 3, parent_ids=("pg_001", "pg_002"))
     objects, graph = build(
         *(pt(f"pt_{i:03d}", east + e, north + n) for i, (e, n) in enumerate(corners, 1)),
         poly("pg_001", ["pt_001", "pt_002", "pt_003", "pt_004"]),
@@ -514,9 +565,8 @@ _LOWER = ("pt_001", "pt_002", "pt_007", "pt_008")  # the line now passes above t
 
 def square_scene() -> tuple[dict[str, GeoObject], DependencyGraph]:
     """A square crossed by a line, with objects built on both and the spare corners."""
-    west, east = pt("pt_011", 0, 5), pt("pt_012", 10, 5)
-    west.parent_ids = ("ln_001", "pg_001")
-    east.parent_ids = ("pg_001", "ln_001")
+    west = pt("pt_011", 0, 5, parent_ids=("ln_001", "pg_001"))
+    east = pt("pt_012", 10, 5, parent_ids=("pg_001", "ln_001"))
     corners = [(0, 0), (10, 0), (10, 10), (0, 10), (20, 0), (20, 10), (10, 4), (0, 4)]
     return build(
         *(pt(f"pt_{i:03d}", *corner) for i, corner in enumerate(corners, 1)),
@@ -618,10 +668,20 @@ def test_vertex_edit_detaches_only_the_lost_point():
     assert "pt_012" not in graph.dependents_of("ln_001")
 
 
-def test_vertex_edit_rejects_a_cycle():
+@pytest.mark.parametrize("vertex", ["pt_012", "pt_022"], ids=["direct", "through-a-line"])
+def test_vertex_edit_rejects_a_cycle(vertex):
     objects, graph = square_scene()
-    ring = ("pt_001", "pt_002", "pt_012", "pt_004")
-    with pytest.raises(ValueError, match="depends on"):
+    # pt_022 is where ln_002, which is built on pt_012, meets ln_003.
+    for item in (
+        pt("pt_020", 5, 9),
+        pt("pt_021", 15, 9),
+        line("ln_003", "pt_020", "pt_021"),
+        pt("pt_022", 10, 9, parent_ids=("ln_002", "ln_003")),
+    ):
+        objects[item.id] = item
+        graph.add(item)
+    ring = ("pt_001", "pt_002", vertex, "pt_004")
+    with pytest.raises(ValueError, match=rf"{vertex}.*depends on"):
         ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", ring)
 
 

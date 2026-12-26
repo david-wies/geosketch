@@ -12,16 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reverse-reference dependency graph for cascade delete and point-move recompute.
+"""Reverse-reference dependency graph for cascade delete and dependent recompute.
 
 References between objects are ID strings (an ordinary ``Point`` depends on
 nothing; an intersection ``Point`` depends on its two parents; a ``Line``
 depends on its two endpoint points; a ``Tangent`` depends on its shape and its
 point; and so on — see :meth:`DependencyGraph.deps_for_type`). When a point
-moves or is deleted, every object that transitively references it must be
-recomputed or removed. Scanning the whole object store for each such operation
-is O(|all objects|); this graph reduces it to O(|affected|) by maintaining the
-reverse edges explicitly and walking them with a breadth-first traversal.
+moves or a polygon gets new vertices, every object that transitively references
+it must be recomputed; when an object is deleted, they must be removed.
+Scanning the whole object store for each such operation is O(|all objects|); this
+graph reduces it to O(|affected|) by maintaining the reverse edges explicitly and
+walking them with a breadth-first traversal.
 
 The preferred entry point for command code is :meth:`DependencyGraph.add`, which
 derives the correct dependency set from the object's type automatically. Call
@@ -77,7 +78,7 @@ class DependencyGraph:
 
     Forward edges record what each object depends on; reverse edges record what
     depends on each object. ``dependents_of`` walks the reverse edges to collect
-    the full transitive closure of objects affected by a delete or point-move,
+    the full transitive closure of objects affected by a delete or a geometry edit,
     without scanning the entire object store.
 
     Not thread-safe; callers must serialise mutations. This is intentional for
@@ -993,7 +994,21 @@ def deps_for_type(obj: GeoObject) -> set[str]:
         # A guard, not a class pattern: one more class pattern takes pyright past
         # the limit up to which it narrows ``obj`` in the arms below.
         case "point", _ if isinstance(obj, Point):
-            return set(obj.parent_ids or ())
+            if obj.parent_ids is None:
+                return set()
+            # The constructor checks this too; like the guards below, this one is
+            # for an instance that was changed afterwards.
+            if len(obj.parent_ids) != 2 or not all(obj.parent_ids):
+                raise ValueError(
+                    f"deps_for_type: point {obj.id!r} must have two non-empty "
+                    f"parent_ids; got {obj.parent_ids!r}"
+                )
+            if any(not isinstance(p, str) for p in obj.parent_ids):
+                raise TypeError(
+                    f"deps_for_type: point {obj.id!r} has non-str element(s) in "
+                    f"parent_ids={obj.parent_ids!r}"
+                )
+            return set(obj.parent_ids)
         case "line", Line():
             if not isinstance(obj.point_a_id, str):
                 raise TypeError(

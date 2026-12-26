@@ -1053,6 +1053,7 @@ def test_point_parent_ids_list_is_stored_as_tuple():
         ("ln_001", "ln_001"),
         ("ln_001", "ry_001"),
         ("ln_001", ""),
+        (pathlib.PurePosixPath("ln_001"), "pg_001"),  # looks right only as a string
     ],
 )
 def test_point_rejects_bad_parent_ids(bad):

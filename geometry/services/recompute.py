@@ -103,7 +103,6 @@ def recompute_dependents(
         Supplies the dependents of ``root``.
     action : str
         Completes the message "Cannot ...", for example ``"move point 'pt_001'"``.
-        Its first word also names the edit: "the move was rejected".
 
     Returns
     -------
@@ -123,24 +122,35 @@ def recompute_dependents(
         order = list(_dependency_order(root.id, before, graph))
     except CycleError as exc:
         # A CycleError is a ValueError, which callers read as a rejected edit.
+        _logger.exception("Cannot %s: the dependents form a cycle", action)
         raise RuntimeError(
             f"Cannot {action}: the dependents form a cycle {exc.args[1]!r}; "
             f"the store is inconsistent"
         ) from exc
     except (ValueError, AttributeError, TypeError) as exc:
         # A dependent with a corrupt reference; ``deps_for_type`` names it.
+        _logger.exception("Cannot %s: a dependent is structurally inconsistent", action)
         raise RuntimeError(
             f"Cannot {action}: a dependent is structurally inconsistent ({exc!r}); "
             f"the store is inconsistent"
         ) from exc
 
     store = {**before, root.id: root}
+    # Points with the same parents share one entry, because finding and matching
+    # the crossings is the slow part. An entry cannot go stale: the parents, and
+    # all their points, get their new state before any point that follows them.
+    matched: dict[tuple[str, ...], _MatchedCrossings] = {}
     lost: list[str] = []
     for dep_id in order:
         dependent = before[dep_id]
         try:
             if isinstance(dependent, Point) and dependent.parent_ids is not None:
-                followed = _follow_parents(dependent, dependent.parent_ids, before, store)
+                # Sorted, because the order of the IDs carries no meaning but
+                # would change the rounding.
+                pair = tuple(sorted(dependent.parent_ids))
+                if pair not in matched:
+                    matched[pair] = _match_parents(pair, before, store)
+                followed = _follow_parents(dependent, matched[pair])
                 if followed is None:
                     lost.append(dep_id)
                     followed = dataclasses.replace(dependent, parent_ids=None)
@@ -158,7 +168,7 @@ def recompute_dependents(
             )
             raise ValueError(
                 f"Cannot {action}: it would invalidate dependent {dep_id!r} ({exc}); "
-                f"the {action.partition(' ')[0]} was rejected"
+                f"the edit was rejected"
             ) from exc
         except (KeyError, AttributeError, TypeError) as exc:
             # A structural inconsistency rather than invalid geometry: the
@@ -198,14 +208,13 @@ def _dependency_order(
         {dep_id: deps_for_type(objects[dep_id]) & affected for dep_id in affected}
     )
     sorter.prepare()
-    ready = list(sorter.get_ready())
-    heapq.heapify(ready)
-    while ready:
+    ready: list[str] = []
+    while sorter.is_active():
+        for unblocked in sorter.get_ready():
+            heapq.heappush(ready, unblocked)
         dep_id = heapq.heappop(ready)
         yield dep_id
         sorter.done(dep_id)
-        for unblocked in sorter.get_ready():
-            heapq.heappush(ready, unblocked)
 
 
 def _point_at(store: Mapping[str, GeoObject], point_id: str) -> Point:
@@ -224,43 +233,75 @@ def _point_at(store: Mapping[str, GeoObject], point_id: str) -> Point:
     return obj
 
 
-def _crossings(parent_ids: tuple[str, str], store: Mapping[str, GeoObject]) -> list[np.ndarray]:
+def _crossings(parent_ids: tuple[str, ...], store: Mapping[str, GeoObject]) -> list[np.ndarray]:
     """Every crossing of the two parents, as they are in ``store``.
 
-    The parents are taken in sorted ID order, because the order in ``parent_ids``
-    carries no meaning but would change the rounding.
+    Raises
+    ------
+    KeyError
+        If a parent, or a point it uses, is absent from ``store``.
+    TypeError
+        If a parent is not a Line or Polygon, or its references are corrupt.
     """
     parents: list[Line | Polygon] = []
     points: dict[str, Point] = {}
-    for parent_id in sorted(parent_ids):
+    for parent_id in parent_ids:
         parent = store[parent_id]
         if not isinstance(parent, (Line, Polygon)):
             raise TypeError(
                 f"object {parent_id!r} is a {type(parent).__name__}, not a Line or Polygon"
             )
         parents.append(parent)
-        points.update({pid: _point_at(store, pid) for pid in deps_for_type(parent)})
+        try:
+            point_ids = deps_for_type(parent)
+        except ValueError as exc:
+            # A ValueError would read as an edit that the geometry forbids.
+            raise TypeError(f"parent {parent_id!r} has a corrupt reference: {exc}") from exc
+        points.update({pid: _point_at(store, pid) for pid in point_ids})
     return intersection_crossings(parents[0], parents[1], points)
 
 
-def _follow_parents(
-    point: Point,
-    parent_ids: tuple[str, str],
-    before: Mapping[str, GeoObject],
-    after: Mapping[str, GeoObject],
-) -> Point | None:
+@dataclass(frozen=True)
+class _MatchedCrossings:
+    """The crossings of two parents before and after an edit.
+
+    Fields
+    ------
+    old, new : list[numpy.ndarray]
+        All crossings before and after the edit.
+    matches : list[int or None]
+        For each old crossing, the index of its new one, or ``None`` if it is gone.
+    """
+
+    old: list[np.ndarray]
+    new: list[np.ndarray]
+    matches: list[int | None]
+
+
+def _match_parents(
+    parent_ids: tuple[str, ...], before: Mapping[str, GeoObject], after: Mapping[str, GeoObject]
+) -> _MatchedCrossings:
+    """Match the crossings of two parents in ``before`` to those in ``after``."""
+    old, new = _crossings(parent_ids, before), _crossings(parent_ids, after)
+    return _MatchedCrossings(old, new, match_crossings(old, new))
+
+
+def _follow_parents(point: Point, crossings: _MatchedCrossings) -> Point | None:
     """Return ``point`` moved with its intersection, or ``None`` if that is gone.
 
     The point follows the old crossing nearest to it. Its altitude is kept,
-    because intersections are 2D.
+    because intersections are 2D. An edit that changes no crossing, such as one to
+    an altitude, leaves the point as it is, even if a loaded file placed it away
+    from its parents' crossings.
     """
-    old = _crossings(parent_ids, before)
+    old, new = crossings.old, crossings.new
+    if np.array_equal(old, new):
+        return copy.deepcopy(point)
     if not old:
         return None
-    new = _crossings(parent_ids, after)
     here = np.array([point.easting, point.northing])
     nearest = min(range(len(old)), key=lambda i: float(np.hypot(*(old[i] - here))))
-    match = match_crossings(old, new)[nearest]
+    match = crossings.matches[nearest]
     if match is None:
         return None
     return dataclasses.replace(point, easting=float(new[match][0]), northing=float(new[match][1]))
@@ -322,12 +363,12 @@ def _recompute_dependent(obj: GeoObject, store: Mapping[str, GeoObject]) -> GeoO
             result.elevation = float(elevation(origin, endpoint))
             result.length = float(distance(origin, endpoint))
             # The deepcopy + setattr install path bypasses
-            # ``Vector.__post_init__``, so mirror its length guard here: a
-            # move that collapses the origin onto the endpoint yields
+            # ``Vector.__post_init__``, so mirror its length guard here: an
+            # edit that collapses the origin onto the endpoint yields
             # length ~ 0 and would otherwise install a degenerate Vector
             # silently. Raising ValueError routes through the ``except
             # ValueError`` arm in ``recompute_dependents`` and surfaces as a rejected
-            # move (the Tangent zero-radius analogue does the same).
+            # edit (the Tangent zero-radius analogue does the same).
             if not math.isfinite(result.length) or result.length <= EPS_DISTANCE:
                 raise ValueError(
                     f"vector {result.id!r} would collapse onto its "
@@ -346,14 +387,12 @@ def _recompute_dependent(obj: GeoObject, store: Mapping[str, GeoObject]) -> GeoO
         result.direction = _directed_value(az, result.direction_mode)
         # elevation is deliberately not recomputed (see the docstring).
     elif isinstance(result, Polygon):
-        # A point move refreshes only the cached convexity flag; it
-        # deliberately does NOT re-wind or re-validate simplicity of a
-        # polygon containing the moved point. MVP.md lists the point-move
-        # recomputes (line directions, vector endpoints, intersection
-        # points) and exempts point moves from the degeneracy rule
-        # ("Polygon Degeneracy"), while re-winding and validation are the
-        # vertex-edit command's job, so a coordinate move only touches
-        # is_convex. Do not "fix" this to call the polygon validators here.
+        # A vertex that moves refreshes only the cached convexity flag, whether
+        # it was moved directly or is an intersection point that followed its
+        # parents. This deliberately does NOT re-wind or re-validate the
+        # polygon: MVP.md ("Polygon Degeneracy") exempts moved points, and
+        # re-winding and validation happen only when this polygon's own vertex
+        # list is edited. Do not "fix" this to call the polygon validators here.
         vertices = {pid: _point_at(store, pid) for pid in result.point_ids}
         result.is_convex = bool(is_convex(result, vertices))
     # Ray / Circle / Ball / Cylinder / Solid: unchanged copy.
