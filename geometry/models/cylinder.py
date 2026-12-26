@@ -16,7 +16,13 @@ import math
 from dataclasses import dataclass, field
 from typing import Literal
 
-from geometry.models.common import DirectionMode, DirectionUnits, GeoObject, ObjectType
+from geometry.models.common import (
+    DirectionMode,
+    DirectionUnits,
+    GeoObject,
+    ObjectType,
+    normalize_bearing,
+)
 from geometry.utils.constants import EPS_ANGLE, EPS_DISTANCE
 
 # ``axis_mode`` is typed ``Literal["vertical", "inclined"]``, but Python does
@@ -125,7 +131,7 @@ class Cylinder(GeoObject):
             # Normalize the bearing into [0, 2π) for canonical storage, matching
             # ElevatedObject.direction. Done only for inclined mode: vertical mode
             # forces axis_azimuth ≈ 0.0, which is already canonical.
-            self.axis_azimuth = self.axis_azimuth % (2 * math.pi)
+            self.axis_azimuth = normalize_bearing(self.axis_azimuth)
             # Check the near-vertical case first so that values within EPS_ANGLE
             # of π/2 get the actionable "use axis_mode='vertical'" message instead
             # of the generic range message (the range check uses strict <, so

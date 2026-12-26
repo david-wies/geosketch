@@ -45,19 +45,18 @@ Two restore strategies coexist, chosen per command:
 
 Collaborators, not a Project
 ----------------------------
-``geometry/project.py`` is still an empty stub, so there is no ``Project`` class
-to own the store. Each command is instead constructed with the three live
-collaborators it needs:
+:class:`~geometry.project.Project` owns the object store and pushes commands
+into a :class:`CommandHistory`. Each command is nevertheless constructed with
+the three live collaborators it needs, so ``services/`` never imports
+``project.py``:
 
 * ``objects`` — the ``dict[str, GeoObject]`` object store (ID -> object);
 * ``graph`` — the :class:`~geometry.services.dep_graph.DependencyGraph` that
   tracks reference edges for cascade delete and dependent recompute;
 * ``bus`` — the :class:`~geometry.utils.events.EventBus` that notifies the UI.
 
-A future ``Project`` will own all three and push commands into a
-:class:`CommandHistory`; until then the command layer stands alone and the tests
-wire the collaborators directly. This module imports only models, services, and
-utils — never ``tkinter`` or ``matplotlib``.
+This module imports only models, services, and utils — never ``tkinter`` or
+``matplotlib``.
 
 Recompute on geometry change
 ----------------------------
@@ -918,8 +917,7 @@ class ModifyObjectCommand:
     ) -> None:
         # ``graph`` is accepted but unused: an envelope/property edit changes no
         # references, so the dependency graph never needs updating. Keeping it in
-        # the signature lets the (future) Project construct every command the
-        # same way.
+        # the signature lets a caller construct every command the same way.
         del graph
         self._objects = objects
         self._obj_id = obj_id

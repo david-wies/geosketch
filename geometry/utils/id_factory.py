@@ -48,15 +48,44 @@ import re
 # letters; ``<n>`` is one or more ASCII decimal digits with no sign. The
 # digit class is spelled ``[0-9]`` rather than ``\d`` so that non-ASCII
 # Unicode digits (which ``\d`` matches) are rejected — keeping reseed's
-# accepted format identical to the ASCII-strict ``next_id`` path. The
-# regex is anchored so trailing garbage is rejected rather than silently
-# accepted.
-_ID_RE: re.Pattern[str] = re.compile(r"^([a-z]+)_([0-9]+)$")
+# accepted format identical to the ASCII-strict ``next_id`` path. Use it
+# with ``fullmatch``: ``$`` would accept a trailing newline.
+_ID_RE: re.Pattern[str] = re.compile(r"([a-z]+)_([0-9]+)")
 
 # The minimum width to zero-pad the integer suffix to. Pure cosmetic —
 # the persistence regex accepts any positive integer width, but matching
 # the spec's example IDs (``pt_001``) keeps file diffs readable.
 _PAD_WIDTH = 3
+
+
+def parse_id(raw: str) -> tuple[str, int]:
+    """Split an ID into its prefix and its number.
+
+    Parameters
+    ----------
+    raw : str
+        The ID, e.g. ``"pt_001"``.
+
+    Returns
+    -------
+    tuple[str, int]
+        The prefix and the number, e.g. ``("pt", 1)``.
+
+    Raises
+    ------
+    ValueError
+        If ``raw`` is not ``<prefix>_<positive_int>`` with a lowercase ASCII prefix.
+    """
+    match = _ID_RE.fullmatch(raw)
+    if match is None:
+        raise ValueError(
+            f"Malformed ID {raw!r}; expected format '<prefix>_<positive_int>' "
+            f"with a lowercase letter prefix and digit-only suffix."
+        )
+    value = int(match[2])
+    if value < 1:
+        raise ValueError(f"ID suffix must be a positive integer (>= 1); got {raw!r}.")
+    return match[1], value
 
 
 class IDFactory:
@@ -147,19 +176,10 @@ class IDFactory:
             underscore, one or more digits).
         """
         for raw in ids:
-            match = _ID_RE.match(raw)
-            if match is None:
-                raise ValueError(
-                    f"Malformed ID {raw!r}; expected format '<prefix>_<positive_int>' "
-                    f"with a lowercase letter prefix and digit-only suffix."
-                )
-            prefix, digits = match.group(1), match.group(2)
-            value = int(digits)
-            if value < 1:
-                raise ValueError(f"ID suffix must be a positive integer (>= 1); got {raw!r}.")
+            prefix, value = parse_id(raw)
             current = self._counters.get(prefix, 0)
             if value > current:
                 self._counters[prefix] = value
 
 
-__all__ = ["IDFactory"]
+__all__ = ["IDFactory", "parse_id"]
