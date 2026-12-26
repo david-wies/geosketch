@@ -2004,6 +2004,18 @@ def test_modify_object_rejects_unknown_field():
     assert objects["pt_001"].color == "#abcdef"
 
 
+@pytest.mark.parametrize("field_name", ["easting", "northing", "altitude"])
+def test_modify_object_rejects_coordinate_fields(field_name: str):
+    # A direct coordinate edit would skip the recompute of the dependents and the
+    # check for lost intersections, so it has to go through MovePointCommand.
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
+    graph = DependencyGraph()
+    graph.add(objects["pt_001"])
+    with pytest.raises(ValueError, match=rf"{field_name}.*MovePointCommand"):
+        ModifyObjectCommand(objects, graph, EventBus(), "pt_001", {field_name: 1.0})
+    assert getattr(objects["pt_001"], field_name) == 0.0
+
+
 def test_reference_fields_set_matches_expected():
     # Pin the exported set so a drift between REFERENCE_FIELDS and
     # deps_for_type's reference fields is caught here. The set is the union of
@@ -2011,7 +2023,7 @@ def test_reference_fields_set_matches_expected():
     # as a whitespace-split string to avoid duplicating commands.py's frozenset
     # block (which would otherwise trip pylint's duplicate-code check).
     expected = (
-        "point_a_id point_b_id point_ids origin_id endpoint_id "
+        "parent_ids point_a_id point_b_id point_ids origin_id endpoint_id "
         "center_id base_center_id shape_id point_id layers"
     )
     assert REFERENCE_FIELDS == frozenset(expected.split())

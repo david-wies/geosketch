@@ -1035,6 +1035,32 @@ def _point_kwargs(**overrides) -> dict:
     return base
 
 
+def test_point_parent_ids_default_to_none():
+    assert Point(**_point_kwargs()).parent_ids is None
+
+
+def test_point_parent_ids_list_is_stored_as_tuple():
+    point = Point(**_point_kwargs(parent_ids=["ln_001", "pg_001"]))
+    assert point.parent_ids == ("ln_001", "pg_001")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        (),
+        ("ln_001",),
+        ("ln_001", "ln_002", "ln_003"),
+        ("ln_001", "ln_001"),
+        ("ln_001", "ry_001"),
+        ("ln_001", ""),
+        (pathlib.PurePosixPath("ln_001"), "pg_001"),  # looks right only as a string
+    ],
+)
+def test_point_rejects_bad_parent_ids(bad):
+    with pytest.raises(ValueError, match="parent_ids"):
+        Point(**_point_kwargs(parent_ids=bad))
+
+
 def _polygon_kwargs(**overrides) -> dict:
     base = {
         "id": "pg_001",

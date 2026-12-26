@@ -29,6 +29,10 @@ class Point(GeoObject):
     (the ``persistence/`` layer is still a stub, so this is a forward-looking
     contract, not yet enforced).
 
+    A point created by an intersection remembers the two objects it came from in
+    ``parent_ids``: it is deleted with either of them and follows them when they
+    change.
+
     Fields
     ------
     easting : float
@@ -42,6 +46,12 @@ class Point(GeoObject):
         2-D-only use. Declared after ``color`` so it can carry the spec's 0.0
         default — a dataclass forbids a defaulted field before the
         non-default ``color``.
+    parent_ids : tuple[str, str] or None
+        IDs of the two objects this point is the intersection of: two different
+        Line (``ln_``) or Polygon (``pg_``) IDs. Their order carries no meaning.
+        ``None`` (the default) means an ordinary point. The constructor converts
+        any other iterable to a tuple; it raises ``ValueError`` for a wrong count,
+        a repeated ID or a wrong prefix, and ``TypeError`` for a non-iterable.
 
     See Also
     --------
@@ -53,6 +63,7 @@ class Point(GeoObject):
     northing: float
     color: str
     altitude: float = 0.0
+    parent_ids: tuple[str, str] | None = None
     type: ObjectType = field(init=False, default="point")
 
     def __post_init__(self) -> None:
@@ -63,3 +74,18 @@ class Point(GeoObject):
             raise ValueError(f"Point.northing must be finite; got {self.northing!r}")
         if not math.isfinite(self.altitude):
             raise ValueError(f"Point.altitude must be finite; got {self.altitude!r}")
+        if self.parent_ids is not None:
+            parent_ids = tuple(self.parent_ids)
+            if (
+                len(parent_ids) != 2
+                or parent_ids[0] == parent_ids[1]
+                or not all(
+                    isinstance(parent_id, str) and parent_id.startswith(("ln_", "pg_"))
+                    for parent_id in parent_ids
+                )
+            ):
+                raise ValueError(
+                    f"Point.parent_ids must be None or two different Line ('ln_') or "
+                    f"Polygon ('pg_') IDs; got {self.parent_ids!r}"
+                )
+            self.parent_ids = parent_ids

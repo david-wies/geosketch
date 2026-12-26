@@ -542,6 +542,13 @@ def test_deps_for_type_point_is_empty():
     assert DependencyGraph().deps_for_type(pt) == set()
 
 
+def test_deps_for_type_intersection_point_returns_parents():
+    pt = Point(
+        **_env("pt"), easting=0.0, northing=0.0, color="#ff0000", parent_ids=("ln_001", "pg_001")
+    )
+    assert DependencyGraph().deps_for_type(pt) == {"ln_001", "pg_001"}
+
+
 def test_deps_for_type_line():
     ln = Line(
         **_env("ln"),

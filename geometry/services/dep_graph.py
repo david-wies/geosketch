@@ -12,15 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reverse-reference dependency graph for cascade delete and point-move recompute.
+"""Reverse-reference dependency graph for cascade delete and dependent recompute.
 
-References between objects are ID strings (``pt_001`` depends on nothing; a
-``Line`` depends on its two endpoint points; a ``Tangent`` depends on its shape
-and its point; and so on — see :meth:`DependencyGraph.deps_for_type`). When a
-point moves or is deleted, every object that transitively references it must be
-recomputed or removed. Scanning the whole object store for each such operation
-is O(|all objects|); this graph reduces it to O(|affected|) by maintaining the
-reverse edges explicitly and walking them with a breadth-first traversal.
+References between objects are ID strings (an ordinary ``Point`` depends on
+nothing; an intersection ``Point`` depends on its two parents; a ``Line``
+depends on its two endpoint points; a ``Tangent`` depends on its shape and its
+point; and so on — see :meth:`DependencyGraph.deps_for_type`). When a point
+moves or a polygon gets new vertices, every object that transitively references
+it must be recomputed; when an object is deleted, they must be removed.
+Scanning the whole object store for each such operation is O(|all objects|); this
+graph reduces it to O(|affected|) by maintaining the reverse edges explicitly and
+walking them with a breadth-first traversal.
 
 The preferred entry point for command code is :meth:`DependencyGraph.add`, which
 derives the correct dependency set from the object's type automatically. Call
@@ -46,6 +48,7 @@ from geometry.models import (
     Cylinder,
     GeoObject,
     Line,
+    Point,
     Polygon,
     Ray,
     Solid,
@@ -75,7 +78,7 @@ class DependencyGraph:
 
     Forward edges record what each object depends on; reverse edges record what
     depends on each object. ``dependents_of`` walks the reverse edges to collect
-    the full transitive closure of objects affected by a delete or point-move,
+    the full transitive closure of objects affected by a delete or a geometry edit,
     without scanning the entire object store.
 
     Not thread-safe; callers must serialise mutations. This is intentional for
@@ -85,8 +88,8 @@ class DependencyGraph:
     ------
     _deps : dict[str, set[str]]
         Forward edges: ``obj_id`` -> set of IDs it depends on. A registered
-        object always keeps an entry here, even when its set is empty (a Point,
-        or an object whose every dependency has since been unregistered): the
+        object always keeps an entry here, even when its set is empty (an
+        ordinary Point, or an object whose every dependency has since been unregistered): the
         empty set is a deliberate presence marker, not noise.
     _rdeps : dict[str, set[str]]
         Reverse edges: ``dep_id`` -> set of IDs that depend on it. Empty sets
@@ -282,7 +285,7 @@ class DependencyGraph:
 
         Safe to call repeatedly: any previously registered edges for ``obj_id``
         are removed first, so re-registration replaces rather than accumulates.
-        An empty ``dep_ids`` (e.g. a Point) records the object with no edges.
+        An empty ``dep_ids`` (e.g. an ordinary Point) records the object with no edges.
         A self-edge (``obj_id`` present in ``dep_ids``) is rejected — the
         domain has no self-referential objects, so it is always a programming
         error.
@@ -762,7 +765,8 @@ class DependencyGraph:
         """Return whether ``obj_id`` is currently tracked by the graph.
 
         Exposes the presence-marker invariant: every registered object has a
-        ``_deps`` entry, even if its dependency set is empty (e.g. a Point).
+        ``_deps`` entry, even if its dependency set is empty (e.g. an ordinary
+        Point).
         The command layer can use this to check graph state after load without
         exposing ``_deps`` directly.
 
@@ -922,7 +926,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:
     ===========  ===================================================
     Type         Direct dependencies
     ===========  ===================================================
-    point        none
+    point        ``set(parent_ids)`` for an intersection point, else none
     line         ``{point_a_id, point_b_id}``
     polygon      ``set(point_ids)``
     ray          ``{origin_id}``
@@ -953,8 +957,8 @@ def deps_for_type(obj: GeoObject) -> set[str]:
     Returns
     -------
     set[str]
-        A fresh set of IDs that ``obj`` directly depends on. Empty for a
-        Point.
+        A fresh set of IDs that ``obj`` directly depends on. Empty for an
+        ordinary Point.
 
     Raises
     ------
@@ -962,17 +966,18 @@ def deps_for_type(obj: GeoObject) -> set[str]:
         If a type-specific scalar reference field contains a non-``str``
         truthy value that passes the truthiness guard but would corrupt the
         dependency set (e.g. ``point_a_id=42``), or if a reference *sequence*
-        (``polygon.point_ids`` / ``solid.layers``) contains a non-``str``
-        element. The message names the bad attribute and its value so callers
+        (``point.parent_ids`` / ``polygon.point_ids`` / ``solid.layers``)
+        contains a non-``str`` element. The message names the bad attribute and its value so callers
         can identify the source. The sequence-element checks raise ``TypeError``
         (not ``ValueError``) to stay consistent with the scalar-field checks, so
         command code catching ``TypeError`` to detect model corruption catches
-        the polygon/solid cases too.
+        the point/polygon/solid cases too.
     ValueError
         If ``obj.type`` is not one of the ten known object types, if a required
         reference field (scalar or sequence element) contains an empty string,
-        or if a reference collection (``polygon.point_ids`` / ``solid.layers``)
-        is empty.
+        if a reference collection (``polygon.point_ids`` / ``solid.layers``) is
+        empty, or if ``point.parent_ids`` is set but does not hold two different
+        IDs.
     AttributeError
         If a known type string is present but the instance is not of the
         matching model class, or lacks the type-specific attribute
@@ -987,8 +992,28 @@ def deps_for_type(obj: GeoObject) -> set[str]:
     # The ten-arm match plus per-arm validation exceeds pylint's default
     # branch and statement limits; the disable is above the function signature.
     match obj.type, obj:
-        case "point", _:
-            return set()
+        # A guard, not a class pattern: one more class pattern takes pyright past
+        # the limit up to which it narrows ``obj`` in the arms below.
+        case "point", _ if isinstance(obj, Point):
+            if obj.parent_ids is None:
+                return set()
+            # The constructor checks this too; like the guards below, this one is
+            # for an instance that was changed afterwards.
+            if (
+                len(obj.parent_ids) != 2
+                or not all(obj.parent_ids)
+                or obj.parent_ids[0] == obj.parent_ids[1]
+            ):
+                raise ValueError(
+                    f"deps_for_type: point {obj.id!r} must have two different non-empty "
+                    f"parent_ids; got {obj.parent_ids!r}"
+                )
+            if any(not isinstance(p, str) for p in obj.parent_ids):
+                raise TypeError(
+                    f"deps_for_type: point {obj.id!r} has non-str element(s) in "
+                    f"parent_ids={obj.parent_ids!r}"
+                )
+            return set(obj.parent_ids)
         case "line", Line():
             if not isinstance(obj.point_a_id, str):
                 raise TypeError(
@@ -1011,7 +1036,7 @@ def deps_for_type(obj: GeoObject) -> set[str]:
             # ``object.__setattr__``). This guard remains as defense-in-depth —
             # same rationale as the non-str element guards below — so such a
             # malformed polygon never registers with no edges, which would be
-            # indistinguishable from a Point and invisible to every cascade.
+            # indistinguishable from an ordinary Point and invisible to every cascade.
             if not obj.point_ids:
                 raise ValueError(f"deps_for_type: polygon {obj.id!r} has no point references")
             if any(not isinstance(p, str) for p in obj.point_ids):
@@ -1104,7 +1129,8 @@ def deps_for_type(obj: GeoObject) -> set[str]:
                 )
             return {obj.shape_id, obj.point_id}
         case (
-            "line"
+            "point"
+            | "line"
             | "polygon"
             | "ray"
             | "vector"

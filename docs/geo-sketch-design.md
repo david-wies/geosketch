@@ -17,8 +17,8 @@ ______________________________________________________________________
 | `numpy` | `>=2.0` | float64 arithmetic, vectorized operations | BSD-3 |
 | `matplotlib` | `>=3.8` | embedded 2D canvas, navigation toolbar | PSF |
 | `tkinter` / `ttk` | stdlib | desktop UI, forms, dialogs | Python stdlib |
-| `shapely` | `>=2.0` | polygon validity, intersection, distance | BSD |
-| `scipy` | `>=1.13` | convex hull (QHull), spatial indexing | BSD-3 |
+| `shapely` | `>=2.0` | polygon validity, distance, spatial indexing (`STRtree`) | BSD |
+| `scipy` | `>=1.13` | convex hull (QHull), crossing matching (`linear_sum_assignment`) | BSD-3 |
 
 ### Performance rationale
 
@@ -66,6 +66,7 @@ geometry/               ← main package
     geometry.py         ← direction, distance, intersection, area, perimeter, convex hull, convex skull
     validation.py       ← polygon simplicity, tangent membership, tolerance checks
     commands.py         ← undoable command classes and the 100-slot ring-buffer history
+    recompute.py        ← dependency-order recompute of dependents after a geometry edit
     render.py           ← produces RenderInstruction lists from model objects (no matplotlib)
     dep_graph.py        ← reverse-reference graph for O(1) cascade delete/recompute
     slice.py            ← slice-plane geometry: plane definition, point membership, segment intersection
@@ -119,7 +120,7 @@ ______________________________________________________________________
 ├─────────────────────────────────────────┤
 │  project.py                             │  owns object store, selection, history
 ├─────────────────────────────────────────┤
-│  services/                              │  geometry, validation, commands, dep_graph, render
+│  services/                              │  geometry, validation, commands, recompute, dep_graph, render
 ├─────────────────────────────────────────┤
 │  models/                                │  pure data; no logic, no imports above utils/
 ├─────────────────────────────────────────┤
@@ -168,7 +169,7 @@ When creating an object, register its dependencies (e.g., a Line depends on `poi
 
 Dependency edges by type:
 
-- Point → none
+- Point → set(parent_ids): empty for an ordinary point, the two parents for an intersection point
 - Line → {point_a_id, point_b_id}
 - Polygon → set(point_ids)
 - Ray → {origin_id}
@@ -178,7 +179,6 @@ Dependency edges by type:
 - Cylinder → {base_center_id}
 - Solid → set(layers) (all referenced Polygon and Point IDs)
 - Tangent → {shape_id, point_id}
-- Intersection-derived Point → the two parent object IDs that generated it
 
 ______________________________________________________________________
 
@@ -246,7 +246,7 @@ In-memory: `DirectionMode.AZIMUTH`. JSON wire: `"azimuth"`. Serialization lowerc
 
 | Type | Key fields |
 | -- | -- |
-| Point | `easting: float`, `northing: float`, `altitude: float` (default 0.0), `color: str` |
+| Point | `easting: float`, `northing: float`, `altitude: float` (default 0.0), `color: str`, `parent_ids: tuple[str, str] \| None` (default `None`; set on intersection points) |
 | Line | `point_a_id`, `point_b_id`, direction + elevation metadata |
 | Polygon | `point_ids: list[str]` (CCW by 2D projection), `is_convex: bool` (cached) |
 | Ray | `origin_id`, direction + elevation metadata |
@@ -291,8 +291,8 @@ ______________________________________________________________________
 | Cylinder volume | `π r² h` | Exact for any axis orientation |
 | Solid volume + centroid | Mirtich (1996) O(n) polyhedral mass algorithm | Layer stack → closed B-rep (polygon caps + triangulated lateral faces) → divergence theorem reduction. Cross-check: Vol = ⅓ Σₖ Ar(Γₖ)·r\_⊥ₖ (Wuttke 2021, Eq. 22). For two congruent parallel layers the volume simplifies to base_area × height (Wuttke 2021, §3.5). |
 | Line-line intersection | Parametric solve with `np.linalg.solve` | Returns None for parallel |
-| Line-polygon intersections | `shapely.intersection` on each edge | GEOS handles all edge cases |
-| Polygon-polygon intersections | `shapely.intersection` on boundary geometries | GEOS |
+| Line-polygon intersections | Signed distance of each vertex from the line; interpolation on edges that change side | A vertex within `EPS_DISTANCE` counts as on the line |
+| Polygon-polygon intersections | Vertices within `EPS_DISTANCE` of the other boundary, plus proper edge crossings | Same tolerance rule as line-polygon. An `STRtree` limits the test to edges whose bounding boxes nearly meet |
 | Ray-polygon distance | Parametric ray + shapely boundary intersection | Custom: filters t ≥ 0 |
 | Point-polygon distance | `0 if shapely.contains else shapely.distance` | GEOS distance is exact |
 | Polygon-polygon distance | `0 if shapely.intersects else shapely.distance` | GEOS distance |
@@ -456,10 +456,12 @@ Pushing a new command while `_redo` is non-empty discards the redo stack. When t
 
 - `CreateObjectCommand` (any type, any input mode)
 - `DeleteObjectCommand` (wraps full cascade as a unit; undo restores all removed objects)
-- `ModifyObjectCommand` (name, color, alpha, visibility, direction settings)
-- `MovePointCommand` (easting/northing change + snapshot of all recomputed dependent values)
-- `ModifyPolygonVerticesCommand` (vertex list change + cached `is_convex`)
+- `ModifyObjectCommand` (name, color, alpha, visibility, direction settings; rejects `easting`, `northing` and `altitude`, which belong to `MovePointCommand`, and reference fields such as `parent_ids`)
+- `MovePointCommand` (easting/northing/altitude change + snapshot of all recomputed dependent values; raises `IntersectionLostError` unless `detach=True`)
+- `ModifyPolygonVerticesCommand` (vertex list change + cached `is_convex` + recomputed dependents; same `detach` option; rejects a dependency cycle)
 - `BulkImportCommand` (point text import, polygon file import — entire batch is one command)
+
+`services/recompute.py` does the recomputation for both geometry-changing commands. The services never prompt: the UI catches `IntersectionLostError`, asks the user, then repeats the command with `detach=True` or creates a new point. The rules are in `spec/MVP.md` §Point → Intersection Points and Their Parents.
 
 ______________________________________________________________________
 
@@ -594,7 +596,7 @@ Separating geometry-to-instruction translation from instruction-to-matplotlib re
 Direct callbacks couple publishers to subscriber interfaces. With the bus, `project.py` fires `"canvas_stale"` without knowing that `canvas_view.py` or `status_bar` subscribes. This lets UI components be added, removed, or replaced without touching the model layer.
 
 **Why `dep_graph.py` as a separate module?**\
-The cascading delete and point-move-recompute logic involves the same reverse-reference traversal. Centralizing it avoids duplicating the graph walk in both the delete command and the modify-point command, and makes it straightforward to unit-test the traversal independently.
+Cascading delete and the recompute after a point move or a polygon vertex edit need the same reverse-reference traversal. Centralizing it avoids duplicating the graph walk in the delete command and the two geometry-editing commands, and makes it straightforward to unit-test the traversal independently.
 
 ______________________________________________________________________
 

@@ -19,7 +19,8 @@ app, spanning both 2-D and 3-D/solid work.
 
 **2-D:** direction (azimuth), Euclidean distance, polygon signed area and
 convexity, the 2-D convex hull, the direction unit vector, three intersection
-functions (line–line, line–polygon, polygon–polygon), the ray-polygon
+functions (line–line, line–polygon, polygon–polygon) with a dispatcher over
+them, the matching of crossings before and after an edit, the ray-polygon
 distance, the point/polygon and polygon/polygon distances, the tangent
 direction, the vector endpoint, and the scalar measurements (polygon and circle
 area and perimeter, the two extruded volumes, and the angle between
@@ -65,7 +66,8 @@ mathematically identical to the deprecated call but emits no warning.
 Failure contracts are **not uniform**. The intersection and distance
 functions degrade gracefully — they return ``None`` (no unique line-line
 intersection), ``[]`` (no boundary crossings), or ``numpy.float64(inf)`` (a
-ray that misses) rather than raising. :func:`convex_hull` is the deliberate
+ray that misses) rather than raising; :func:`intersection_crossings` adds only a
+``TypeError`` for objects it cannot intersect. :func:`convex_hull` is the deliberate
 exception: it *propagates* :class:`scipy.spatial.QhullError` on degenerate
 input (collinear or too-few vertices), because a hull over a degenerate
 polygon is undefined. :func:`convex_hull_3d` never leaks that error: it returns
@@ -99,7 +101,9 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
+from scipy.optimize import linear_sum_assignment
 from scipy.spatial import ConvexHull, QhullError  # pylint: disable=no-name-in-module
+from scipy.spatial.distance import cdist
 
 from geometry.models.common import DirectionMode, ElevatedObject, GeoObject
 from geometry.models.cylinder import Cylinder
@@ -137,9 +141,11 @@ __all__ = [
     "distance",
     "elevation",
     "horizontal_unit_vector",
+    "intersection_crossings",
     "is_convex",
     "line_intersection",
     "line_polygon_intersections",
+    "match_crossings",
     "point_polygon_distance",
     "polygon_area",
     "polygon_perimeter",
@@ -160,6 +166,15 @@ __all__ = [
 _logger = logging.getLogger(__name__)
 
 _HALF_PI = math.pi / 2.0
+
+# Weight of the squared distances in :func:`match_crossings`. When crossings slide
+# along a line, several assignments have the same total distance, and only the sum
+# of squares prefers the one that keeps their order. The weight is small enough to
+# decide only between totals that differ by about a millionth of the longest
+# distance or less. For very close crossings it is too small to outvote rounding,
+# and they can swap: for example a pair 2 cm apart that slides 500 m while another
+# crossing is 10 km away.
+_TIE_BREAK_WEIGHT = 1e-6
 
 
 # ---------------------------------------------------------------------------
@@ -433,8 +448,9 @@ def convex_hull(polygon: Polygon, points: Mapping[str, Point], new_id: str) -> P
         the error, because a hull over a degenerate polygon is undefined.
         Callers that create a polygon must reject a degenerate one first
         (:func:`geometry.services.validation.validate_polygon_non_degenerate`).
-        For a validated polygon, expect this only after a point move; polygons
-        that :func:`convex_hull_3d` produced are not validated.
+        For a validated polygon, expect this only after one of its vertices
+        moved, directly or as an intersection point that followed its parents;
+        polygons that :func:`convex_hull_3d` produced are not validated.
     """
     coords = _polygon_coords(polygon, points)
     if not np.all(np.isfinite(coords)):
@@ -537,52 +553,6 @@ def line_intersection(line_a: Line, line_b: Line, points: Mapping[str, Point]) -
     return a1 + t * d1
 
 
-def _line_span(coords: np.ndarray, *extra: np.ndarray) -> float:
-    """A length comfortably larger than the bounding box of all given coords."""
-    stacked = np.vstack([coords, *(e.reshape(1, 2) for e in extra)])
-    mins = stacked.min(axis=0)
-    maxs = stacked.max(axis=0)
-    diag = float(np.hypot(maxs[0] - mins[0], maxs[1] - mins[1]))
-    return diag * 10.0 + 1.0
-
-
-def _collect_points(geom) -> list[np.ndarray]:
-    """Flatten a shapely intersection result into a list of coordinate arrays.
-
-    Handles the geometry types that intersecting **1-D** geometries can yield:
-    ``Point``/``MultiPoint`` (transversal crossings), ``LineString``/
-    ``MultiLineString`` (collinear overlaps, whose endpoints are kept), and
-    ``GeometryCollection`` (a mix of the above, flattened recursively). The two
-    callers only ever feed it such results — ``_edge_crossings`` intersects a
-    LineString with a LineString, and :func:`polygon_polygon_intersections`
-    intersects two ring *boundaries* (1-D), never the filled polygons — so an
-    areal ``Polygon``/``MultiPolygon`` cannot arise here. Any other type is
-    therefore an unexpected-input bug and raises ``ValueError`` rather than
-    being silently dropped.
-    """
-    if geom.is_empty:
-        return []
-    gtype = geom.geom_type
-    if gtype == "Point":
-        return [np.array([geom.x, geom.y], dtype=np.float64)]
-    if gtype == "MultiPoint":
-        return [np.array([p.x, p.y], dtype=np.float64) for p in geom.geoms]
-    if gtype in ("LineString", "MultiLineString"):
-        # Collinear overlap: keep the segment endpoints.
-        out: list[np.ndarray] = []
-        geoms = geom.geoms if gtype == "MultiLineString" else [geom]
-        for ls in geoms:
-            for x, y in ls.coords:
-                out.append(np.array([x, y], dtype=np.float64))
-        return out
-    if gtype == "GeometryCollection":
-        out = []
-        for g in geom.geoms:
-            out.extend(_collect_points(g))
-        return out
-    raise ValueError(f"unexpected intersection geometry: {gtype}")
-
-
 def _dedup(pts: Sequence[np.ndarray]) -> list[np.ndarray]:
     """Drop points that coincide within :data:`EPS_DISTANCE`."""
     unique: list[np.ndarray] = []
@@ -592,40 +562,19 @@ def _dedup(pts: Sequence[np.ndarray]) -> list[np.ndarray]:
     return unique
 
 
-def _extended_line(
-    a: np.ndarray, b: np.ndarray, unit: np.ndarray, coords: np.ndarray
-) -> shapely.LineString:
-    """Stretch the segment ``a``→``b`` past ``coords`` to stand in for an infinite line."""
-    span = _line_span(coords, a, b)
-    return shapely.LineString([a - unit * span, b + unit * span])
-
-
-def _edge_crossings(long_line: shapely.LineString, coords: np.ndarray) -> list[np.ndarray]:
-    """Collect every point where ``long_line`` meets a polygon edge of ``coords``."""
-    n = len(coords)
-    ends = np.roll(coords, -1, axis=0)
-    # Build all N edge geometries in one batch call (Shapely 2.x vectorised API).
-    coord_seq = np.stack([coords, ends], axis=1).reshape(-1, 2)
-    idx = np.repeat(np.arange(n), 2)
-    edges_geom = shapely.linestrings(coord_seq, indices=idx)
-    results = np.asarray(shapely.intersection(long_line, edges_geom))
-    hits: list[np.ndarray] = []
-    for geom in results[~shapely.is_empty(results)]:
-        hits.extend(_collect_points(geom))
-    return hits
-
-
 def line_polygon_intersections(
     line: Line, polygon: Polygon, points: Mapping[str, Point]
 ) -> list[np.ndarray]:
     """Points where an infinite line crosses a polygon boundary, ordered along the line.
 
-    The line is extended well beyond the polygon and intersected with each
-    polygon edge via :func:`shapely.intersection`. Results are de-duplicated
-    (a line passing exactly through a vertex hits two edges) and ordered by
-    their projection parameter along the line's direction, so the returned
-    list reads in travel order from the line's first defining point toward the
-    second. Note the ordering rule differs from
+    Each vertex is classified by its signed distance from the line, and one
+    closer than :data:`EPS_DISTANCE` counts as on it. The crossings are the
+    vertices on the line, plus one interpolated point on each edge whose ends lie
+    on opposite sides. Rounding therefore cannot hide a corner the line touches,
+    and an edge that lies on the line gives its two ends. Results are
+    de-duplicated and ordered by their projection parameter along the line's
+    direction, so the returned list reads in travel order from the line's first
+    defining point toward the second. Note the ordering rule differs from
     :func:`polygon_polygon_intersections`, which orders lexicographically by
     ``(easting, northing)`` rather than along a travel direction.
 
@@ -635,16 +584,83 @@ def line_polygon_intersections(
         Ordered ``(easting, northing)`` crossings; empty if the line misses.
     """
     a, b = _line_endpoints(line, points)
-    direction = b - a
-    norm = float(np.hypot(direction[0], direction[1]))
-    if norm < EPS_DISTANCE:
+    unit = _unit(b - a)
+    if unit is None:
         return []
-    unit = direction / norm
     coords = _polygon_coords(polygon, points)
-    long_line = _extended_line(a, b, unit, coords)
-    unique = _dedup(_edge_crossings(long_line, coords))
+    offsets = np.asarray(_cross2d(unit, (coords - a).T))
+    offsets[np.abs(offsets) < EPS_DISTANCE] = 0.0
+    hits: list[np.ndarray] = []
+    for start, end, offset, end_offset in zip(
+        coords, np.roll(coords, -1, axis=0), offsets, np.roll(offsets, -1), strict=True
+    ):
+        if offset == 0.0:
+            hits.append(start)
+        elif offset * end_offset < 0.0:
+            hits.append(start + (end - start) * (offset / (offset - end_offset)))
+    unique = _dedup(hits)
     unique.sort(key=lambda p: float(np.dot(p - a, unit)))
     return unique
+
+
+def _polygon_edges(polygon: Polygon, points: Mapping[str, Point]) -> np.ndarray:
+    """Edges of a polygon as an ``(edges, 2, 2)`` array; edge ``i`` starts at vertex ``i``."""
+    starts = _polygon_coords(polygon, points)
+    return np.stack([starts, np.roll(starts, -1, axis=0)], axis=1)
+
+
+def _nearby_edges(edges_a: np.ndarray, edges_b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Indices of the pairs of edges that may come within :data:`EPS_DISTANCE`.
+
+    The filter compares bounding boxes, so it can return edges that are further
+    apart, but it never misses a close pair. Without it, every edge would have to be
+    tested against every other one, which is too slow for imported polygons. The
+    pairs are sorted.
+    """
+
+    def boxes(edges: np.ndarray, margin: float) -> np.ndarray:
+        low, high = edges.min(axis=1) - margin, edges.max(axis=1) + margin
+        return np.asarray(shapely.box(low[:, 0], low[:, 1], high[:, 0], high[:, 1]))
+
+    # The margin is twice the tolerance, so that rounding cannot drop a pair.
+    pairs = shapely.STRtree(boxes(edges_b, 0.0)).query(boxes(edges_a, 2.0 * EPS_DISTANCE))
+    in_a, in_b = pairs[:, np.lexsort((pairs[1], pairs[0]))]
+    return in_a, in_b
+
+
+def _ends_on(edges: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """Whether each end of each edge is closer than :data:`EPS_DISTANCE` to its other edge.
+
+    Row ``i`` of ``edges`` is compared with row ``i`` of ``others``. The result is a
+    ``(pairs, 2)`` table: start, end.
+    """
+    segments = np.asarray(shapely.linestrings(others))
+    return np.asarray(shapely.distance(shapely.points(edges), segments[:, np.newaxis])) < (
+        EPS_DISTANCE
+    )
+
+
+def _end_sides(edges: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """Which side of its other edge each end of each edge is on, as in :func:`_ends_on`.
+
+    The entries are cross products: positive to the left of the other edge, and
+    proportional to the distance from it.
+    """
+    along = others[:, 1:] - others[:, :1]
+    offsets = edges - others[:, :1]
+    return along[..., 0] * offsets[..., 1] - along[..., 1] * offsets[..., 0]
+
+
+def _proper_crossings(edges_a: np.ndarray, edges_b: np.ndarray, touching: np.ndarray) -> np.ndarray:
+    """Crossing of the two edges in each row whose ends lie on opposite sides of each other.
+
+    Rows marked in ``touching`` are left out, because the end that lies on the other
+    edge already stands for their crossing.
+    """
+    a_sides, b_sides = _end_sides(edges_a, edges_b), _end_sides(edges_b, edges_a)
+    crossing = (a_sides.prod(axis=1) < 0.0) & (b_sides.prod(axis=1) < 0.0) & ~touching
+    sides, starts, ends = a_sides[crossing], edges_a[crossing, 0], edges_a[crossing, 1]
+    return starts + (ends - starts) * (sides[:, :1] / (sides[:, :1] - sides[:, 1:]))
 
 
 def polygon_polygon_intersections(
@@ -652,12 +668,16 @@ def polygon_polygon_intersections(
 ) -> list[np.ndarray]:
     """Points where two polygon boundaries cross.
 
-    Intersects the two boundary geometries via :func:`shapely.intersection`,
-    de-duplicates, and returns the crossings ordered lexicographically by
-    ``(easting, northing)`` for deterministic output. Note the ordering rule
-    differs from :func:`line_polygon_intersections`, which orders along the
-    line's travel direction; a caller expecting entry/exit pairing from this
-    result should not assume that ordering here.
+    A vertex of either polygon closer than :data:`EPS_DISTANCE` to an edge of the
+    other counts as on it. The crossings are those vertices, plus one interpolated
+    point for each pair of edges that cross with no end of one on the other.
+    Rounding therefore cannot hide a corner that touches the other polygon, and a
+    shared stretch of boundary gives its ends and any vertices in between. Results
+    are de-duplicated and ordered lexicographically by ``(easting, northing)`` for
+    deterministic output. Note the ordering rule differs from
+    :func:`line_polygon_intersections`, which orders along the line's travel
+    direction; a caller expecting entry/exit pairing from this result should not
+    assume that ordering here.
 
     Returns
     -------
@@ -665,12 +685,99 @@ def polygon_polygon_intersections(
         Ordered ``(easting, northing)`` crossings; empty if the boundaries
         do not cross.
     """
-    boundary_a = _shapely_polygon(poly_a, points).boundary
-    boundary_b = _shapely_polygon(poly_b, points).boundary
-    hits = _collect_points(shapely.intersection(boundary_a, boundary_b))
-    unique = _dedup(hits)
+    edges_a, edges_b = _polygon_edges(poly_a, points), _polygon_edges(poly_b, points)
+    in_a, in_b = _nearby_edges(edges_a, edges_b)
+    near_a, near_b = edges_a[in_a], edges_b[in_b]
+    a_on, b_on = _ends_on(near_a, near_b), _ends_on(near_b, near_a)
+    unique = _dedup(
+        [
+            # Every vertex starts exactly one edge, so the starts cover them all.
+            *edges_a[np.unique(in_a[a_on[:, 0]]), 0],
+            *edges_b[np.unique(in_b[b_on[:, 0]]), 0],
+            *_proper_crossings(near_a, near_b, np.asarray((a_on | b_on).any(axis=1))),
+        ]
+    )
     unique.sort(key=lambda p: (float(p[0]), float(p[1])))
     return unique
+
+
+def intersection_crossings(
+    parent_a: Line | Polygon, parent_b: Line | Polygon, points: Mapping[str, Point]
+) -> list[np.ndarray]:
+    """Every point where two objects, each a Line or a Polygon, intersect.
+
+    Dispatches to :func:`line_intersection`, :func:`line_polygon_intersections`
+    or :func:`polygon_polygon_intersections`, and keeps the order of the function
+    it calls.
+
+    Returns
+    -------
+    list[numpy.ndarray]
+        The ``(easting, northing)`` crossings; empty if there are none,
+        including for parallel lines.
+
+    Raises
+    ------
+    TypeError
+        If either object is neither a Line nor a Polygon.
+    """
+    match parent_a, parent_b:
+        case Line(), Line():
+            crossing = line_intersection(parent_a, parent_b, points)
+            return [] if crossing is None else [crossing]
+        case Line(), Polygon():
+            return line_polygon_intersections(parent_a, parent_b, points)
+        case Polygon(), Line():
+            return line_polygon_intersections(parent_b, parent_a, points)
+        case Polygon(), Polygon():
+            return polygon_polygon_intersections(parent_a, parent_b, points)
+        case _:
+            raise TypeError(
+                f"cannot intersect a {type(parent_a).__name__} with a "
+                f"{type(parent_b).__name__}; each must be a Line or a Polygon"
+            )
+
+
+def match_crossings(old: Sequence[np.ndarray], new: Sequence[np.ndarray]) -> list[int | None]:
+    """Match the crossings before an edit to those after it.
+
+    The matching is one-to-one and has the smallest total distance. Totals that
+    differ by no more than about a millionth of the longest distance count as a
+    tie, which goes to the smallest total *squared* distance. That keeps crossings
+    that slide along a line in their order, except very close ones after a long
+    slide, where rounding can outweigh the tie-break. Positions alone cannot tell such a
+    slide from an edit that removes the crossing at one end of a line and adds one
+    at the other, so there too every crossing moves along by one.
+
+    When there are fewer new crossings than old ones, some old crossings stay
+    unmatched: those are gone. ``old`` must therefore hold *every* crossing before
+    the edit, not only those that have a point, or a point whose crossing vanished
+    would jump to an unrelated one.
+
+    Parameters
+    ----------
+    old : Sequence[numpy.ndarray]
+        All ``(easting, northing)`` crossings before the edit.
+    new : Sequence[numpy.ndarray]
+        All ``(easting, northing)`` crossings after the edit.
+
+    Returns
+    -------
+    list[int or None]
+        For each old crossing, the index of its new crossing, or ``None`` if it
+        is gone.
+    """
+    matches: list[int | None] = [None] * len(old)
+    if not old or not new:  # cdist rejects an empty sequence
+        return matches
+    distances = cdist(old, new)
+    longest = distances.max()
+    if longest > 0.0:  # the squares are scaled so that the weight is unit-free
+        distances += _TIE_BREAK_WEIGHT * distances**2 / longest
+    rows, columns = linear_sum_assignment(distances)
+    for row, column in zip(rows, columns, strict=True):
+        matches[int(row)] = int(column)
+    return matches
 
 
 def _ray_edge_t(origin: np.ndarray, unit: np.ndarray, a: np.ndarray, b: np.ndarray) -> float | None:

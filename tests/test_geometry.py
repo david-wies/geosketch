@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import Counter
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Literal
 
@@ -50,14 +51,13 @@ from scipy.spatial import QhullError  # pylint: disable=no-name-in-module
 
 from geometry.models.common import DirectionMode, DirectionUnits
 from geometry.models.cylinder import Cylinder
-from geometry.models.line import Line
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.models.solid import Solid
 from geometry.services import geometry as geo
 from geometry.utils.constants import EPS_DISTANCE, EPS_VOLUME
 from geometry.utils.id_factory import IDFactory
-from tests.builders import elevated_kwargs as _elevated_kwargs
+from tests.builders import line as _line
 from tests.builders import poly as _poly
 from tests.builders import pt as _pt
 from tests.builders import ray as _ray
@@ -65,10 +65,6 @@ from tests.builders import ray as _ray
 # ---------------------------------------------------------------------------
 # builders
 # ---------------------------------------------------------------------------
-
-
-def _line(pid: str, a_id: str, b_id: str) -> Line:
-    return Line(id=pid, name=pid, point_a_id=a_id, point_b_id=b_id, **_elevated_kwargs())
 
 
 def _unit_square(prefix: str = "s") -> tuple[dict[str, Point], Polygon]:
@@ -457,9 +453,8 @@ def test_line_polygon_through_vertices_dedups_to_two():
 
 
 def test_line_polygon_collinear_with_edge_returns_overlap_endpoints():
-    # Line collinear with the bottom edge y=0 of the square. The extended line
-    # overlaps that edge, so shapely returns a LineString; _collect_points must
-    # keep the shared edge endpoints (0,0) and (2,0), deduped.
+    # Line collinear with the bottom edge y=0 of the square: the crossings are
+    # that edge's endpoints (0,0) and (2,0).
     pts, poly = _unit_square()
     pts["e0"] = _pt("e0", -1, 0)
     pts["e1"] = _pt("e1", 3, 0)
@@ -505,9 +500,92 @@ def test_line_polygon_zero_length_line_returns_empty():
     assert not geo.line_polygon_intersections(line, poly, pts)
 
 
+@pytest.mark.parametrize(
+    ("ring", "moved", "through", "expected"),
+    [
+        ([(0, 0), (5, 2), (18, 16), (6, 20)], (28, 26), [(0, 0), (-6, 12)], [(0, 0)]),
+        (
+            [(0, 0), (30, 10), (25, 40), (-5, 30)],
+            (45, 45),
+            [(0, 0), (30, 10)],
+            [(0, 0), (30, 10)],
+        ),
+        ([(0, 0), (5, 2), (18, 16), (6, 20)], (28, 26), [(-18, 12), (-72, 48)], [(0, 0)]),
+        (
+            [(0, 0), (30, 10), (25, 40), (-5, 30)],
+            (45, 45),
+            [(-2.1, -0.7), (0.3, 0.1)],
+            [(0, 0), (30, 10)],
+        ),
+    ],
+    # From afar the line misses the corners by a rounding error, so only the
+    # tolerance finds them.
+    ids=["touches-corner", "follows-edge", "touches-corner-from-afar", "follows-edge-from-afar"],
+)
+def test_line_polygon_crossings_ignore_unrelated_vertices(ring, moved, through, expected):
+    origin = np.array([500_000.0, 4_500_000.0])
+    for third in (ring[2], moved):
+        coords = [*ring[:2], third, ring[3], *through]
+        pts = {f"pt_{i:03d}": _pt(f"pt_{i:03d}", *(origin + c)) for i, c in enumerate(coords, 1)}
+        polygon = _poly("pg_001", ["pt_001", "pt_002", "pt_003", "pt_004"])
+        result = geo.line_polygon_intersections(_line("ln_001", "pt_005", "pt_006"), polygon, pts)
+        assert np.array(result) - origin == pytest.approx(np.array(expected, float), abs=1e-6)
+
+
 # ---------------------------------------------------------------------------
 # polygon-polygon intersection
 # ---------------------------------------------------------------------------
+
+
+def test_intersection_crossings_dispatches_by_type():
+    pts, square = _unit_square("a")
+    for i, (east, north) in enumerate([(-1, 1), (3, 1), (1, -1), (1, 3), (0, 5), (2, 5)]):
+        pts[f"l{i}"] = _pt(f"l{i}", east, north)
+    for i, (east, north) in enumerate([(1, 1), (3, 1), (3, 3), (1, 3)]):
+        pts[f"b{i}"] = _pt(f"b{i}", east, north)
+    across, up, parallel = _line("ln", "l0", "l1"), _line("lu", "l2", "l3"), _line("lp", "l4", "l5")
+    other = _poly("pg_b", ["b0", "b1", "b2", "b3"])
+
+    def crossings(parent_a, parent_b):
+        return [tuple(p) for p in geo.intersection_crossings(parent_a, parent_b, pts)]
+
+    assert crossings(across, up) == [(1.0, 1.0)]
+    assert not crossings(across, parallel)
+    assert crossings(across, square) == crossings(square, across) == [(0.0, 1.0), (2.0, 1.0)]
+    expected = [tuple(p) for p in geo.polygon_polygon_intersections(square, other, pts)]
+    assert len(expected) == 2
+    assert crossings(square, other) == expected
+
+
+def test_intersection_crossings_rejects_other_types():
+    pts, square = _unit_square()
+    with pytest.raises(TypeError, match="Ray"):
+        geo.intersection_crossings(_ray("ry", "s0", 0.0), square, pts)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        ([(0, 0), (10, 0)], [(1, 0), (11, 0)], [0, 1]),
+        ([(0, 0), (4, 0)], [(3, 0), (100, 0)], [0, 1]),  # smallest total, not nearest first
+        ([(0, 0), (10, 0)], [(9, 0)], [None, 0]),  # one crossing left
+        ([(0, 0), (10, 0)], [(-20, 0), (-10, 0)], [0, 1]),  # equal totals: keep the order
+        ([(0, 0), (10, 0)], [(10, 0), (19, 8)], [1, 0]),  # not the smallest sum of squares
+        ([(0, 0), (10, 0)], [(10, 0), (19, 1.4)], [1, 0]),  # 0.3% apart is not a tie
+        ([(0, 0), (10_000, 0)], [(10_000, 0), (19_000, 1_400)], [1, 0]),  # at any scale
+        # The crossing at 0 goes and one at 30 comes. This looks the same as a slide
+        # by 10, so every crossing moves along by one.
+        ([(0, 0), (10, 0), (20, 0)], [(10, 0), (20, 0), (30, 0)], [0, 1, 2]),
+        ([(5, 5)], [(5, 5)], [0]),  # nothing moved
+        ([(0, 0)], [(50, 0), (1, 0)], [1]),  # an extra crossing is ignored
+        ([(0, 0), (1, 1)], [], [None, None]),
+        ([], [(1, 0)], []),
+    ],
+)
+def test_match_crossings(old, new, expected):
+    old_crossings = [np.array(p, float) for p in old]
+    new_crossings = [np.array(p, float) for p in new]
+    assert geo.match_crossings(old_crossings, new_crossings) == expected
 
 
 def test_polygon_polygon_intersections():
@@ -566,6 +644,80 @@ def test_polygon_polygon_intersections_nested_returns_empty():
     poly_b = _poly("pg_b", ["b0", "b1", "b2", "b3"])
     pts = {**pts_a, **pts_b}
     assert not geo.polygon_polygon_intersections(poly_a, poly_b, pts)
+
+
+def _utm_polygon(pid: str, corners: Sequence[tuple[float, float]]) -> tuple[dict, Polygon]:
+    """Polygon at a UTM-sized offset, where a corner on a sloping edge gets rounded."""
+    pts = {
+        f"{pid}_{i}": _pt(f"{pid}_{i}", 500_000 + e, 4_500_000 + n)
+        for i, (e, n) in enumerate(corners)
+    }
+    return pts, _poly(pid, list(pts))
+
+
+@pytest.mark.parametrize("end_north", [-9.0, -3.7, 0.0, 1.3, 6.1, 9.9])
+def test_polygon_polygon_corner_touching_a_sloping_edge(end_north):
+    touch = (30, end_north * 0.3)
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (100, end_north), (100, 60), (0, 60)])
+    pts_b, poly_b = _utm_polygon("b", [touch, (10, -70), (50, -70)])
+    for first, second in ((poly_a, poly_b), (poly_b, poly_a)):
+        result = geo.polygon_polygon_intersections(first, second, {**pts_a, **pts_b})
+        assert len(result) == 1
+        assert result[0] - (500_000, 4_500_000) == pytest.approx(np.array(touch), abs=1e-6)
+
+
+def test_polygon_polygon_shared_corners_are_not_doubled():
+    # Both ends of the shared edge are vertices of both squares.
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (10, 0), (10, 10), (0, 10)])
+    pts_b, poly_b = _utm_polygon("b", [(10, 0), (20, 0), (20, 10), (10, 10)])
+    result = geo.polygon_polygon_intersections(poly_a, poly_b, {**pts_a, **pts_b})
+    assert np.array(result) - (500_000, 4_500_000) == pytest.approx(np.array([(10, 0), (10, 10)]))
+
+
+def test_polygon_polygon_nearby_edges_that_do_not_cross():
+    # One edge's bounding box overlaps the other's, and its ends lie on opposite sides
+    # of the line through the other edge, but the edges themselves do not meet.
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (10, 0), (10, 10)])
+    pts_b, poly_b = _utm_polygon("b", [(2, 8), (4, 6), (3, 9)])
+    pts = {**pts_a, **pts_b}
+    assert not geo.polygon_polygon_intersections(poly_a, poly_b, pts)
+    assert not geo.polygon_polygon_intersections(poly_b, poly_a, pts)
+
+
+def test_polygon_polygon_shallow_touch_gives_one_crossing():
+    # The edge also crosses the other one 5 mm from the corner that touches it. The
+    # corner already stands for that crossing.
+    coords_a = [(0, 0), (20_000, 0), (20_000, -50), (0, -50)]
+    coords_b = [(50, -5e-7), (40, 10), (10_050, 1)]
+    for ring_a in (coords_a, coords_a[::-1]):
+        for ring_b in (coords_b, coords_b[::-1]):
+            pts_a, poly_a = _utm_polygon("a", ring_a)
+            pts_b, poly_b = _utm_polygon("b", ring_b)
+            for first, second in ((poly_a, poly_b), (poly_b, poly_a)):
+                result = geo.polygon_polygon_intersections(first, second, {**pts_a, **pts_b})
+                assert len(result) == 1
+                assert result[0] - (500_000, 4_500_000) == pytest.approx((50, 0), abs=1e-6)
+
+
+@pytest.mark.parametrize(("gap", "count"), [(5e-7, 1), (1e-4, 0)])
+def test_touching_tolerance(gap, count):
+    # The corner of b is ``gap`` metres above the top edge of a, and above the line.
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (100, 0), (100, 60), (0, 60)])
+    pts_b, poly_b = _utm_polygon("b", [(30, 60 + gap), (50, 90), (10, 90)])
+    pts = {**pts_a, **pts_b}
+    assert len(geo.polygon_polygon_intersections(poly_a, poly_b, pts)) == count
+    assert len(geo.polygon_polygon_intersections(poly_b, poly_a, pts)) == count
+    assert len(geo.line_polygon_intersections(_line("ln", "a_3", "a_2"), poly_b, pts)) == count
+
+
+@pytest.mark.parametrize("end_north", [-9.0, 1.3, 6.1, 33.3])
+def test_polygon_polygon_partly_shared_edge_gives_its_ends(end_north):
+    ends = [(30, end_north * 0.3), (70, end_north * 0.7)]
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (100, end_north), (100, 60), (0, 60)])
+    pts_b, poly_b = _utm_polygon("b", [ends[0], (30, -70), (70, -70), ends[1]])
+    result = geo.polygon_polygon_intersections(poly_a, poly_b, {**pts_a, **pts_b})
+    assert len(result) == 2
+    assert np.array(result) - (500_000, 4_500_000) == pytest.approx(np.array(ends), abs=1e-6)
 
 
 # ---------------------------------------------------------------------------

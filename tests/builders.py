@@ -12,19 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Model builders shared by the geometry, measurement and validation suites."""
+"""Model builders shared by the test suites."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
 from geometry.models.common import DirectionMode, DirectionUnits
+from geometry.models.line import Line
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.models.ray import Ray
 
 
-def pt(pid: str, easting: float, northing: float, altitude: float = 0.0) -> Point:
+def pt(
+    pid: str,
+    easting: float,
+    northing: float,
+    altitude: float = 0.0,
+    *,
+    parent_ids: tuple[str, str] | None = None,
+) -> Point:
     return Point(
         id=pid,
         name=pid,
@@ -34,6 +42,7 @@ def pt(pid: str, easting: float, northing: float, altitude: float = 0.0) -> Poin
         northing=float(northing),
         altitude=float(altitude),
         color="#000000",
+        parent_ids=parent_ids,
     )
 
 
@@ -92,3 +101,7 @@ def ray(
     mode: DirectionMode = DirectionMode.AZIMUTH,
 ) -> Ray:
     return Ray(id=pid, name=pid, origin_id=origin_id, **elevated_kwargs(direction, mode))
+
+
+def line(pid: str, point_a_id: str, point_b_id: str) -> Line:
+    return Line(id=pid, name=pid, point_a_id=point_a_id, point_b_id=point_b_id, **elevated_kwargs())

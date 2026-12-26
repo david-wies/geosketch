@@ -71,7 +71,7 @@ Validation that a tangent point lies on its circle uses `|distance(point, center
 
 The thickness rule catches nearly collinear vertices, which the area rule misses. UTM coordinates are stored to about 1e-9 m, so points on one line enclose a small area that grows with their spacing.
 
-Moving a point does not re-check the polygons that use it, and the polygons a 3D convex hull produces (its facets, or the single polygon of a flat hull) are exempt, so a saved project may contain polygons that fail these rules.
+Moving a point, whether directly or because an intersection point follows its parents, does not re-check the polygons that use it, and the polygons a 3D convex hull produces (its facets, or the single polygon of a flat hull) are exempt, so a saved project may contain polygons that fail these rules.
 
 ### Object Identity
 
@@ -111,6 +111,7 @@ ______________________________________________________________________
 - `color`: hex color code (e.g. `#FF0000`)
 - `alpha`: float (transparency level, 0.0 to 1.0)
 - `visibility`: boolean
+- `parent_ids`: null for an ordinary point. A point created by an intersection holds two different IDs, the objects that produced it: two Lines, a Line and a Polygon, or two Polygons. Their order carries no meaning (see Intersection Points and Their Parents below).
 
 **Creation Methods**:
 
@@ -123,6 +124,30 @@ ______________________________________________________________________
 Captures: [1] name, [2] northing, [3] easting
 
 > ⚠️ **Axis-order foot-gun**: the text-import format is `name northing easting`, but the polygon file format and every internal API use `easting northing`. The order is reversed *only* for point text import (it matches a common survey-export convention). Do not "normalize" this without changing the spec.
+
+**Intersection Points and Their Parents**:
+
+Only an intersection calculation sets `parent_ids`, and it cannot be edited. A Ray ↔ Polygon calculation returns a distance, so it creates no point. Both parents are dependencies: deleting either one deletes the point and, recursively, everything built on it.
+
+*Following the parents.* When a parent's geometry changes, the point's `easting` and `northing` are recomputed as part of the same edit, without a prompt, and one Undo restores everything. `altitude` is kept, because intersections are 2D.
+
+- All crossings of the two parents before the edit are matched to all their crossings after it, by smallest total distance. Totals that differ by no more than about one millionth of the longest distance between any old and any new crossing count as a tie, which goes to the smallest total squared distance, so points that slide along a line keep their order. Points a few centimetres apart or less may swap after a long slide. Each point follows the old crossing it sits on. Points at the same position follow the same crossing. Extra crossings create no new points.
+- Only positions are compared. If one edit removes the crossing at one end of a line and adds one at the other end, that can look the same as every crossing sliding along by one place, and the points then move that way.
+- An edit that changes no crossing, such as one to an altitude, leaves the point as it is.
+- A point loses its intersection when its crossing has no match, even if the parents still cross elsewhere.
+- A crossing does not depend on rounding: a line through a polygon's corner, or along one of its edges, meets that corner or edge within `EPS_DISTANCE`, wherever the other vertices are. The same holds for a corner of one polygon that touches another polygon's boundary.
+
+*When the user is asked.* The user decides when an edit would remove an intersection, or when they move an intersection point itself in `easting` or `northing`. Changing only its altitude needs no prompt. The prompt names every point that would lose its intersection and every object built on those points.
+
+| Choice | Result |
+| -- | -- |
+| **Move** | The move happens and every object that uses the moved point updates. A point that lost its intersection becomes an ordinary point: `parent_ids` is cleared, and it stays at its last position, or goes to the requested position if it is the point being moved. Objects built on it are kept |
+| **Create new point** | The point being moved and all the objects that use it stay unchanged. A new ordinary point is created at the requested position, with the colour, alpha and visibility of the point being moved, and its name plus `_new` |
+| **Cancel** | Nothing changes |
+
+Move and Create new point are each one undo step. Editing a polygon's vertex list can also remove an intersection; no point is being moved there, so the prompt offers only **Apply** (detach the points, as for Move) and **Cancel**.
+
+A move that would break a tangent or collapse a vector is still rejected.
 
 ______________________________________________________________________
 
@@ -500,13 +525,13 @@ ______________________________________________________________________
 **Input**: Two Line objects\
 **Output**: Point object or "No Intersection" (for parallel lines)\
 **Method**: Parametric line equation solving\
-**Description**: Finds point where two lines cross. Returns None for parallel lines.
+**Description**: Finds point where two lines cross. Returns None for parallel lines. A Point created from the result records both Lines in `parent_ids`.
 
 ### Intersection Points (Line ↔ Polygon)
 
 **Input**: Line object, Polygon object\
 **Output**: List of Point objects (ordered along line)\
-**Description**: Finds all points where line crosses polygon boundary.
+**Description**: Finds all points where line crosses polygon boundary, including a corner the line touches and both ends of an edge that lies on the line (within `EPS_DISTANCE`). Each Point created from the result records the Line and the Polygon in `parent_ids`.
 
 ### Intersection Distance (Ray ↔ Polygon)
 
@@ -518,7 +543,7 @@ ______________________________________________________________________
 
 **Input**: Two Polygon objects\
 **Output**: List of Point objects (ordered)\
-**Description**: Finds all points where polygon boundaries cross.
+**Description**: Finds all points where polygon boundaries cross, including a corner that touches the other boundary, and the ends of a shared stretch together with any vertices along it (within `EPS_DISTANCE`). Each Point created from the result records both Polygons in `parent_ids`.
 
 ### Distance (Point ↔ Point)
 
@@ -838,7 +863,7 @@ ______________________________________________________________________
 
 **Versioning policy:**
 
-- The current schema version is `"1.1"`. This version added Ball, Cylinder, and Solid object types and changed the Tangent schema from `circle_id` to `shape_id` + `shape_type`.
+- The current schema version is `"1.1"`. This version added Ball, Cylinder, and Solid object types and changed the Tangent schema from `circle_id` to `shape_id` + `shape_type`. The Point `parent_ids` property is also part of `"1.1"`: no release has written a 1.1 file yet, so adding it did not change the number.
 - The version field uses semantic-versioning major.minor. The loader rule:
   - **Same major, same-or-lower minor** → load directly.
   - **Same major, higher minor** → load with a warning that newer fields may be ignored. Unknown top-level keys and unknown object `properties` keys are preserved verbatim on re-save so a newer-app file round-trips through an older app without data loss.
@@ -1024,6 +1049,27 @@ ______________________________________________________________________
 }
 ```
 
+**Intersection point.** `parent_ids` is written inside `properties` and left out for ordinary points, such as every point in the sample above. The object below would join the sample's `objects` list together with `ln_002`, a second Line (not shown) that crosses `ln_001` at its midpoint:
+
+```json
+{
+  "id": "pt_005",
+  "type": "point",
+  "name": "Crossing of AB and second line",
+  "color": "#FF0000",
+  "alpha": 1.0,
+  "visibility": true,
+  "properties": {
+    "easting": 123478.3945,
+    "northing": 4567920.0615,
+    "altitude": 0.0,
+    "parent_ids": ["ln_001", "ln_002"]
+  }
+}
+```
+
+Loading fails if a parent is missing, has the wrong type, or is part of a cycle. Saved coordinates are trusted and not recomputed.
+
 ### Polygon Import File Format
 
 **File Format**: Plain text, space-separated values\
@@ -1177,13 +1223,13 @@ ______________________________________________________________________
 
 - User can delete any object.
 - **Cascading delete** follows the full reference DAG, not just point→dependents. Every object stores the IDs it depends on; deleting object `X` deletes every object whose dependency set contains `X`, recursively. Specifically:
-  - Delete a **Point** → deletes every Line / Ray / Vector / Circle / Ball / Cylinder that references it, every Polygon whose vertex list contains it (which in turn cascades to any Solid referencing that Polygon), every Tangent whose `point_id` matches, and any intersection-derived Point that has it as a parent.
+  - Delete a **Point** → deletes every Line / Ray / Vector / Circle / Ball / Cylinder that references it, every Polygon whose vertex list contains it (which in turn cascades to any Solid referencing that Polygon), and every Tangent whose `point_id` matches.
   - Delete a **Circle** → deletes every Tangent referencing it.
   - Delete a **Ball** → cascades to delete every Tangent whose `shape_id` references it (same rule as Circle). After cascade, delete is immediate after confirmation.
   - Delete a **Cylinder** → no dependents; delete is immediate after confirmation.
   - Delete a **Polygon** → deletes every Solid whose `layers` list references it.
   - Delete a **Solid** → no dependents; delete is immediate.
-  - Delete a **Line / Polygon** → deletes any intersection-derived Point that was generated from it (if the implementation tags such points with parent IDs).
+  - Delete a **Line / Polygon** → deletes every intersection Point that lists it in `parent_ids`, and therefore everything built on that Point.
 - The user is shown a **confirmation dialog listing every object that will be removed by the cascade** before deletion proceeds. Cancelling aborts the entire delete.
 - Deletion triggers a refresh of the dependent-object list and (if visible) the right-panel properties.
 
@@ -1191,6 +1237,7 @@ ______________________________________________________________________
 
 - User can modify object properties: name, color, alpha, visibility
 - Modifying a point position (easting, northing) updates all dependent objects (direction calculations, distances, etc.)
+- Moving a point, or editing a polygon's vertex list, also recomputes the affected intersection points. If one would lose its intersection, the user chooses Move, Create new point or Cancel (for a vertex edit, Apply or Cancel). Moving an intersection point itself in easting or northing asks the same way (see §Point → Intersection Points and Their Parents).
 - Modifying an object opens the same form dialog used to add that object type, with all fields pre-filled using the object's current properties
 - Modifying a polygon's point list reorders CCW, validates that the polygon is non-degenerate and simple, and updates the convexity flag
 
@@ -1198,7 +1245,8 @@ ______________________________________________________________________
 
 - When object is deleted, all references must be cleaned up.
 - Cannot create object with references to non-existent objects.
-- Load validation: ensure all referenced objects exist before load completes.
+- References must not form a cycle: a polygon cannot take as a vertex a point that depends on that polygon.
+- Load validation: ensure all referenced objects exist before load completes. For `parent_ids`, also check that each parent is a Line or Polygon and that no reference cycle exists.
 
 ### Undo / Redo
 
@@ -1209,8 +1257,8 @@ Undo/redo is an **MVP-scope feature**, not deferred. Without it, a misclick that
 - Create object (any type, any input mode — click, form, file/text import).
 - Delete object, **including the full cascade**. Redoing a cascade-delete deletes the same set; undoing it restores every removed object with its original IDs.
 - Modify object properties (name, color, alpha, visibility, direction_mode, direction_units, etc.).
-- Modify a point's `easting`/`northing`, *including all auto-recomputed dependent values* (line directions, vector endpoints, intersection points). The recomputation is part of the command's forward action; undo reverses the recomputation by restoring the prior snapshot of dependents.
-- Modify a polygon's vertex list (add/remove/reorder vertices); undo restores the prior list and the prior cached `is_convex` value.
+- Modify a point's `easting`/`northing`, *including all auto-recomputed dependent values* (line directions, vector endpoints, intersection points). The recomputation is part of the command's forward action; undo reverses the recomputation by restoring the prior snapshot of dependents, including the parents of any detached point.
+- Modify a polygon's vertex list (add/remove/reorder vertices); undo restores the prior list, the prior cached `is_convex` value, any recomputed intersection points and their dependents, and the parents of any detached point.
 - Bulk imports (point text import, polygon file import) are recorded as a **single command** so one Undo removes the whole batch.
 
 **Non-coverage** — pure-view operations are not in the history:
