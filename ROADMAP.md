@@ -1,12 +1,12 @@
 # GeoSketch Roadmap
 
-Snapshot: 2026-12-25, with #73, #81, #108 and #109 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
+Snapshot: 2026-12-26, with #12, #17, #18, #51, #73, #81, #108 and #109 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
 
 ## Where the project stands
 
-- **Built and tested:** models (10 types), utils, and the geometry, validation, dependency-graph and command services. All nine gate checks pass.
-- **Not started:** `project.py`, `persistence/`, `services/render.py`, `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
-- **GitHub:** 54 open issues (8 epics, 46 work items), 21 closed.
+- **Built and tested:** models (10 types), utils, the geometry, validation, dependency-graph and command services, the project coordinator and JSON persistence. All nine gate checks pass.
+- **Not started:** `services/render.py`, `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
+- **GitHub:** 50 open issues (8 epics, 42 work items), 25 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
@@ -46,22 +46,22 @@ M1 to M5 match the GitHub milestones. Two points shape that order:
 
 ## M1: Headless core
 
-**Done when** a test builds a scene of all 10 types, saves, loads, edits, deletes with cascade and undoes, without a display.
+**Done.** The criterion, now met: a test builds a scene of all 10 types, saves, loads, edits, deletes with cascade and undoes, without a display.
 
 | Order | Issue | Size | Notes |
 | -- | -- | -- | -- |
 | 1 | #73 `Literal` type names | S | **Done** |
 | 2 | #108 Parent IDs on intersection points | M | **Done** |
-| 3 | #12 Project coordinator | M | Everything after this depends on it |
-| 4 | #17 + #51 Serializer | L | One PR; #51 is a constraint on #17, not separate work |
-| 5 | #18 Schema versioning | M | Design the unknown-key storage together with #17. Must also keep unknown object *types* |
+| 3 | #12 Project coordinator | M | **Done** |
+| 4 | #17 + #51 Serializer | L | **Done** |
+| 5 | #18 Schema versioning | M | **Done.** Unknown keys and unknown object types are kept |
 | any | #109 2D scalar measurements | S | **Done** |
 
 `project.py` may import `persistence/` (decided 2026-12-25), so `Project.load()` can call the serializer. `persistence/` still imports only `models/` and `utils/`: the serializer takes and returns plain `ProjectData`, never a `Project`, so there is no cycle.
 
 Loading must not force hull facet polygons to be CCW (#83), or saving and reopening a 3D hull corrupts it.
 
-Closes epics #1 and #3, and #2 once #61 is tracked under M5 only.
+M1 completes the scope of epics #1 and #3, and of #2 once #61 is tracked under M5 only.
 
 ## M2: First window (2D)
 
@@ -150,11 +150,13 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 | Risk | Early check |
 | -- | -- |
 | Selection is slower than 10 ms on large scenes | Benchmark #20 in M2, before M3 builds on it |
-| The schema changes after files exist | Decision 1 is settled and `parent_ids` (#108) is in place for #17 |
+| The schema changes after files exist | The loader checks the version and keeps unknown keys and object types |
 | Seven similar forms drift apart | Prove the base with Point and Line first |
 | Solid measures are harder than expected | Keep that work independent, so it blocks only its own panel section |
 
 ## Next pull requests
 
-1. #12 Project coordinator.
-2. #17 + #51 serializer, designed together with #18.
+M2 comes next.
+
+1. #110 Headless UI tests in CI.
+2. #19 Render instructions.

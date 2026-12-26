@@ -707,8 +707,9 @@ class CascadeDeleteCommand:
         """
         closure = self._graph.dependents_of(self._root_id) | {self._root_id}
         # Store the live instances directly: they are not mutated while deleted,
-        # so their original IDs/state are preserved for a faithful undo.
-        self._snapshot = {oid: self._objects[oid] for oid in closure if oid in self._objects}
+        # so their original IDs/state are preserved for a faithful undo. Store
+        # order keeps the result independent of set iteration order.
+        self._snapshot = {oid: obj for oid, obj in self._objects.items() if oid in closure}
         store_removed: list[GeoObject] = []
         try:
             for oid, obj in self._snapshot.items():
@@ -792,7 +793,9 @@ class CascadeDeleteCommand:
 
         Restoration is atomic and mirrors the hardened :meth:`do` rollback: each
         snapshot object is re-inserted into the store and re-registered in the
-        graph in turn, firing :data:`OBJECT_CREATED` per object. If any step
+        graph in turn. :data:`OBJECT_CREATED` then fires per object, once all of
+        them are back, so a handler can follow any reference; a handler that
+        raises leaves the objects restored. If any restore step
         raises mid-restore, the partial restore is rolled back — the store
         entries re-inserted so far are removed and their graph edges unregistered
         (idempotently, at ``strict=False``).
@@ -815,7 +818,6 @@ class CascadeDeleteCommand:
                 self._objects[obj.id] = obj
                 restored.append(obj)  # record before the graph call can raise
                 self._graph.add(obj)
-                self._bus.fire(OBJECT_CREATED, obj_id=obj.id)
         except Exception as original_exc:  # pylint: disable=broad-exception-caught
             _logger.exception(
                 "CascadeDeleteCommand.undo: failed mid-restore for root %r after "
@@ -850,6 +852,8 @@ class CascadeDeleteCommand:
                     f"({rollback_failures[0][1]!r}); store and graph may disagree"
                 ) from original_exc
             raise
+        for oid in self._snapshot:
+            self._bus.fire(OBJECT_CREATED, obj_id=oid)
 
 
 class ModifyObjectCommand:
@@ -863,9 +867,9 @@ class ModifyObjectCommand:
 
     :meth:`do` swaps in an ``after`` copy with the requested changes applied;
     :meth:`undo` swaps the original ``before`` copy back. Both fire
-    :data:`OBJECT_MODIFIED`. Changes are applied with :func:`setattr` on a
-    deep copy, so the read-only ``id``/``type`` guard is respected and the
-    original instance is never mutated in place.
+    :data:`OBJECT_MODIFIED`. The changed copy is built by the model's own
+    constructor, so every model check runs on the new values and the original
+    instance is never mutated in place.
 
     Rejected changes
     ----------------
@@ -874,10 +878,10 @@ class ModifyObjectCommand:
     a Point coordinate, which must go through :class:`MovePointCommand`; or any
     reference field in :data:`REFERENCE_FIELDS` — those alter the dependency
     graph, which this command does not touch, so they must go through the
-    create/delete or :class:`ModifyPolygonVerticesCommand` paths. Because the
-    deep-copy + :func:`setattr` path bypasses the model ``__post_init__``, the
-    constructor also re-validates ``alpha`` (real number in ``[0.0, 1.0]``) and
-    ``visibility`` (a ``bool``) so a corrupt envelope value cannot be installed.
+    create/delete or :class:`ModifyPolygonVerticesCommand` paths. The
+    constructor also checks the types of ``alpha`` (a real number) and
+    ``visibility`` (a ``bool``), which the models do not. Any other value that the
+    model rejects raises the model's own ``ValueError`` or ``TypeError``.
 
     Direction convention caveat
     ---------------------------
@@ -923,12 +927,10 @@ class ModifyObjectCommand:
         self._obj_id = obj_id
         self._bus = bus
         before = copy.deepcopy(_require(objects, obj_id, "ModifyObjectCommand"))
-        after = copy.deepcopy(before)
-        # Validate every key against the model's declared fields before any
-        # setattr, so a typo (e.g. ``"colour"``) raises rather than silently
-        # creating a stray attribute that no renderer reads. The models are
+        # Validate every key against the model's declared fields, so a typo
+        # (e.g. ``"colour"``) raises an error that names the object. The models are
         # dataclasses, so ``dataclasses.fields`` is the authoritative field set.
-        valid_fields = {f.name for f in dataclasses.fields(after)}
+        valid_fields = {f.name for f in dataclasses.fields(before)}
         for key in changes:
             if key not in valid_fields:
                 raise ValueError(
@@ -936,10 +938,8 @@ class ModifyObjectCommand:
                     f"{before.type!r} (object {obj_id!r})"
                 )
         # ``id`` and ``type`` are identity, not editable state: ``type`` is
-        # read-only post-construction (the setattr below would raise) and
-        # changing ``id`` would orphan every ID-string referrer. Reject both up
-        # front with a clear message rather than letting ``type`` surface a raw
-        # AttributeError or ``id`` silently break references.
+        # fixed by the model class and changing ``id`` would orphan every
+        # ID-string referrer. Reject both up front with a clear message.
         for identity_field in ("id", "type"):
             if identity_field in changes:
                 raise ValueError(
@@ -971,13 +971,7 @@ class ModifyObjectCommand:
                 f"{offending_coords} (object {obj_id!r}); use MovePointCommand, "
                 f"which also recomputes the dependents."
             )
-        # Envelope value guards. ``ModifyObjectCommand`` applies changes with
-        # ``setattr`` on a deep copy, which does NOT re-run the model's
-        # ``__post_init__`` — so the model-level alpha/visibility checks in
-        # ``GeoObject.__post_init__`` (alpha) are bypassed here, and visibility
-        # is not validated at the model level at all. Re-validate the two
-        # envelope fields whose corruption would silently break rendering before
-        # any mutation, so a bad value is rejected rather than installed.
+        # The models check neither the type of ``alpha`` nor ``visibility`` at all.
         if "alpha" in changes:
             alpha = changes["alpha"]
             if isinstance(alpha, bool) or not isinstance(alpha, (int, float)):
@@ -995,10 +989,8 @@ class ModifyObjectCommand:
                 f"ModifyObjectCommand: visibility must be a bool; got "
                 f"{changes['visibility']!r} (object {obj_id!r})"
             )
-        for key, value in changes.items():
-            setattr(after, key, value)
         self._before = before
-        self._after = after
+        self._after = dataclasses.replace(copy.deepcopy(before), **changes)
         self.description = f"Modify {before.type} '{before.name}'"
 
     def do(self) -> None:

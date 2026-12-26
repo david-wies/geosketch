@@ -27,7 +27,10 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from graphlib import CycleError, TopologicalSorter
+from numbers import Real
 from typing import Any, NamedTuple
+
+import numpy as np
 
 from geometry.models import (
     Ball,
@@ -151,10 +154,6 @@ def _decode_text(value: Any, where: str) -> str:
     return value
 
 
-def _decode_optional_text(value: Any, where: str) -> str | None:
-    return None if value is None else _decode_text(value, where)
-
-
 def _decode_flag(value: Any, where: str) -> bool:
     if not isinstance(value, bool):
         raise _wrong_type(where, "true or false", value)
@@ -195,19 +194,18 @@ def _decode_direction_units(value: Any, where: str) -> DirectionUnits:
         raise ProjectFormatError(f"{where} must be 'radians' or 'degrees'; got {text!r}") from exc
 
 
+def _encode_flag(value: Any) -> Any:
+    """Convert a NumPy flag; anything else is left for the check on save."""
+    return bool(value) if isinstance(value, np.bool_) else value
+
+
+def _encode_number(value: Any) -> Any:
+    """Convert any real number to ``float``; the rest is left for the check on save."""
+    return float(value) if isinstance(value, Real) and not isinstance(value, bool) else value
+
+
 def _unchanged(value: Any) -> Any:
     return value
-
-
-def _encode_number(value: float) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"must be finite; got {number}")
-    return number
-
-
-def _enum_value(member: DirectionMode | DirectionUnits) -> str:
-    return member.value
 
 
 class _Codec(NamedTuple):
@@ -218,12 +216,11 @@ class _Codec(NamedTuple):
 
 
 _TEXT = _Codec(_decode_text, _unchanged)
-_OPTIONAL_TEXT = _Codec(_decode_optional_text, _unchanged)
-_FLAG = _Codec(_decode_flag, bool)
+_FLAG = _Codec(_decode_flag, _encode_flag)
 _NUMBER = _Codec(_decode_number, _encode_number)
 _ID_LIST = _Codec(_decode_id_list, list)
-_DIRECTION_MODE = _Codec(_decode_direction_mode, _enum_value)
-_DIRECTION_UNITS = _Codec(_decode_direction_units, _enum_value)
+_DIRECTION_MODE = _Codec(_decode_direction_mode, lambda mode: DirectionMode(mode).value)
+_DIRECTION_UNITS = _Codec(_decode_direction_units, lambda units: DirectionUnits(units).value)
 
 
 # ---------------------------------------------------------------------------
@@ -247,13 +244,15 @@ class _Field:
         For a field that holds object IDs, the types it may refer to.
     default : Any
         Attribute value for an absent or null key. ``_REQUIRED`` if there is none.
-        A field whose default is ``None`` is left out of the file when it is ``None``.
+    omit_none : bool
+        Leave the key out of the file when the attribute is ``None``.
     """
 
     name: str
     codec: _Codec
     refs: tuple[ObjectType, ...] = ()
     default: Any = _REQUIRED
+    omit_none: bool = False
 
 
 @dataclass(frozen=True)
@@ -314,7 +313,7 @@ _SPECS: dict[str, _TypeSpec] = {
             _Field("easting", _NUMBER),
             _Field("northing", _NUMBER),
             _Field("altitude", _NUMBER, default=0.0),
-            _Field("parent_ids", _ID_LIST, refs=("line", "polygon"), default=None),
+            _Field("parent_ids", _ID_LIST, refs=("line", "polygon"), default=None, omit_none=True),
         ),
     ),
     "line": _TypeSpec(
@@ -335,7 +334,7 @@ _SPECS: dict[str, _TypeSpec] = {
             _point_ref("origin_id"),
             *_BEARING,
             _Field("length", _NUMBER),
-            _Field("endpoint_id", _OPTIONAL_TEXT, refs=("point",)),
+            _Field("endpoint_id", _TEXT, refs=("point",), default=None),
         ),
     ),
     "circle": _TypeSpec(
@@ -415,12 +414,12 @@ def _encode_fields(obj: GeoObject, fields: tuple[_Field, ...]) -> dict[str, Any]
     encoded: dict[str, Any] = {}
     for spec_field in fields:
         value = getattr(obj, spec_field.name)
-        if value is None and spec_field.default is None:
+        if value is None and spec_field.omit_none:
             continue
         try:
             encoded[spec_field.name] = spec_field.codec.encode(value)
-        except ValueError as exc:
-            raise ValueError(f"object {obj.id!r}: {spec_field.name} {exc}") from exc
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise ValueError(f"object {obj.id!r}: {spec_field.name}: {exc}") from exc
     return encoded
 
 
@@ -450,12 +449,15 @@ def save(data: ProjectData) -> dict[str, Any]:
     with unknown objects after the known ones. The result shares nothing mutable
     with ``data``.
 
+    The document is passed through :func:`load` before it is returned, so an object
+    that was corrupted in memory is reported now and not when the file is reopened.
+
     Parameters
     ----------
     data : ProjectData
         The contents to save. ``data.metadata.last_modified`` is set to the current
-        UTC time, so ``load(save(data)) == data``. If this function raises, ``data``
-        is unchanged.
+        UTC time, so ``load(save(data)) == data``, apart from ``unknown_keys`` of
+        objects that no longer exist. If this function raises, ``data`` is unchanged.
 
     Returns
     -------
@@ -465,7 +467,8 @@ def save(data: ProjectData) -> dict[str, Any]:
     Raises
     ------
     ValueError
-        If a number is not finite, because :func:`load` would reject the file.
+        If a value cannot be converted, or if :func:`load` would reject the document.
+        The message names the object.
     """
     now = utc_timestamp()
     metadata = {
@@ -479,10 +482,11 @@ def save(data: ProjectData) -> dict[str, Any]:
         {
             "version": data.version,
             "metadata": _with_unknown(metadata, data.unknown_metadata),
-            "objects": objects + copy.deepcopy(data.unknown_objects),
+            "objects": objects + [_copy_raw(raw_obj) for raw_obj in data.unknown_objects],
         },
         data.unknown_top_level,
     )
+    load(document)
     data.metadata.last_modified = now
     return document
 
@@ -620,9 +624,10 @@ def _check_references(objects: dict[str, GeoObject], unknown_ids: set[str]) -> N
 def load(raw: dict[str, Any]) -> ProjectData:
     """Rebuild project contents from a parsed JSON document.
 
-    Coordinates, directions and vertex order are taken as saved. Unknown content is
-    kept for the next save, and ``warnings`` tells the user about it. The result
-    shares nothing mutable with ``raw``.
+    Coordinates, directions and vertex order are taken as saved, except that the
+    models reduce bearings into ``[0, 2π)``. Unknown content is kept for the next
+    save, and ``warnings`` tells the user about it. The result shares nothing mutable
+    with ``raw``.
 
     Parameters
     ----------

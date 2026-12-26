@@ -58,9 +58,10 @@ Every field after `metadata` has a default.
 
 - **Version written on save.** A file with a higher minor version keeps that version, because its newer content is still in it. An older or equal version becomes `CURRENT_VERSION`.
 - **`lastModified`.** `save(data)` sets `data.metadata.last_modified` to the current UTC time and then writes it. The record and the file therefore agree, and `load(save(data)) == data`, apart from `unknown_keys` of deleted objects, which stay in memory for undo but are not written. If `save` raises, the record is unchanged.
-- **Numbers.** `save` writes coordinates, angles, lengths and `alpha` as plain `float`, and flags as plain `bool`. NumPy scalars never reach the output, and `100` and `100.0` are saved the same way. A number that is not finite raises `ValueError`, because `load` would reject the file.
+- **Check on save.** `save` passes its result through `load` and raises `ValueError` if `load` rejects it. A corrupt object is then reported while the project is still open and unsaved. Values of the wrong type are not converted, so the check sees them.
+- **Numbers.** `save` writes coordinates, angles, lengths and `alpha` as plain `float`, and flags as plain `bool`. NumPy scalars never reach the output, and `100` and `100.0` are saved the same way.
 - **Value types.** `load` rejects values of the wrong JSON type, such as a number for a name, a string for a coordinate or `true` for a radius. The models do not check all of these.
-- **Defaults.** An absent or null `altitude` or `elevation` becomes 0.0. An absent or null `parent_ids` means an ordinary point. An absent `description` becomes empty. Every other known key is required.
+- **Defaults.** An absent or null `altitude` or `elevation` becomes 0.0. An absent or null `parent_ids` means an ordinary point. An absent `endpoint_id` means the same as null, which is how it is saved. An absent `description` becomes empty. Every other known key is required.
 - **Old Tangents.** A Tangent with `circle_id` and neither `shape_id` nor `shape_type` is read as a tangent to that Circle (`spec/MVP.md` §Tangent). It is saved with the new keys.
 - **IDs.** Every ID, including that of an unknown object, must match `<letters>_<positive int>` and be unique in the file. A known object must also have the prefix of its type.
 - **References.** Every referenced ID must exist and have the right type: a Point for point references, the type in `shape_type` for a Tangent, a Polygon or Point for a Solid layer, and a Line or Polygon for a parent. Reference cycles are rejected at any depth, without recursion. An object of an unknown type cannot be referenced by a known one.
@@ -94,13 +95,23 @@ class Project:
     def save(self) -> dict[str, Any]: ...
 ```
 
-- **`execute`** calls `history.push(cmd)`, which applies the command and records it. The command fires the created, modified or deleted event. `Project` then sets `is_dirty` and fires `CANVAS_STALE`.
+- **`execute`** calls `history.push(cmd)`, which applies the command and records it. `is_dirty` is set first, because the command fires the created, modified or deleted event itself. `CANVAS_STALE` comes last.
 - **`undo` and `redo`** do the same through the history. They are new: calling the history directly would leave the project looking saved. With nothing to undo or redo they return `None` and change nothing.
 - **A command that raises** also marks the project dirty and fires `CANVAS_STALE`. An event handler can raise after the store has changed, and a needless save prompt is better than lost work.
 - **Selection** must name an object in the store; `select` raises `KeyError` otherwise. If a command removes the selected object, `Project` clears the selection and fires `SELECTION_CHANGED` before `CANVAS_STALE`.
 - **`load`** builds the record, the graph and the ID counters before it changes anything, so a rejected file leaves the open project as it was. It returns the warnings. The ID counters also skip the IDs of unknown objects.
 - **`load` and `new`** replace all state first, then clear the history, fire `SELECTION_CHANGED` if something was selected, and fire `PROJECT_LOADED` last. They replace the store and the graph, so a command built earlier must not be executed afterwards.
 - **`save`** returns the dict and clears `is_dirty`. It does not write a file. A caller whose write fails must set `is_dirty` back to `True`.
+
+## Changes to the commands
+
+- **`ModifyObjectCommand`** builds the changed copy with the model's constructor, so an edit cannot install a value that the model rejects, such as a negative radius.
+- **`CascadeDeleteCommand.undo`** fires its events after every object is back. A handler can follow any reference, and one that raises no longer makes the delete permanent.
+
+## Known limits
+
+- If an event handler raises while a command is applied, the change stays but is not in the undo history. In a bulk import, only the object whose event failed stays.
+- References inside unknown content are not tracked. Deleting an object that only a newer application's object refers to leaves that reference dangling.
 
 ## Left out
 

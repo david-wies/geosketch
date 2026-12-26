@@ -53,12 +53,17 @@ class Project:
     :attr:`dep_graph` and :attr:`id_factory`, so do not keep references to them
     across those calls, and do not execute a command built before one.
 
+    The object and history events fire while a change is still in progress, when
+    :attr:`selection` may name an object that was just deleted. ``CANVAS_STALE``
+    fires last, when everything is up to date.
+
     Fields
     ------
     objects : dict[str, GeoObject]
         The object store, keyed by ID. Read-only property; commands mutate it.
     metadata : ProjectMetadata
-        Title, description and timestamps. Read-only property.
+        Title, description and timestamps. Read-only property, but its fields can
+        be edited; a caller that does so must set :attr:`is_dirty`.
     selection : str | None
         ID of the selected object. Set it with :meth:`select`.
     history : CommandHistory
@@ -172,7 +177,9 @@ class Project:
     def save(self) -> dict[str, Any]:
         """Return the project as a JSON-ready document and clear :attr:`is_dirty`.
 
-        Updates ``metadata.last_modified``. No file is written.
+        Updates ``metadata.last_modified``. No file is written. Raises
+        ``ValueError`` and leaves :attr:`is_dirty` as it is if the document could
+        not be loaded again.
         """
         raw = serializer.save(self._data)
         self.is_dirty = False
@@ -180,10 +187,10 @@ class Project:
 
     def _change[T](self, action: Callable[[], T]) -> T:
         """Run a history action, then update dirty flag, selection and canvas."""
+        self.is_dirty = True
         try:
             return action()
         finally:
-            self.is_dirty = True
             if self.selection is not None and self.selection not in self.objects:
                 self.select(None)
             self.bus.fire(CANVAS_STALE)
