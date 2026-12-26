@@ -79,17 +79,17 @@ Inline comments follow the normal rule: only when the WHY is non-obvious.
 
 ## Environment + common commands
 
-The project has a Python 3.14 virtualenv at `.venv/` (gitignored). Dependencies are pinned in `requirements.txt` (runtime) and `requirements-dev.txt` (adds `ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, `pymarkdownlnt`, `mdformat`, `mdformat-gfm`, and `flake8`). Note that `flake8` is installed/available but is **not** one of the nine CI gate checks listed below. Activate it before running anything:
+The project has a Python 3.14 virtualenv at `.venv/` (gitignored). Dependencies are pinned in `requirements.txt` (runtime) and `requirements-dev.txt` (adds `ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, `pymarkdownlnt`, `mdformat`, `mdformat-gfm`, and `flake8`). Note that `flake8` is installed/available but is **not** one of the CI gate checks listed below. Activate it before running anything:
 
 ```bash
 source .venv/bin/activate          # or: .venv/bin/python <cmd>
 ```
 
-- **`./scripts/check.sh` — run the full CI gate locally. Run this before every commit/push.** It mirrors the `lint-and-test` job in `.github/workflows/ci.yml` step-for-step and in order. The same nine checks are mirrored **a third time** in `.github/workflows/release.yml` (run before building a release artifact). Keep all three in lockstep — `check.sh`, `ci.yml`, and `release.yml` — if one changes, change the others.
+- **`./scripts/check.sh` — run the full CI gate locally. Run this before every commit/push.** It mirrors the `lint` and `test` jobs in `.github/workflows/ci.yml` step-for-step and in order; keep the two in lockstep. `./scripts/check.sh lint` and `./scripts/check.sh test` run one stage. `.github/workflows/release.yml` has no copy of the checks: it calls `ci.yml` as a reusable workflow and publishes only if every job passes.
 - `python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-dev.txt` — recreate the venv from scratch (e.g. on a fresh clone). Use the **venv's own pip** (`.venv/bin/python -m pip`), not the system pip — system pip on Debian redirects `--prefix` installs to a `local/` subdirectory and skips entry-point script creation.
 - `.venv/bin/python spec/design/_generate_drawio.py` — regenerate `spec/design/geometry-app-ui-ux.drawio` from the Python source. Run this whenever you change the generator; never hand-edit the drawio XML.
 
-The `lint-and-test` CI job runs **nine** checks, all of which must pass (any one failing fails the build). `scripts/check.sh` runs them in this exact order:
+The gate has two independent stages, which are separate CI jobs that run in parallel: tests run whether or not lint passes. **`lint`** is checks 1–8 and **`test`** is check 9. All must pass, but a failed check does not stop the ones after it, so one run shows every failure. `scripts/check.sh` runs them in this exact order:
 
 1. `.venv/bin/ruff check .` — lint. Rule families are listed in `[tool.ruff.lint]` in `pyproject.toml`.
 2. `.venv/bin/ruff format --check .` — formatting is verified, not applied. Run `.venv/bin/ruff format .` first to apply it.
@@ -101,7 +101,11 @@ The `lint-and-test` CI job runs **nine** checks, all of which must pass (any one
 8. `.venv/bin/pyright --pythonpath .venv/bin/python` — type check in `standard` mode. Pyright is the engine behind Pylance; both read `[tool.pyright]` in `pyproject.toml`. Do not exempt files or switch rules off there; suppress a deliberate error with a one-line `# pyright: ignore[<rule>]`.
 9. `.venv/bin/pytest --cov` — run tests and fail if coverage of `geometry/` drops below `fail_under` in `[tool.coverage.report]`. Plain `pytest` skips the coverage check.
 
-A second CI job, `build-wheel`, builds the wheel, checks that it contains only `geometry/`, installs it and runs `geosketch`. It is deliberately not part of `check.sh`; it mirrors the build and smoke-test steps in `release.yml`, so change those two together. Packages are listed explicitly in `pyproject.toml` (`[tool.setuptools.packages.find]`).
+A third CI job, `build-wheel`, builds the wheel, checks that it contains only `geometry/`, installs it and runs `geosketch`. It is deliberately not part of `check.sh`; it mirrors the build and smoke-test steps in `release.yml`, so change those two together.
+
+`lint`, `test` and `build-wheel` are required checks in the branch protection of `main`, matched by job name. Renaming a job blocks every PR until the protection rule changes too, so ask the user before doing it.
+
+Packages are listed explicitly in `pyproject.toml` (`[tool.setuptools.packages.find]`).
 
 **GitHub Actions conventions.** Third-party actions are **pinned to a full commit SHA** with a trailing `# vX.Y.Z` comment (e.g. `actions/checkout@34e1148…  # v4.3.1`) — never a floating tag. Match this when adding or bumping an action. `.github/dependabot.yml` runs weekly `pip` and `github-actions` update groups; the latter keeps these SHA pins current (so review/merge those PRs rather than hand-bumping). Dependabot PRs carry the `dependencies` label. Other workflows beyond `ci.yml`: `codeql.yml` (weekly CodeQL scan), `dependency-review.yml` (PR license/vuln gate, denies GPL/AGPL/LGPL), `release.yml` (tag-triggered build + GitHub Release).
 
