@@ -103,7 +103,7 @@ class Project:
 
         If ``cmd`` raises, the exception propagates, but the project is still
         marked dirty and the canvas stale, because an event handler can raise
-        after the store has changed.
+        after the store has changed. Such a change is recorded and can be undone.
         """
         self._change(lambda: self.history.push(cmd))
 
@@ -191,9 +191,11 @@ class Project:
         try:
             return action()
         finally:
-            if self.selection is not None and self.selection not in self.objects:
-                self.select(None)
-            self.bus.fire(CANVAS_STALE)
+            try:
+                if self.selection is not None and self.selection not in self.objects:
+                    self.select(None)
+            finally:
+                self.bus.fire(CANVAS_STALE)
 
     def _replace(self, data: ProjectData, graph: DependencyGraph, id_factory: IDFactory) -> None:
         """Swap in a whole new project state, then announce it."""

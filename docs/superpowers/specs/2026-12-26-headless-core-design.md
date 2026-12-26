@@ -106,11 +106,13 @@ class Project:
 ## Changes to the commands
 
 - **`ModifyObjectCommand`** builds the changed copy with the model's constructor, so an edit cannot install a value that the model rejects, such as a negative radius.
-- **`CascadeDeleteCommand.undo`** fires its events after every object is back. A handler can follow any reference, and one that raises no longer makes the delete permanent.
+- **`CascadeDeleteCommand.undo`** fires its events after every object is back. A handler can follow any reference, and one that raises no longer makes the delete permanent. If the restore itself fails, the deleted objects are kept, so the undo can be repeated.
+- **`Command.is_applied`** is new. A command sets it as soon as its change to the store and graph is complete, before it fires any event. `CommandHistory` moves commands between its stacks by this flag, not by whether an exception was raised. A change whose event handler raises therefore stays undoable, an undo stays redoable, and the handler's exception still reaches the caller. A command whose change fails and is rolled back leaves the history as it was.
+- **`BulkImportCommand`** changes all objects first and fires the events afterwards. A handler that raises leaves the whole import in place, as one undoable step.
 
 ## Known limits
 
-- If an event handler raises while a command is applied, the change stays but is not in the undo history. In a bulk import, only the object whose event failed stays.
+- An event handler that raises stops the events that were still to come, so other listeners can miss part of a change. `CANVAS_STALE` still fires.
 - References inside unknown content are not tracked. Deleting an object that only a newer application's object refers to leaves that reference dangling.
 
 ## Left out

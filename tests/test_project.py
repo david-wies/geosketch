@@ -161,6 +161,7 @@ class FailingCommand:
     """A command that raises before it changes anything."""
 
     description = "fail"
+    is_applied = False
 
     def do(self) -> None:
         raise RuntimeError("boom")
@@ -282,21 +283,22 @@ def failing_handler_on_redo(project: Project) -> None:
 
 
 @pytest.mark.parametrize(
-    ("act", "stacks", "stored"),
+    ("act", "stacks", "stored", "stored_after_step_back"),
     [
-        (failing_command, (True, False), {"pt_001"}),
-        (failing_handler_on_execute, (True, False), {"pt_001", "pt_002"}),
-        (failing_handler_on_undo, (True, False), set()),
-        (failing_handler_on_redo, (False, True), {"pt_001"}),
+        (failing_command, (True, False), {"pt_001"}, set()),
+        (failing_handler_on_execute, (True, False), {"pt_001", "pt_002"}, {"pt_001"}),
+        (failing_handler_on_undo, (False, True), set(), {"pt_001"}),
+        (failing_handler_on_redo, (True, False), {"pt_001"}, set()),
     ],
     ids=["command", "execute-handler", "undo-handler", "redo-handler"],
 )
-def test_history_action_that_raises_marks_dirty_and_stale_but_keeps_history(
+def test_history_action_that_raises_marks_dirty_and_stale_and_history_follows_store(
     project: Project,
     recorder: Recorder,
     act: Callable[[Project], None],
     stacks: tuple[bool, bool],
     stored: set[str],
+    stored_after_step_back: set[str],
 ) -> None:
     project.execute(create(project, pt("pt_001", 1.0, 2.0)))
     project.save()
@@ -309,9 +311,31 @@ def test_history_action_that_raises_marks_dirty_and_stale_but_keeps_history(
     assert recorder.names[-1] == CANVAS_STALE
     assert (project.history.can_undo, project.history.can_redo) == stacks
     assert set(project.objects) == stored
+    # The newest entry reverses (or re-applies) exactly what the store shows.
+    project.bus.unsubscribe(OBJECT_CREATED, raise_boom)
+    project.bus.unsubscribe(OBJECT_DELETED, raise_boom)
+    if project.history.can_undo:
+        project.undo()
+    else:
+        project.redo()
+    assert set(project.objects) == stored_after_step_back
 
 
-def test_execute_that_raises_keeps_the_redo_stack(project: Project) -> None:
+def test_undo_after_execute_with_a_raising_handler_restores_the_scene(scene: Project) -> None:
+    complete = dict(scene.objects)
+    command = delete(scene, "pt_001")
+    scene.bus.subscribe(OBJECT_DELETED, raise_boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        scene.execute(command)
+    scene.bus.unsubscribe(OBJECT_DELETED, raise_boom)
+
+    assert scene.undo() is command
+
+    assert scene.objects == complete
+    assert scene.dep_graph.dependents_of("pt_001") >= {"ln_001", "ci_001", "ba_001"}
+
+
+def test_execute_whose_mutation_fails_keeps_the_redo_stack(project: Project) -> None:
     command = create(project, pt("pt_001", 1.0, 2.0))
     project.execute(command)
     project.undo()
@@ -339,7 +363,7 @@ def test_undo_of_cascade_delete_restores_everything_before_the_first_event(
     assert all(store == complete for _, store in seen)
 
 
-def test_undo_of_cascade_delete_with_a_raising_handler_can_be_retried(scene: Project) -> None:
+def test_undo_of_cascade_delete_with_a_raising_handler_can_be_redone(scene: Project) -> None:
     complete = dict(scene.objects)
     command = delete(scene, "pt_001")
     scene.execute(command)
@@ -353,11 +377,10 @@ def test_undo_of_cascade_delete_with_a_raising_handler_can_be_retried(scene: Pro
     assert scene.objects == complete
     scene.bus.unsubscribe(OBJECT_CREATED, raise_on_create)
 
-    assert scene.undo() is command
-
-    assert scene.objects == complete
     assert scene.redo() is command
     assert "pt_001" not in scene.objects and "ln_001" not in scene.objects
+    assert scene.undo() is command
+    assert scene.objects == complete
 
 
 @pytest.mark.parametrize(
@@ -452,6 +475,19 @@ def test_removing_the_selected_object_clears_selection_before_canvas_stale(
     assert scene.selection is None
     assert recorder.names[-2:] == [SELECTION_CHANGED, CANVAS_STALE]
     assert recorder.events[-2][1] == {"obj_id": None}
+
+
+def test_canvas_goes_stale_even_if_a_selection_handler_raises(
+    scene: Project, recorder: Recorder
+) -> None:
+    scene.select("ry_001")
+    scene.bus.subscribe(SELECTION_CHANGED, raise_boom)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        scene.execute(delete(scene, "ry_001"))
+
+    assert scene.selection is None
+    assert recorder.names[-1] == CANVAS_STALE
 
 
 def test_removing_another_object_keeps_selection(scene: Project, recorder: Recorder) -> None:

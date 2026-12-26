@@ -927,6 +927,7 @@ from typing import Protocol, runtime_checkable
 @runtime_checkable
 class Command(Protocol):
     description: str
+    is_applied: bool  # set when the store change is complete, before any event
     def do(self) -> None: ...
     def undo(self) -> None: ...
 
@@ -941,6 +942,10 @@ class CommandHistory:
         Commands available for redo. Cleared on new do().
     _bus : EventBus
         Fires history_changed after every push/undo/redo.
+
+    Commands move between the stacks by is_applied, even when an event handler
+    raises; its exception still propagates. A change that fails and is rolled
+    back leaves both stacks as they were.
     """
 
     def __init__(self, bus: "EventBus") -> None: ...
@@ -1095,6 +1100,7 @@ class BulkImportCommand:
 
     do():  create all objects in dependency order (Points before Polygons).
     undo(): delete all in reverse dependency order.
+    Both fire their events only after every object has been changed.
     """
     def __init__(
         self,

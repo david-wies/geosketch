@@ -438,6 +438,7 @@ class Command(Protocol):
     def do(self) -> None: ...
     def undo(self) -> None: ...
     description: str   # shown in Edit menu tooltip
+    is_applied: bool   # True while the change is in the store
 ```
 
 Each command captures the full before/after state it needs. Cascading deletes are a single `CascadeDeleteCommand` that stores the snapshot of every removed object and re-inserts them all on `undo()`.
@@ -449,6 +450,8 @@ class CommandHistory:
     _buffer: deque[Command]   # maxlen=100
     _redo: list[Command]
 ```
+
+A command changes the store completely, sets `is_applied`, and only then fires its events. The history follows `is_applied`, so a change stays undoable even if an event handler raises.
 
 Pushing a new command while `_redo` is non-empty discards the redo stack. When the buffer is full, the oldest command is silently dropped (becomes permanent). The history is not persisted; `project_loaded` clears it.
 

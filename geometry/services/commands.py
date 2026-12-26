@@ -265,19 +265,23 @@ def independent_copy(
 def _install(
     objects: dict[str, GeoObject],
     graph: DependencyGraph,
-    bus: EventBus,
     snapshot: Mapping[str, GeoObject],
 ) -> None:
-    """Write ``snapshot`` into the store, then fire :data:`OBJECT_MODIFIED` per object.
+    """Write ``snapshot`` into the store and register its graph edges again.
 
-    Every object's graph edges are registered again, which changes nothing for one
-    whose references are the same. Events follow the snapshot's own order and
-    start only once the whole snapshot is in the store, so a handler never sees a
-    half-applied change.
+    Registering changes nothing for an object whose references are the same.
     """
     for obj in snapshot.values():
         graph.add(obj)
     objects.update(snapshot)
+
+
+def _fire_modified(bus: EventBus, snapshot: Mapping[str, GeoObject]) -> None:
+    """Fire :data:`OBJECT_MODIFIED` per object, in the snapshot's own order.
+
+    Call it only once the whole snapshot is in the store, so a handler never sees
+    a half-applied change.
+    """
     for oid in snapshot:
         bus.fire(OBJECT_MODIFIED, obj_id=oid)
 
@@ -326,16 +330,16 @@ _COORDINATE_FIELDS = frozenset({"easting", "northing", "altitude"})
 class Command(Protocol):
     """Structural protocol for an undoable mutation.
 
-    Any object exposing a ``description`` string plus :meth:`do` and
-    :meth:`undo` methods satisfies this protocol; :class:`CommandHistory` relies
-    only on these three members and never on a concrete base class, so command
-    classes need not inherit from anything. ``@runtime_checkable`` lets tests
+    Any object exposing a ``description`` string, an ``is_applied`` flag and
+    :meth:`do` and :meth:`undo` methods satisfies this protocol;
+    :class:`CommandHistory` relies only on these members and never on a concrete
+    base class, so command classes need not inherit from anything. ``@runtime_checkable`` lets tests
     assert ``isinstance(cmd, Command)`` structurally.
 
     Caveat: ``@runtime_checkable`` only checks **member presence**. An
     ``isinstance(cmd, Command)`` test passes as long as the object has
-    ``description``, ``do`` and ``undo`` attributes — it does *not* verify their
-    signatures, that ``do``/``undo`` are callable with no required arguments, or
+    ``description``, ``is_applied``, ``do`` and ``undo`` attributes — it does
+    *not* verify their signatures, that ``do``/``undo`` are callable with no required arguments, or
     that ``description`` is actually a ``str``. Treat a passing check as "looks
     structurally command-shaped", not as a full contract guarantee.
 
@@ -343,17 +347,26 @@ class Command(Protocol):
     the most recent :meth:`do`, so that an arbitrary ``do``/``undo``/``do`` …
     sequence is always consistent with the object store.
 
+    Both methods first complete the whole store and graph change, then update
+    :attr:`is_applied`, and only then fire events. An event handler can raise, and
+    :class:`CommandHistory` reads the flag to tell that from a failed change. A
+    change that fails must be rolled back and leave the flag as it was.
+
     Fields
     ------
     description : str
         Short human-readable label for the command (e.g. shown in an Edit menu
         "Undo <description>" item).
+    is_applied : bool
+        Whether the command's change is in the store. False until the first
+        :meth:`do`.
     """
 
     description: str
+    is_applied: bool
 
     def do(self) -> None:
-        """Apply the mutation to the object store, graph, and event bus."""
+        """Apply the mutation to the object store and graph, then fire events."""
 
     def undo(self) -> None:
         """Reverse the mutation applied by the most recent :meth:`do`."""
@@ -382,27 +395,22 @@ class CommandHistory:
     bus. Event-agnostic tests can simply pass a fresh ``EventBus()`` with no
     subscribers, which makes every ``fire`` a no-op.
 
-    .. _history-retry-caveat:
+    Exceptions
+    ----------
+    A command raises either because its change failed, and was rolled back, or
+    because an event handler raised after the change (:meth:`EventBus.fire`
+    propagates). :attr:`Command.is_applied` tells the two apart, and the stacks
+    follow it:
 
-    Retry recoverability vs. event fan-out
-    --------------------------------------
-    Both :meth:`undo` and :meth:`redo` *peek* the top command and apply its
-    reversing/applying side **before** either stack is mutated, so if that call
-    raises (e.g. a bus handler throws — :meth:`EventBus.fire` propagates — or a
-    partial mutation fails) the command stays on its originating stack,
-    :data:`HISTORY_CHANGED` never fires for the aborted transition, and the
-    caller can retry.
+    * **Failed change** — the command stays where it was, no
+      :data:`HISTORY_CHANGED` fires, and the caller can retry.
+    * **Failed handler** — the store has changed, so the command moves as usual
+      and :data:`HISTORY_CHANGED` fires. The change stays undoable and an undo
+      stays redoable.
 
-    Recoverability is scoped to the store/graph mutation, not the event fan-out.
-    Each command's own do/undo restores the object store and dependency graph to
-    a consistent state when its mutation phase fails, and leaving the command on
-    its stack lets the caller retry it. The **event fan-out phase is outside that
-    atomic region**: a command that notifies several subscribers (or whose
-    mutation succeeds but a later :meth:`EventBus.fire` raises) may already have
-    delivered events to some subscribers before the failure, and a retry re-fires
-    the whole set — so already-notified subscribers can receive the same event
-    twice. The store/graph stay consistent across a retry; subscriber-visible
-    event delivery is not guaranteed exactly-once.
+    The exception propagates in both cases. After a failed handler, the command's
+    remaining events are not delivered. If a :data:`HISTORY_CHANGED` handler then
+    raises too, its exception propagates with the first one as ``__context__``.
 
     Fields
     ------
@@ -446,30 +454,30 @@ class CommandHistory:
     def push(self, cmd: Command) -> None:
         """Apply ``cmd`` and record it as the newest undoable command.
 
-        Calls ``cmd.do()`` first so a command that raises mid-apply never enters
-        the history (the buffers stay consistent with the store). On success the
-        command is appended to the undo buffer and the redo stack is cleared —
-        taking a new action invalidates any previously undone branch.
+        A command whose change fails never enters the history. Otherwise it is
+        appended to the undo buffer and the redo stack is cleared, because a new
+        action invalidates any previously undone branch. This also happens when an
+        event handler raises; see the class docstring.
 
         Parameters
         ----------
         cmd : Command
             The command to apply and record.
         """
-        cmd.do()
-        self._undo.append(cmd)
-        self._redo.clear()
-        self._fire_history_changed()
+        try:
+            cmd.do()
+        finally:
+            if cmd.is_applied:
+                self._undo.append(cmd)
+                self._redo.clear()
+                self._fire_history_changed()
 
     def undo(self) -> Command | None:
         """Reverse the newest command and move it to the redo stack.
 
-        The top command is *peeked* and :meth:`Command.undo` is applied before
-        either stack is mutated; a raising ``undo`` leaves the command on the
-        undo stack with no :data:`HISTORY_CHANGED`, so it can be retried. See
-        the class docstring's :ref:`retry recoverability caveat
-        <history-retry-caveat>` for the full store/graph-vs-event-fan-out
-        contract that governs that retry.
+        A command whose reversal fails stays on the undo stack and can be
+        retried. One whose event handler raises moves to the redo stack; see the
+        class docstring.
 
         Returns
         -------
@@ -479,22 +487,22 @@ class CommandHistory:
         """
         if not self._undo:
             return None
-        cmd = self._undo[-1]  # peek; stacks untouched if undo() raises
-        cmd.undo()
-        self._undo.pop()
-        self._redo.append(cmd)
-        self._fire_history_changed()
+        cmd = self._undo[-1]  # peek; it stays there if the reversal fails
+        try:
+            cmd.undo()
+        finally:
+            if not cmd.is_applied:
+                self._undo.pop()
+                self._redo.append(cmd)
+                self._fire_history_changed()
         return cmd
 
     def redo(self) -> Command | None:
         """Re-apply the most recently undone command.
 
-        The top command is *peeked* and :meth:`Command.do` is applied before
-        either stack is mutated; a raising ``do`` leaves the command on the redo
-        stack with no :data:`HISTORY_CHANGED`, so it can be retried. See the
-        class docstring's :ref:`retry recoverability caveat
-        <history-retry-caveat>` for the full store/graph-vs-event-fan-out
-        contract that governs that retry.
+        A command whose change fails stays on the redo stack and can be retried.
+        One whose event handler raises moves to the undo stack; see the class
+        docstring.
 
         Returns
         -------
@@ -504,11 +512,14 @@ class CommandHistory:
         """
         if not self._redo:
             return None
-        cmd = self._redo[-1]  # peek; stacks untouched if do() raises
-        cmd.do()
-        self._redo.pop()
-        self._undo.append(cmd)
-        self._fire_history_changed()
+        cmd = self._redo[-1]  # peek; it stays there if the change fails
+        try:
+            cmd.do()
+        finally:
+            if cmd.is_applied:
+                self._redo.pop()
+                self._undo.append(cmd)
+                self._fire_history_changed()
         return cmd
 
     def clear(self) -> None:
@@ -560,6 +571,8 @@ class CreateObjectCommand:
     ------
     description : str
         ``"Create <type> '<name>'"``, captured from ``obj`` at construction.
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _graph : DependencyGraph
@@ -581,6 +594,7 @@ class CreateObjectCommand:
         self._graph = graph
         self._bus = bus
         self._obj = obj
+        self.is_applied = False
         self.description = f"Create {obj.type} '{obj.name}'"
 
     def do(self) -> None:
@@ -604,6 +618,7 @@ class CreateObjectCommand:
             )
             del self._objects[self._obj.id]
             raise
+        self.is_applied = True
         self._bus.fire(OBJECT_CREATED, obj_id=self._obj.id)
 
     def undo(self) -> None:
@@ -629,9 +644,11 @@ class CreateObjectCommand:
                 self._obj.id,
             )
             self._graph.unregister(self._obj.id)
+            self.is_applied = False
             return
         del self._objects[self._obj.id]
         self._graph.unregister(self._obj.id)
+        self.is_applied = False
         self._bus.fire(OBJECT_DELETED, obj_ids=[self._obj.id])
 
 
@@ -669,6 +686,8 @@ class CascadeDeleteCommand:
         ``"Delete <type> '<name>'"`` for the root, captured at construction
         (the root is gone from the store after :meth:`do`, so the label cannot
         be derived lazily).
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _graph : DependencyGraph
@@ -693,6 +712,7 @@ class CascadeDeleteCommand:
         self._graph = graph
         self._bus = bus
         self._root_id = root_id
+        self.is_applied = False
         root = _require(objects, root_id, "CascadeDeleteCommand")
         self.description = f"Delete {root.type} '{root.name}'"
         self._snapshot: dict[str, GeoObject] = {}
@@ -723,6 +743,7 @@ class CascadeDeleteCommand:
             # re-raises today, but pinning the fire to ``else`` keeps it
             # structurally unreachable after a rollback even if that method is
             # ever changed to recover instead of propagate.
+            self.is_applied = True
             self._bus.fire(OBJECT_DELETED, obj_ids=list(self._snapshot))
 
     def _rollback_failed_do(
@@ -808,9 +829,9 @@ class CascadeDeleteCommand:
         chained (via ``raise ... from``) to the original mid-restore exception.
         This prevents the store and graph drifting into silent disagreement when
         cleanup partially fails. When every rollback step succeeds the ORIGINAL
-        exception is re-raised unchanged. Mirroring :meth:`do`, ``_snapshot`` is
-        cleared on any restore failure so a later :meth:`undo`/redo never
-        re-applies this failed restore against a now-inconsistent store.
+        exception is re-raised unchanged. ``_snapshot`` is kept, because it holds the
+        only copies of the deleted objects: the command stays on the undo stack and
+        a retry restores them.
         """
         restored: list[GeoObject] = []
         try:
@@ -840,8 +861,6 @@ class CascadeDeleteCommand:
                         obj.id,
                     )
                     rollback_failures.append((obj.id, rollback_exc))
-            # Mirror do()'s contract: clear the snapshot on any restore failure.
-            self._snapshot = {}
             if rollback_failures:
                 failed_ids = [oid for oid, _ in rollback_failures]
                 raise RuntimeError(
@@ -852,6 +871,7 @@ class CascadeDeleteCommand:
                     f"({rollback_failures[0][1]!r}); store and graph may disagree"
                 ) from original_exc
             raise
+        self.is_applied = False
         for oid in self._snapshot:
             self._bus.fire(OBJECT_CREATED, obj_id=oid)
 
@@ -899,6 +919,8 @@ class ModifyObjectCommand:
     ------
     description : str
         ``"Modify <type> '<name>'"`` derived from the pre-edit object.
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _obj_id : str
@@ -992,15 +1014,18 @@ class ModifyObjectCommand:
         self._before = before
         self._after = dataclasses.replace(copy.deepcopy(before), **changes)
         self.description = f"Modify {before.type} '{before.name}'"
+        self.is_applied = False
 
     def do(self) -> None:
         """Install the edited copy and fire :data:`OBJECT_MODIFIED`."""
         self._objects[self._obj_id] = self._after
+        self.is_applied = True
         self._bus.fire(OBJECT_MODIFIED, obj_id=self._obj_id)
 
     def undo(self) -> None:
         """Restore the pre-edit copy and fire :data:`OBJECT_MODIFIED`."""
         self._objects[self._obj_id] = self._before
+        self.is_applied = False
         self._bus.fire(OBJECT_MODIFIED, obj_id=self._obj_id)
 
 
@@ -1044,6 +1069,8 @@ class MovePointCommand:
     ------
     description : str
         ``"Move <name>"`` for the moved point.
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _graph : DependencyGraph
@@ -1108,14 +1135,19 @@ class MovePointCommand:
         # Point first so the UI updates the marker before its dependents.
         self._after: dict[str, GeoObject] = {point_id: moved_point, **result.updated}
         self._before = {oid: copy.deepcopy(objects[oid]) for oid in self._after}
+        self.is_applied = False
 
     def do(self) -> None:
         """Install the moved point and recomputed dependents; fire per object."""
-        _install(self._objects, self._graph, self._bus, self._after)
+        _install(self._objects, self._graph, self._after)
+        self.is_applied = True
+        _fire_modified(self._bus, self._after)
 
     def undo(self) -> None:
         """Restore the pre-move point and dependents; fire per object."""
-        _install(self._objects, self._graph, self._bus, self._before)
+        _install(self._objects, self._graph, self._before)
+        self.is_applied = False
+        _fire_modified(self._bus, self._before)
 
 
 class ModifyPolygonVerticesCommand:
@@ -1161,6 +1193,8 @@ class ModifyPolygonVerticesCommand:
     ------
     description : str
         ``"Edit vertices of '<name>'"``.
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _graph : DependencyGraph
@@ -1238,15 +1272,20 @@ class ModifyPolygonVerticesCommand:
         _require_detach(result.lost, graph, action, detach=detach)
         self._after: dict[str, GeoObject] = {polygon_id: after, **result.updated}
         self._before = {oid: copy.deepcopy(objects[oid]) for oid in self._after}
+        self.is_applied = False
         self.description = f"Edit vertices of '{polygon.name}'"
 
     def do(self) -> None:
         """Install the polygon and its dependents, re-register edges, fire per object."""
-        _install(self._objects, self._graph, self._bus, self._after)
+        _install(self._objects, self._graph, self._after)
+        self.is_applied = True
+        _fire_modified(self._bus, self._after)
 
     def undo(self) -> None:
         """Restore the polygon and its dependents, re-register edges, fire per object."""
-        _install(self._objects, self._graph, self._bus, self._before)
+        _install(self._objects, self._graph, self._before)
+        self.is_applied = False
+        _fire_modified(self._bus, self._before)
 
 
 class BulkImportCommand:
@@ -1259,6 +1298,10 @@ class BulkImportCommand:
     it (which, with ID-string references, would not matter for correctness but
     keeps the event order intuitive).
 
+    The wrapped commands get a private bus that nobody listens to. This command
+    fires the events itself, once every object has been changed, so a handler sees
+    the whole batch and one that raises leaves the batch applied and undoable.
+
     Both :meth:`do` and :meth:`undo` are atomic: if a wrapped create (or its
     reversal) raises mid-batch, the creations already applied in that call are
     rolled back before the exception propagates, so a partially-applied batch
@@ -1268,6 +1311,14 @@ class BulkImportCommand:
     ------
     description : str
         Caller-supplied label, or ``"Import <n> object(s)"`` by default.
+    is_applied : bool
+        See :class:`Command`.
+    _objects : dict[str, GeoObject]
+        The object store this command mutates.
+    _bus : EventBus
+        Event bus for create/delete notifications.
+    _ids : list[str]
+        IDs of the imported objects, in import order.
     _commands : list[CreateObjectCommand]
         The per-object create commands, in import order.
     """
@@ -1280,7 +1331,12 @@ class BulkImportCommand:
         objs: Sequence[GeoObject],
         description: str | None = None,
     ) -> None:
-        self._commands = [CreateObjectCommand(objects, graph, bus, obj) for obj in objs]
+        self._objects = objects
+        self._bus = bus
+        self._ids = [obj.id for obj in objs]
+        silent_bus = EventBus()
+        self._commands = [CreateObjectCommand(objects, graph, silent_bus, obj) for obj in objs]
+        self.is_applied = False
         self.description = description or f"Import {len(objs)} object(s)"
 
     def do(self) -> None:
@@ -1330,6 +1386,9 @@ class BulkImportCommand:
                     f"import"
                 ) from original_exc
             raise
+        self.is_applied = True
+        for oid in self._ids:
+            self._bus.fire(OBJECT_CREATED, obj_id=oid)
 
     def undo(self) -> None:
         """Reverse each wrapped creation in the opposite order, atomically.
@@ -1338,6 +1397,9 @@ class BulkImportCommand:
         reversal already applied in this call is re-applied before the exception
         propagates, so the store is not left in a partially-undone state.
         """
+        # An object already removed out-of-band gets no event, as in
+        # :meth:`CreateObjectCommand.undo`.
+        present = [oid for oid in reversed(self._ids) if oid in self._objects]
         reversed_so_far: list[CreateObjectCommand] = []
         try:
             for cmd in reversed(self._commands):
@@ -1378,3 +1440,6 @@ class BulkImportCommand:
                     f"partially-undone batch"
                 ) from original_exc
             raise
+        self.is_applied = False
+        for oid in present:
+            self._bus.fire(OBJECT_DELETED, obj_ids=[oid])
