@@ -570,6 +570,10 @@ def test_intersection_crossings_rejects_other_types():
         ([(0, 0), (4, 0)], [(3, 0), (100, 0)], [0, 1]),  # smallest total, not nearest first
         ([(0, 0), (10, 0)], [(9, 0)], [None, 0]),  # one crossing left
         ([(0, 0), (10, 0)], [(-20, 0), (-10, 0)], [0, 1]),  # equal totals: keep the order
+        ([(0, 0), (10, 0)], [(10, 0), (19, 8)], [1, 0]),  # not the smallest sum of squares
+        # The crossing at 0 goes and one at 30 comes. This looks the same as a slide
+        # by 10, so every crossing moves along by one.
+        ([(0, 0), (10, 0), (20, 0)], [(10, 0), (20, 0), (30, 0)], [0, 1, 2]),
         ([(5, 5)], [(5, 5)], [0]),  # nothing moved
         ([(0, 0)], [(50, 0), (1, 0)], [1]),  # an extra crossing is ignored
         ([(0, 0), (1, 1)], [], [None, None]),
@@ -658,6 +662,32 @@ def test_polygon_polygon_corner_touching_a_sloping_edge(end_north):
         result = geo.polygon_polygon_intersections(first, second, {**pts_a, **pts_b})
         assert len(result) == 1
         assert result[0] - (500_000, 4_500_000) == pytest.approx(np.array(touch), abs=1e-6)
+
+
+def test_polygon_polygon_shallow_touch_gives_one_crossing():
+    # The edge also crosses the other one 5 mm from the corner that touches it. The
+    # corner already stands for that crossing.
+    coords_a = [(0, 0), (20_000, 0), (20_000, -50), (0, -50)]
+    coords_b = [(50, -5e-7), (40, 10), (10_050, 1)]
+    for ring_a in (coords_a, coords_a[::-1]):
+        for ring_b in (coords_b, coords_b[::-1]):
+            pts_a, poly_a = _utm_polygon("a", ring_a)
+            pts_b, poly_b = _utm_polygon("b", ring_b)
+            for first, second in ((poly_a, poly_b), (poly_b, poly_a)):
+                result = geo.polygon_polygon_intersections(first, second, {**pts_a, **pts_b})
+                assert len(result) == 1
+                assert result[0] - (500_000, 4_500_000) == pytest.approx((50, 0), abs=1e-6)
+
+
+@pytest.mark.parametrize(("gap", "count"), [(5e-7, 1), (1e-4, 0)])
+def test_touching_tolerance(gap, count):
+    # The corner of b is ``gap`` metres above the top edge of a, and above the line.
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (100, 0), (100, 60), (0, 60)])
+    pts_b, poly_b = _utm_polygon("b", [(30, 60 + gap), (50, 90), (10, 90)])
+    pts = {**pts_a, **pts_b}
+    assert len(geo.polygon_polygon_intersections(poly_a, poly_b, pts)) == count
+    assert len(geo.polygon_polygon_intersections(poly_b, poly_a, pts)) == count
+    assert len(geo.line_polygon_intersections(_line("ln", "a_3", "a_2"), poly_b, pts)) == count
 
 
 @pytest.mark.parametrize("end_north", [-9.0, 1.3, 6.1, 33.3])

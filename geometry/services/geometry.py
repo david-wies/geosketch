@@ -103,6 +103,7 @@ import numpy as np
 import shapely
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial import ConvexHull, QhullError  # pylint: disable=no-name-in-module
+from scipy.spatial.distance import cdist
 
 from geometry.models.common import DirectionMode, ElevatedObject, GeoObject
 from geometry.models.cylinder import Cylinder
@@ -168,8 +169,10 @@ _HALF_PI = math.pi / 2.0
 
 # Weight of the squared distances in :func:`match_crossings`. When crossings slide
 # along a line, several assignments have the same total distance, and only the sum
-# of squares prefers the one that keeps their order. The weight is large enough to
-# outvote rounding, and small enough to decide nothing but such ties.
+# of squares prefers the one that keeps their order. The weight is small enough to
+# decide only between totals that differ by about a millionth of the longest
+# distance or less, and large enough to outvote rounding. The exception is a pair
+# about a millimetre apart while another crossing is 10 km away: it can still swap.
 _TIE_BREAK_WEIGHT = 1e-6
 
 
@@ -444,8 +447,9 @@ def convex_hull(polygon: Polygon, points: Mapping[str, Point], new_id: str) -> P
         the error, because a hull over a degenerate polygon is undefined.
         Callers that create a polygon must reject a degenerate one first
         (:func:`geometry.services.validation.validate_polygon_non_degenerate`).
-        For a validated polygon, expect this only after a point move; polygons
-        that :func:`convex_hull_3d` produced are not validated.
+        For a validated polygon, expect this only after one of its vertices
+        moved, directly or as an intersection point that followed its parents;
+        polygons that :func:`convex_hull_3d` produced are not validated.
     """
     coords = _polygon_coords(polygon, points)
     if not np.all(np.isfinite(coords)):
@@ -583,61 +587,79 @@ def line_polygon_intersections(
     if unit is None:
         return []
     coords = _polygon_coords(polygon, points)
-    offsets = [float(_cross2d(unit, vertex - a)) for vertex in coords]
-    offsets = [0.0 if abs(offset) < EPS_DISTANCE else offset for offset in offsets]
+    offsets = np.asarray(_cross2d(unit, (coords - a).T))
+    offsets[np.abs(offsets) < EPS_DISTANCE] = 0.0
     hits: list[np.ndarray] = []
-    for i, (start, offset) in enumerate(zip(coords, offsets, strict=True)):
-        end, end_offset = coords[(i + 1) % len(coords)], offsets[(i + 1) % len(coords)]
+    for start, end, offset, end_offset in zip(
+        coords, np.roll(coords, -1, axis=0), offsets, np.roll(offsets, -1), strict=True
+    ):
         if offset == 0.0:
             hits.append(start)
-        elif min(offset, end_offset) < 0.0 < max(offset, end_offset):
+        elif offset * end_offset < 0.0:
             hits.append(start + (end - start) * (offset / (offset - end_offset)))
     unique = _dedup(hits)
     unique.sort(key=lambda p: float(np.dot(p - a, unit)))
     return unique
 
 
-def _on_edges(pts: np.ndarray, ring: np.ndarray) -> np.ndarray:
-    """Whether each point is closer than :data:`EPS_DISTANCE` to each edge of ``ring``.
+def _polygon_edges(polygon: Polygon, points: Mapping[str, Point]) -> np.ndarray:
+    """Edges of a polygon as an ``(edges, 2, 2)`` array; edge ``i`` starts at vertex ``i``."""
+    starts = _polygon_coords(polygon, points)
+    return np.stack([starts, np.roll(starts, -1, axis=0)], axis=1)
 
-    The result is a ``(points, edges)`` table; edge ``i`` starts at vertex ``i``.
+
+def _nearby_edges(edges_a: np.ndarray, edges_b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Indices of the pairs of edges that may come within :data:`EPS_DISTANCE`.
+
+    The filter compares bounding boxes, so it can return edges that are further
+    apart, but it never misses a close pair. Without it, every edge would have to be
+    tested against every other one, which is too slow for imported polygons. The
+    pairs are sorted.
     """
-    edges = np.roll(ring, -1, axis=0) - ring
-    offsets = pts[:, np.newaxis] - ring
-    squared_lengths = np.sum(edges**2, axis=1)
-    # A zero-length edge is just its start, so any finite divisor will do for it.
-    squared_lengths[squared_lengths == 0.0] = 1.0
-    along = np.clip(np.sum(offsets * edges, axis=2) / squared_lengths, 0.0, 1.0)
-    gaps = offsets - along[..., np.newaxis] * edges
-    return np.hypot(gaps[..., 0], gaps[..., 1]) < EPS_DISTANCE
+
+    def boxes(edges: np.ndarray, margin: float) -> np.ndarray:
+        low, high = edges.min(axis=1) - margin, edges.max(axis=1) + margin
+        return np.asarray(shapely.box(low[:, 0], low[:, 1], high[:, 0], high[:, 1]))
+
+    # The margin is twice the tolerance, so that rounding cannot drop a pair.
+    pairs = shapely.STRtree(boxes(edges_b, 0.0)).query(boxes(edges_a, 2.0 * EPS_DISTANCE))
+    in_a, in_b = pairs[:, np.lexsort((pairs[1], pairs[0]))]
+    return in_a, in_b
 
 
-def _edge_sides(ring: np.ndarray, pts: np.ndarray) -> np.ndarray:
-    """Which side of each edge of ``ring`` every point is on, as an ``(edges, points)`` table.
+def _ends_on(edges: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """Whether each end of each edge is closer than :data:`EPS_DISTANCE` to its other edge.
 
-    The entries are the cross products of edge and point: positive to the left of
-    the edge, and proportional to the distance from it.
+    Row ``i`` of ``edges`` is compared with row ``i`` of ``others``. The result is a
+    ``(pairs, 2)`` table: start, end.
     """
-    edges = (np.roll(ring, -1, axis=0) - ring)[:, np.newaxis]
-    offsets = pts - ring[:, np.newaxis]
-    return edges[..., 0] * offsets[..., 1] - edges[..., 1] * offsets[..., 0]
+    segments = np.asarray(shapely.linestrings(others))
+    return np.asarray(shapely.distance(shapely.points(edges), segments[:, np.newaxis])) < (
+        EPS_DISTANCE
+    )
 
 
-def _proper_crossings(
-    ring_a: np.ndarray, ring_b: np.ndarray, touching: np.ndarray
-) -> list[np.ndarray]:
-    """Crossing of each edge pair whose ends lie on opposite sides of each other.
+def _end_sides(edges: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """Which side of its other edge each end of each edge is on, as in :func:`_ends_on`.
 
-    Pairs marked in ``touching``, an ``(edges of a, edges of b)`` table, are left
-    out, because the vertex that touches already stands for their crossing.
+    The entries are cross products: positive to the left of the other edge, and
+    proportional to the distance from it.
     """
-    a_starts, b_starts = _edge_sides(ring_b, ring_a).T, _edge_sides(ring_a, ring_b)
-    a_ends, b_ends = np.roll(a_starts, -1, axis=0), np.roll(b_starts, -1, axis=1)
-    crossing = (a_starts * a_ends < 0.0) & (b_starts * b_ends < 0.0) & ~touching
-    rows, columns = np.nonzero(crossing)
-    fractions = a_starts[rows, columns] / (a_starts - a_ends)[rows, columns]
-    starts, ends = ring_a[rows], np.roll(ring_a, -1, axis=0)[rows]
-    return list(starts + (ends - starts) * fractions[:, np.newaxis])
+    along = others[:, 1:] - others[:, :1]
+    offsets = edges - others[:, :1]
+    return along[..., 0] * offsets[..., 1] - along[..., 1] * offsets[..., 0]
+
+
+def _proper_crossings(edges_a: np.ndarray, edges_b: np.ndarray, touching: np.ndarray) -> np.ndarray:
+    """Crossing of the two edges in each row whose ends lie on opposite sides of each other.
+
+    Rows marked in ``touching`` are left out, because the end that lies on the other
+    edge already stands for their crossing.
+    """
+    a_sides, b_sides = _end_sides(edges_a, edges_b), _end_sides(edges_b, edges_a)
+    crossing = (a_sides.prod(axis=1) < 0.0) & (b_sides.prod(axis=1) < 0.0) & ~touching
+    sides, starts, ends = a_sides[crossing], edges_a[crossing, 0], edges_a[crossing, 1]
+    return starts + (ends - starts) * (sides[:, :1] / (sides[:, :1] - sides[:, 1:]))
 
 
 def polygon_polygon_intersections(
@@ -651,10 +673,10 @@ def polygon_polygon_intersections(
     Rounding therefore cannot hide a corner that touches the other polygon, and a
     shared stretch of boundary gives its ends and any vertices in between. Results
     are de-duplicated and ordered lexicographically by ``(easting, northing)`` for
-    deterministic output. Note the ordering rule
-    differs from :func:`line_polygon_intersections`, which orders along the
-    line's travel direction; a caller expecting entry/exit pairing from this
-    result should not assume that ordering here.
+    deterministic output. Note the ordering rule differs from
+    :func:`line_polygon_intersections`, which orders along the line's travel
+    direction; a caller expecting entry/exit pairing from this result should not
+    assume that ordering here.
 
     Returns
     -------
@@ -662,19 +684,16 @@ def polygon_polygon_intersections(
         Ordered ``(easting, northing)`` crossings; empty if the boundaries
         do not cross.
     """
-    ring_a, ring_b = _polygon_coords(poly_a, points), _polygon_coords(poly_b, points)
-    # Both tables are indexed (a, b): a's vertices by b's edges, and a's edges by
-    # b's vertices.
-    a_on_b = _on_edges(ring_a, ring_b)
-    b_on_a = _on_edges(ring_b, ring_a).T
-    # Vertex i starts edge i, so rolling a table by one along its vertex axis moves
-    # from the starts of the edges to their ends.
-    touching = a_on_b | np.roll(a_on_b, -1, axis=0) | b_on_a | np.roll(b_on_a, -1, axis=1)
+    edges_a, edges_b = _polygon_edges(poly_a, points), _polygon_edges(poly_b, points)
+    in_a, in_b = _nearby_edges(edges_a, edges_b)
+    near_a, near_b = edges_a[in_a], edges_b[in_b]
+    a_on, b_on = _ends_on(near_a, near_b), _ends_on(near_b, near_a)
     unique = _dedup(
         [
-            *ring_a[a_on_b.any(axis=1)],
-            *ring_b[b_on_a.any(axis=0)],
-            *_proper_crossings(ring_a, ring_b, touching),
+            # Every vertex starts exactly one edge, so the starts cover them all.
+            *edges_a[np.unique(in_a[a_on[:, 0]]), 0],
+            *edges_b[np.unique(in_b[b_on[:, 0]]), 0],
+            *_proper_crossings(near_a, near_b, np.asarray((a_on | b_on).any(axis=1))),
         ]
     )
     unique.sort(key=lambda p: (float(p[0]), float(p[1])))
@@ -721,12 +740,17 @@ def intersection_crossings(
 def match_crossings(old: Sequence[np.ndarray], new: Sequence[np.ndarray]) -> list[int | None]:
     """Match the crossings before an edit to those after it.
 
-    The matching is one-to-one and has the smallest total distance; ties go to
-    the smallest total *squared* distance, which keeps crossings that slide along
-    a line in their order. When there are fewer new crossings than old ones, some
-    old crossings stay unmatched: those are gone. ``old`` must therefore hold
-    *every* crossing before the edit, not only those that have a point, or a point
-    whose crossing vanished would jump to an unrelated one.
+    The matching is one-to-one and has the smallest total distance. Totals that
+    differ by no more than about a millionth of the longest distance count as a
+    tie, which goes to the smallest total *squared* distance. That keeps crossings
+    that slide along a line in their order. Positions alone cannot tell such a
+    slide from an edit that removes the crossing at one end of a line and adds one
+    at the other, so there too every crossing moves along by one.
+
+    When there are fewer new crossings than old ones, some old crossings stay
+    unmatched: those are gone. ``old`` must therefore hold *every* crossing before
+    the edit, not only those that have a point, or a point whose crossing vanished
+    would jump to an unrelated one.
 
     Parameters
     ----------
@@ -742,10 +766,9 @@ def match_crossings(old: Sequence[np.ndarray], new: Sequence[np.ndarray]) -> lis
         is gone.
     """
     matches: list[int | None] = [None] * len(old)
-    if not old or not new:  # linear_sum_assignment rejects an empty matrix
+    if not old or not new:  # cdist rejects an empty sequence
         return matches
-    deltas = np.stack(old)[:, np.newaxis] - np.stack(new)[np.newaxis]
-    distances = np.hypot(deltas[..., 0], deltas[..., 1])
+    distances = cdist(old, new)
     longest = distances.max()
     if longest > 0.0:  # the squares are scaled so that the weight is unit-free
         distances += _TIE_BREAK_WEIGHT * distances**2 / longest
