@@ -1021,8 +1021,9 @@ class ModifyObjectCommand:
     Snapshots the object before and after the edit; undo restores the first.
     Does NOT handle coordinate moves or vertex list changes. Rejects easting,
     northing and altitude (use MovePointCommand) and reference fields such as
-    point_ids (use ModifyPolygonVerticesCommand), parent_ids and shape_type.
-    Rejects values that the model rejects or that could not be saved.
+    point_ids and the derived is_convex (use ModifyPolygonVerticesCommand),
+    parent_ids and shape_type. Rejects values that the model rejects or whose type
+    could not be saved.
     """
     def __init__(
         self,
@@ -1286,9 +1287,9 @@ class Project:
 - The fields of `metadata` can be edited; a caller that does so sets `is_dirty`.
 - A command that raises still marks the project dirty and fires `CANVAS_STALE`, because an event handler can raise after the store has changed.
 - If a command removes the selected object, `Project` clears the selection and fires `SELECTION_CHANGED` before `CANVAS_STALE`.
-- An event handler must not call `execute`, `undo`, `redo`, `new` or `load` while a change is in progress; they raise `RuntimeError`. The history is not up to date until the events have been delivered.
+- An event handler must not call `execute`, `undo`, `redo`, `new` or `load` while a change is in progress, which includes the handlers of `CANVAS_STALE` and `PROJECT_LOADED`; they raise `RuntimeError`. `undo` and `redo` still return `None` when there is nothing to do. The history is not up to date until its events have been delivered.
 - `execute` raises `ValueError` for a command that is already applied. After a handler raised, the change is in place, so do not execute the command again.
-- `load` raises `ProjectFormatError` for a rejected document. Any other exception comes from a handler, after the new project has been opened. `project.py` re-exports `ProjectFormatError`, so that `ui/` can catch it without importing `persistence/`.
+- `load` raises `ProjectFormatError` for a rejected document, and the open project is then unchanged. An exception from a handler arrives after the new project has been opened. `project.py` re-exports `ProjectFormatError`, so that `ui/` can catch it without importing `persistence/`.
 - `new` and `load` replace the store, metadata, graph and ID factory. Do not keep references to them across those calls, and do not execute a command built before one.
 - `save` writes no file. A caller whose write fails must set `is_dirty` back to `True`.
 

@@ -32,7 +32,7 @@ def extract_unknown_keys(
 
 - `check_version` takes the whole document and returns a value, as #18 asks. A different major version raises `VersionError` with a message that contains `incompatible major version`.
 - A version is a string of the form `<major>.<minor>`. Anything else raises `VersionError`.
-- Everything `load` rejects raises `ProjectFormatError`, so the UI catches one type. The message names the object ID, or its position in the list if it has no usable ID, and is cut to 500 characters. Errors from the model constructors are wrapped and chained.
+- Everything `load` rejects raises `ProjectFormatError`, so the UI catches one type. The message names the object ID, its position in the list if it has no usable ID, or the part of the document, and is cut to 500 characters. Errors from the model constructors are wrapped and chained.
 
 ## Serializer
 
@@ -98,7 +98,7 @@ class Project:
 - **`execute`** calls `history.push(cmd)`, which applies the command and records it. `is_dirty` is set first, because the command fires the created, modified or deleted event itself. `CANVAS_STALE` comes last.
 - **`undo` and `redo`** do the same through the history. They are new: calling the history directly would leave the project looking saved. With nothing to undo or redo they return `None` and change nothing.
 - **A command that raises** also marks the project dirty and fires `CANVAS_STALE`. An event handler can raise after the store has changed, and a needless save prompt is better than lost work.
-- **Changes do not nest.** While a change is in progress, `execute`, `undo`, `redo`, `new` and `load` raise `RuntimeError`, because the history is not up to date until its events have been delivered. An event handler that wants to change the project schedules it for later.
+- **Changes do not nest.** While a change is in progress, `execute`, `undo`, `redo`, `new` and `load` raise `RuntimeError`, because the history is not up to date until its events have been delivered. `undo` and `redo` still return `None` when there is nothing to do. An event handler that wants to change the project schedules it for later.
 - **Selection** must name an object in the store; `select` raises `KeyError` otherwise. If a command removes the selected object, `Project` clears the selection and fires `SELECTION_CHANGED` before `CANVAS_STALE`.
 - **`load`** builds the record, the graph and the ID counters before it changes anything, so a rejected file leaves the open project as it was. It returns the warnings. The ID counters also skip the IDs of unknown objects.
 - **`load` and `new`** replace all state first, then clear the history, fire `SELECTION_CHANGED` if something was selected, and fire `PROJECT_LOADED` last, even if an earlier handler raises. They replace the store and the graph, so a command built earlier must not be executed afterwards.
@@ -106,7 +106,7 @@ class Project:
 
 ## Changes to the commands
 
-- **`ModifyObjectCommand`** builds the changed copy with the model's constructor, so an edit cannot install a value that the model rejects, such as a negative radius. It also rejects a value of a type that could not be saved, and a change of `shape_type`, which belongs to `shape_id`.
+- **`ModifyObjectCommand`** builds the changed copy with the model's constructor, so an edit cannot install a value that the model rejects, such as a negative radius. It also rejects a value of a type that could not be saved, a change of `shape_type`, which belongs to `shape_id`, and a change of `is_convex`, which is derived from the vertices.
 - **`CascadeDeleteCommand.undo`** fires its events after every object is back. A handler can follow any reference, and one that raises no longer makes the delete permanent. If the restore itself fails, the deleted objects are kept, so the undo can be repeated.
 - **`Command.is_applied`** is new. A command sets it as soon as its change to the store and graph is complete, before it fires any event. `CommandHistory` moves commands between its stacks by this flag, not by whether an exception was raised. A change whose event handler raises therefore stays undoable, an undo stays redoable, and the handler's exception still reaches the caller. A command whose change fails and is rolled back leaves the history as it was.
 - **`CommandHistory.push`** refuses a command that is already applied. Applying a delete twice would overwrite the only copies of the deleted objects.
@@ -114,7 +114,7 @@ class Project:
 
 ## Known limits
 
-- An event handler that raises stops the events that were still to come, so other listeners can miss part of a change. `CANVAS_STALE` still fires.
+- An event handler that raises stops the rest of that event and the command's remaining object events, so other listeners can miss part of a change. The history, selection, `PROJECT_LOADED` and `CANVAS_STALE` events that follow still fire.
 - References inside unknown content are not tracked. Deleting an object that only a newer application's object refers to leaves that reference dangling.
 
 ## Left out

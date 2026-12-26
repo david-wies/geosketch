@@ -41,8 +41,10 @@ reads as a self-contained scene.
 import copy
 import math
 from collections.abc import Sequence
+from decimal import Decimal
 from typing import get_args
 
+import numpy as np
 import pytest
 
 from geometry.models import (
@@ -1264,7 +1266,7 @@ def test_move_point_rejects_non_finite_coordinate(axis: str, kwargs: dict):
     objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
-    with pytest.raises(ValueError, match=rf"{axis} must be finite.*pt_001"):
+    with pytest.raises(ValueError, match=rf"{axis} must be a finite number.*pt_001"):
         MovePointCommand(objects, graph, EventBus(), "pt_001", **kwargs)
     # Construction raised before any mutation: the point is unmoved.
     assert (objects["pt_001"].easting, objects["pt_001"].northing) == (0.0, 0.0)
@@ -2319,9 +2321,11 @@ def test_reference_fields_set_matches_expected():
         ("ln_001", "line_color", None),
         ("ci_001", "fill_color", 5),
         ("ci_001", "radius", True),
+        ("ci_001", "radius", Decimal(5)),
         ("ln_001", "elevation", False),
-        ("pg_001", "is_convex", "yes"),
-        ("pg_001", "is_convex", 1),
+        ("vc_001", "length", np.array(3.0)),
+        ("cy_001", "height", np.True_),
+        ("pg_001", "is_convex", False),
         ("tg_001", "shape_type", "ball"),
     ],
 )
@@ -2334,6 +2338,34 @@ def test_modify_object_rejects_values_that_could_not_be_saved(obj_id, field_name
 
     with pytest.raises(ValueError, match=rf"{field_name}.*{obj_id}"):
         ModifyObjectCommand(objects, graph, EventBus(), obj_id, {field_name: value})
+
+
+@pytest.mark.parametrize("alpha", [0, 1, np.float32(0.5)])
+def test_modify_object_accepts_any_real_number(alpha):
+    objects, graph = _line_scene_for_modify()
+
+    ModifyObjectCommand(objects, graph, EventBus(), "ln_001", {"alpha": alpha}).do()
+
+    assert objects["ln_001"].alpha == alpha
+
+
+@pytest.mark.parametrize("easting", [True, np.True_, Decimal(1)])
+def test_move_point_rejects_a_coordinate_that_could_not_be_saved(easting):
+    objects, graph = _line_scene_for_modify()
+
+    with pytest.raises(ValueError, match="easting must be a finite number"):
+        MovePointCommand(objects, graph, EventBus(), "pt_001", easting=easting, northing=0.0)
+
+
+def test_project_loaded_clears_a_history_that_only_has_a_redo_stack():
+    bus = EventBus()
+    history = CommandHistory(bus)
+    history.push(_NoOpCommand("a", []))
+    history.undo()
+
+    bus.fire(PROJECT_LOADED)
+
+    assert not history.can_redo
 
 
 def test_push_of_an_applied_command_is_refused_and_changes_nothing():

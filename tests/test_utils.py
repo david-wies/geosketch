@@ -61,6 +61,7 @@ from geometry.utils import (
     to_degrees,
     to_radians,
 )
+from geometry.utils.id_factory import parse_id
 
 # ---------------------------------------------------------------------------
 # constants
@@ -523,3 +524,10 @@ def test_id_factory_refuses_to_mint_beyond_the_longest_valid_id():
         factory.next_id("pt")
     with pytest.raises(ValueError, match="at most 18 digits"):
         factory.reseed(["pt_1" + "0" * 18])
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("pt_007", ("pt", 7)), ("ln_1000", ("ln", 1000)), ("to_1", ("to", 1))]
+)
+def test_parse_id_splits_prefix_and_number(raw, expected):
+    assert parse_id(raw) == expected

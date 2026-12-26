@@ -53,7 +53,7 @@ import re
 _ID_RE: re.Pattern[str] = re.compile(r"([a-z]+)_([0-9]+)")
 
 # The minimum width to zero-pad the integer suffix to. Pure cosmetic —
-# the persistence regex accepts any positive integer width, but matching
+# ``parse_id`` accepts any width up to ``_MAX_DIGITS``, but matching
 # the spec's example IDs (``pt_001``) keeps file diffs readable.
 _PAD_WIDTH = 3
 
@@ -182,9 +182,7 @@ class IDFactory:
         Raises
         ------
         ValueError
-            If any ID does not match the canonical
-            ``<prefix>_<positive_int>`` format (lowercase letters,
-            underscore, one or more digits).
+            If :func:`parse_id` rejects any of the IDs.
         """
         for raw in ids:
             prefix, value = parse_id(raw)

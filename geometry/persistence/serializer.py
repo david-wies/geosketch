@@ -473,7 +473,7 @@ def save(data: ProjectData) -> dict[str, Any]:
     ------
     ValueError
         If a value cannot be converted, or if :func:`load` would reject the document.
-        The message names the object.
+        The message names the object or the part of the document.
     """
     now = utc_timestamp()
     metadata = {

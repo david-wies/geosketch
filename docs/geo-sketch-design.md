@@ -208,6 +208,8 @@ bus.fire("canvas_stale")
 
 Keep the bus synchronous. Async dispatch is not needed; tkinter is single-threaded and all handlers run in the main loop.
 
+An event handler must not call `execute`, `undo`, `redo`, `new` or `load` on the project while a change is in progress. Schedule the call with `after_idle` instead.
+
 ______________________________________________________________________
 
 ## Model Design

@@ -37,7 +37,6 @@ from geometry.persistence import serializer
 from geometry.persistence.schema import ProjectFormatError
 from geometry.persistence.serializer import ProjectData, UnknownKeys, load, save, utc_timestamp
 from geometry.services.dep_graph import deps_for_type
-from geometry.utils.id_factory import parse_id
 from tests.project_files import (
     ID_OF_TYPE,
     OBJECT_TYPES,
@@ -327,7 +326,19 @@ def test_load_direct_reference_cycle_is_rejected():
     document = _with_crossing(["ln_001", "ln_002"])
     entry_of(document, "ln_001")["properties"]["point_a_id"] = "pt_005"
 
-    _assert_rejected(document, "reference cycle", "pt_005 -> ln_001", "ln_001 -> pt_005")
+    _assert_rejected(document, "reference cycle", "ln_001", "pt_005")
+
+
+def test_reference_cycle_message_points_from_each_object_to_the_one_it_refers_to():
+    document = _with_crossing(["ln_001", "pg_001"])
+    other = copy.deepcopy(entry_of(document, "pt_005"))
+    other["id"] = "pt_006"
+    other["properties"]["parent_ids"] = ["ln_002", "pg_001"]
+    document["objects"].append(other)
+    entry_of(document, "ln_001")["properties"]["point_a_id"] = "pt_006"
+    entry_of(document, "ln_002")["properties"]["point_a_id"] = "pt_005"
+
+    _assert_rejected(document, "pt_005 -> ln_001", "ln_001 -> pt_006", "pt_006 -> ln_002")
 
 
 def _chain_document(length: int, closed: bool) -> dict[str, Any]:
@@ -530,6 +541,9 @@ def test_load_shortens_messages_that_quote_the_file():
     document = sample_document()
     document["objects"].append(_unknown("to_001") | {"type": "t" * 10_000})
     (warning,) = load(document).warnings
+    assert len(warning) == 500
+
+    (warning,) = load(sample_document() | {"version": "1." + "9" * 4000}).warnings
     assert len(warning) == 500
 
 
@@ -751,13 +765,6 @@ def test_load_normalizes_bearings_into_one_turn(obj_id, key, raw, expected):
     assert 0.0 <= value < 2 * math.pi
     assert value == pytest.approx(expected, abs=1e-12)
     assert normalize_bearing(raw) == value
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"), [("pt_007", ("pt", 7)), ("ln_1000", ("ln", 1000)), ("to_1", ("to", 1))]
-)
-def test_parse_id_splits_prefix_and_number(raw, expected):
-    assert parse_id(raw) == expected
 
 
 # ---------------------------------------------------------------------------

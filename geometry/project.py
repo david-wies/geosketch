@@ -59,10 +59,12 @@ class Project:
     :attr:`selection` may name an object that was just deleted. ``CANVAS_STALE``
     fires last, when everything is up to date.
 
-    An event handler must not change the project while a change is in progress:
+    An event handler must not change the project while a change is in progress, which
+    includes the handlers of ``CANVAS_STALE`` and ``PROJECT_LOADED``:
     :meth:`execute`, :meth:`undo`, :meth:`redo`, :meth:`new` and :meth:`load` then
-    raise ``RuntimeError``. The history is not up to date until the events have been
-    delivered. Schedule such a change to run after the event instead.
+    raise ``RuntimeError``, except that :meth:`undo` and :meth:`redo` still return
+    None when there is nothing to do. The history is not up to date until its events
+    have been delivered. Schedule such a change to run after the event instead.
 
     Fields
     ------
@@ -172,9 +174,10 @@ class Project:
         selected, and ``PROJECT_LOADED`` last. A rejected document leaves the open
         project unchanged.
 
-        Any exception other than the two below comes from an event handler. The new
-        project is then already open, ``PROJECT_LOADED`` has still been fired, and the
-        warnings are lost.
+        An exception from an event handler arrives when the new project is already
+        open. ``PROJECT_LOADED`` has still been fired, but the warnings are lost. This
+        includes the ``RuntimeError`` that a handler gets for trying to change the
+        project.
 
         Parameters
         ----------
@@ -189,9 +192,10 @@ class Project:
         Raises
         ------
         geometry.persistence.schema.ProjectFormatError
-            If the document cannot be loaded.
+            If the document cannot be loaded. The open project is unchanged.
         RuntimeError
-            If called by an event handler while a change is in progress.
+            If called by an event handler while a change is in progress. The open
+            project is unchanged.
         """
         data = serializer.load(raw)
         graph = DependencyGraph()
@@ -257,6 +261,6 @@ class Project:
             finally:
                 try:
                     if had_selection:
-                        self.bus.fire(SELECTION_CHANGED, obj_id=None)
+                        self.bus.fire(SELECTION_CHANGED, obj_id=self.selection)
                 finally:
                     self.bus.fire(PROJECT_LOADED)

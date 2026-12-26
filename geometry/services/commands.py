@@ -74,6 +74,7 @@ import logging
 import math
 from collections import deque
 from collections.abc import Collection, Mapping, Sequence
+from numbers import Real
 from typing import Any, Protocol, runtime_checkable
 
 from geometry.models import GeoObject
@@ -148,10 +149,19 @@ def _require(objects: dict[str, GeoObject], obj_id: str, cmd_name: str) -> GeoOb
         raise KeyError(f"{cmd_name}: no object with id {obj_id!r} in the store") from exc
 
 
+def _is_real_number(value: Any) -> bool:
+    """Tell whether ``value`` is a number that a project file can hold.
+
+    ``bool`` is a subclass of ``int`` but is saved as a flag. ``Decimal`` and NumPy
+    arrays are not real numbers in this sense, although ``math.isfinite`` takes them.
+    """
+    return isinstance(value, Real) and not isinstance(value, bool)
+
+
 def _require_finite_move(
     point_id: str, easting: float, northing: float, altitude: float | None
 ) -> None:
-    """Reject a non-finite requested coordinate for :class:`MovePointCommand`.
+    """Reject a coordinate that is not a finite number for :class:`MovePointCommand`.
 
     :meth:`MovePointCommand.do` installs the moved point via a deep copy plus
     attribute writes, which bypasses ``Point.__post_init__`` and therefore its
@@ -164,7 +174,7 @@ def _require_finite_move(
     Raises
     ------
     ValueError
-        If any supplied coordinate is not finite. The message names the
+        If any supplied coordinate is not a finite real number. The message names the
         offending axis and the point id.
     """
     for axis_name, axis_value in (
@@ -172,9 +182,11 @@ def _require_finite_move(
         ("northing", northing),
         ("altitude", altitude),
     ):
-        if axis_value is not None and not math.isfinite(axis_value):
+        if axis_value is None:
+            continue
+        if not _is_real_number(axis_value) or not math.isfinite(axis_value):
             raise ValueError(
-                f"MovePointCommand: {axis_name} must be finite; got "
+                f"MovePointCommand: {axis_name} must be a finite number; got "
                 f"{axis_value!r} (point {point_id!r})"
             )
 
@@ -322,17 +334,20 @@ REFERENCE_FIELDS = frozenset(
 )
 
 
-#: Value types that :class:`ModifyObjectCommand` requires because the models do not
-#: check them, each with its wording for the error message.
-_FIELD_TYPES: dict[str, tuple[type | tuple[type, ...], str]] = {
-    "name": (str, "a string"),
-    "color": (str, "a string"),
-    "line_color": (str, "a string"),
-    "fill_color": (str, "a string"),
-    "alpha": ((int, float), "a real number"),
-    "visibility": (bool, "a bool"),
-    "is_convex": (bool, "a bool"),
-}
+#: Editable fields whose value types the models do not check.
+_TEXT_FIELDS = frozenset({"name", "color", "line_color", "fill_color"})
+_NUMBER_FIELDS = frozenset(
+    {
+        "alpha",
+        "direction",
+        "elevation",
+        "length",
+        "radius",
+        "height",
+        "axis_azimuth",
+        "axis_elevation",
+    }
+)
 
 
 def _require_field_types(changes: Mapping[str, Any], obj_id: str) -> None:
@@ -341,14 +356,19 @@ def _require_field_types(changes: Mapping[str, Any], obj_id: str) -> None:
     Raises
     ------
     ValueError
-        If a value does not have the type in :data:`_FIELD_TYPES`, or is a ``bool``
-        for any field that is not listed there.
+        If a name or color is not a string, ``visibility`` is not a ``bool``, or a
+        numeric field is not a real number.
     """
     for key, value in changes.items():
-        expected, label = _FIELD_TYPES.get(key, (object, "something other than a bool"))
-        # ``bool`` is a subclass of ``int``, so it would pass as a number.
-        is_stray_bool = isinstance(value, bool) and expected is not bool
-        if is_stray_bool or not isinstance(value, expected):
+        if key in _TEXT_FIELDS:
+            valid, label = isinstance(value, str), "a string"
+        elif key in _NUMBER_FIELDS:
+            valid, label = _is_real_number(value), "a real number"
+        elif key == "visibility":
+            valid, label = isinstance(value, bool), "a bool"
+        else:
+            continue
+        if not valid:
             raise ValueError(
                 f"ModifyObjectCommand: {key} must be {label}; got {value!r} (object {obj_id!r})"
             )
@@ -573,8 +593,9 @@ class CommandHistory:
     def clear(self) -> None:
         """Empty both the undo buffer and the redo stack.
 
-        Fires :data:`HISTORY_CHANGED` so listeners disable their controls. Used
-        directly and as the :data:`PROJECT_LOADED` handler.
+        Fires :data:`HISTORY_CHANGED` so listeners disable their controls. Called by
+        :class:`~geometry.project.Project` when it replaces its contents, and by the
+        :data:`PROJECT_LOADED` handler if there is still something to clear.
         """
         self._undo.clear()
         self._redo.clear()
@@ -944,14 +965,16 @@ class ModifyObjectCommand:
     ----------------
     The constructor rejects (with :class:`ValueError`, before any mutation) any
     change to: an unknown field; the immutable identity fields ``id``/``type``;
-    a Point coordinate, which must go through :class:`MovePointCommand`; or any
-    reference field in :data:`REFERENCE_FIELDS` — those alter the dependency
-    graph, which this command does not touch, so they must go through the
-    create/delete or :class:`ModifyPolygonVerticesCommand` paths. The
-    constructor also makes the type checks that the models leave out: names and
-    colors must be strings, flags must be ``bool``, ``alpha`` must be a real number,
-    and no other field accepts a ``bool``. Any other value that the model rejects
-    raises the model's own ``ValueError`` or ``TypeError``.
+    a Point coordinate, which must go through :class:`MovePointCommand`; a Polygon's
+    ``is_convex``, which is derived from its vertices; or any reference field in
+    :data:`REFERENCE_FIELDS` — those alter the dependency graph, which this command
+    does not touch, so they must go through the create/delete or
+    :class:`ModifyPolygonVerticesCommand` paths.
+
+    The constructor also makes the type checks that the models leave out: names and
+    colors must be strings, ``visibility`` must be a ``bool``, and numeric fields must
+    be real numbers. Any other value that the model rejects raises the model's own
+    exception.
 
     Direction convention caveat
     ---------------------------
@@ -980,7 +1003,7 @@ class ModifyObjectCommand:
     _before : GeoObject
         Deep copy of the object as it was before the edit.
     _after : GeoObject
-        Deep copy of the object with ``changes`` applied.
+        Copy of the object with ``changes`` applied.
     """
 
     def __init__(
@@ -1043,9 +1066,14 @@ class ModifyObjectCommand:
                 f"{offending_coords} (object {obj_id!r}); use MovePointCommand, "
                 f"which also recomputes the dependents."
             )
+        if "is_convex" in changes:
+            raise ValueError(
+                f"ModifyObjectCommand: cannot change is_convex (object {obj_id!r}); it is "
+                f"derived from the vertices. Use ModifyPolygonVerticesCommand."
+            )
         _require_field_types(changes, obj_id)
         self._before = before
-        self._after = dataclasses.replace(copy.deepcopy(before), **changes)
+        self._after = dataclasses.replace(before, **changes)
         self.description = f"Modify {before.type} '{before.name}'"
         self.is_applied = False
 
