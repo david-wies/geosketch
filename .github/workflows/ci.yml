@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # release.yml runs this whole workflow as its gate.
+  workflow_call:
 
 # Least-privilege default: lint + test only need to read the repo.
 permissions:
@@ -19,8 +21,68 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+# The job names lint, test and build-wheel are required checks in the branch
+# protection of main. Renaming one blocks every pull request until that changes.
 jobs:
-  lint-and-test:
+  # A failed check does not stop the ones after it, so one run shows every
+  # failure. They are skipped only if the install fails. Mirrored by
+  # `scripts/check.sh lint`.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+          allow-prereleases: true
+          cache: "pip"
+
+      - name: Install dependencies
+        id: install
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (ruff check)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: ruff check .
+
+      - name: Format check (ruff format)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: ruff format --check .
+
+      - name: Lint (pylint)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pylint $(git ls-files '*.py')
+
+      - name: Lint (yamllint)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: yamllint --strict .
+
+      - name: Lint (pymarkdown)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 pymarkdown scan
+
+      # Before mdformat, which deletes the cells this step reports.
+      - name: Lint (Markdown tables)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 python scripts/check_tables.py
+
+      - name: Format check (mdformat)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 mdformat --check
+
+      - name: Type check (pyright)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pyright
+
+  # Independent of lint, so test results show whether or not lint passes.
+  # Mirrored by `scripts/check.sh test`.
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -39,37 +101,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
-      - name: Lint (ruff check)
-        run: ruff check .
-
-      - name: Format check (ruff format)
-        run: ruff format --check .
-
-      - name: Lint (pylint)
-        run: pylint $(git ls-files '*.py')
-
-      - name: Lint (yamllint)
-        run: yamllint --strict .
-
-      - name: Lint (pymarkdown)
-        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 pymarkdown scan
-
-      # Before mdformat, which deletes the cells this step reports.
-      - name: Lint (Markdown tables)
-        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 python scripts/check_tables.py
-
-      - name: Format check (mdformat)
-        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 mdformat --check
-
-      - name: Type check (pyright)
-        run: pyright
-
       - name: Test (pytest)
         run: pytest --cov --tb=short
 
-  # Separate from lint-and-test, which scripts/check.sh mirrors step for step.
-  # Mirrors the build and smoke-test steps in release.yml, so a packaging break
-  # shows up on the pull request rather than on the release tag.
+  # Not part of scripts/check.sh. Mirrors the build and smoke-test steps in
+  # release.yml, so a packaging break shows up on the pull request rather than
+  # on the release tag.
   build-wheel:
     runs-on: ubuntu-latest
     timeout-minutes: 15

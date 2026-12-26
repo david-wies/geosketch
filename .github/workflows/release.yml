@@ -5,8 +5,9 @@ on:
     tags:
       - "v*.*.*"
 
+# Only the release job, which publishes, gets write access.
 permissions:
-  contents: write
+  contents: read
 
 # Serialize releases: never cancel an in-flight publish (cancelling mid
 # `gh release create` is worse than queueing the next tag).
@@ -15,12 +16,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Gate: never publish an artifact that fails the CI checks.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   build-and-release:
+    needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.14
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -28,39 +38,6 @@ jobs:
           python-version: "3.14"
           allow-prereleases: true
           cache: "pip"
-
-      # Gate: never publish an artifact that fails the CI checks. Mirrors the
-      # lint-and-test job in ci.yml.
-      - name: Install dependencies
-        run: pip install -r requirements-dev.txt
-
-      - name: Lint (ruff check)
-        run: ruff check .
-
-      - name: Format check (ruff format)
-        run: ruff format --check .
-
-      - name: Lint (pylint)
-        run: pylint $(git ls-files '*.py')
-
-      - name: Lint (yamllint)
-        run: yamllint --strict .
-
-      - name: Lint (pymarkdown)
-        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 pymarkdown scan
-
-      # Before mdformat, which deletes the cells this step reports.
-      - name: Lint (Markdown tables)
-        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 python scripts/check_tables.py
-
-      - name: Format check (mdformat)
-        run: git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 mdformat --check
-
-      - name: Type check (pyright)
-        run: pyright
-
-      - name: Test (pytest)
-        run: pytest --cov --tb=short
 
       - name: Install build tool
         run: pip install build

@@ -69,7 +69,7 @@ Closes epics #1 and #3, and #2 once #61 is tracked under M5 only.
 
 | Order | Issue | Size | Notes |
 | -- | -- | -- | -- |
-| 1 | #110 Headless UI tests in CI | S | CI has no display setup. Add `xvfb`, keeping `check.sh`, `ci.yml` and `release.yml` in step |
+| 1 | #110 Headless UI tests in CI | S | CI has no display setup. Add `xvfb`, keeping `check.sh` and the `test` job in `ci.yml` in step |
 | 2 | #19 Render instructions | M | 2D builder only |
 | 3 | #20 2D canvas | L | Riskiest item in M2: measure the 10 ms selection target early |
 | 4 | #22 Main window, plus a one-tab #64 | M | First runnable app |

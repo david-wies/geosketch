@@ -1,4 +1,4 @@
-# Rules for `yamllint --strict .`, which runs in check.sh, ci.yml and release.yml.
+# Rules for `yamllint --strict .`, which runs in check.sh and ci.yml.
 extends: default
 
 rules:

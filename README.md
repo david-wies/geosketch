@@ -42,6 +42,10 @@ python -m geometry
 # All CI checks: lint, format, pylint, YAML, Markdown, pyright, tests with coverage
 ./scripts/check.sh
 
+# One stage only
+./scripts/check.sh lint
+./scripts/check.sh test
+
 # Tests only
 .venv/bin/pytest
 
