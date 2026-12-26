@@ -966,17 +966,18 @@ def deps_for_type(obj: GeoObject) -> set[str]:
         If a type-specific scalar reference field contains a non-``str``
         truthy value that passes the truthiness guard but would corrupt the
         dependency set (e.g. ``point_a_id=42``), or if a reference *sequence*
-        (``polygon.point_ids`` / ``solid.layers``) contains a non-``str``
-        element. The message names the bad attribute and its value so callers
+        (``point.parent_ids`` / ``polygon.point_ids`` / ``solid.layers``)
+        contains a non-``str`` element. The message names the bad attribute and its value so callers
         can identify the source. The sequence-element checks raise ``TypeError``
         (not ``ValueError``) to stay consistent with the scalar-field checks, so
         command code catching ``TypeError`` to detect model corruption catches
-        the polygon/solid cases too.
+        the point/polygon/solid cases too.
     ValueError
         If ``obj.type`` is not one of the ten known object types, if a required
         reference field (scalar or sequence element) contains an empty string,
-        or if a reference collection (``polygon.point_ids`` / ``solid.layers``)
-        is empty.
+        if a reference collection (``polygon.point_ids`` / ``solid.layers``) is
+        empty, or if ``point.parent_ids`` is set but does not hold two different
+        IDs.
     AttributeError
         If a known type string is present but the instance is not of the
         matching model class, or lacks the type-specific attribute
@@ -998,9 +999,13 @@ def deps_for_type(obj: GeoObject) -> set[str]:
                 return set()
             # The constructor checks this too; like the guards below, this one is
             # for an instance that was changed afterwards.
-            if len(obj.parent_ids) != 2 or not all(obj.parent_ids):
+            if (
+                len(obj.parent_ids) != 2
+                or not all(obj.parent_ids)
+                or obj.parent_ids[0] == obj.parent_ids[1]
+            ):
                 raise ValueError(
-                    f"deps_for_type: point {obj.id!r} must have two non-empty "
+                    f"deps_for_type: point {obj.id!r} must have two different non-empty "
                     f"parent_ids; got {obj.parent_ids!r}"
                 )
             if any(not isinstance(p, str) for p in obj.parent_ids):

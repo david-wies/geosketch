@@ -171,8 +171,9 @@ _HALF_PI = math.pi / 2.0
 # along a line, several assignments have the same total distance, and only the sum
 # of squares prefers the one that keeps their order. The weight is small enough to
 # decide only between totals that differ by about a millionth of the longest
-# distance or less, and large enough to outvote rounding. The exception is a pair
-# about a millimetre apart while another crossing is 10 km away: it can still swap.
+# distance or less. For very close crossings it is too small to outvote rounding,
+# and they can swap: for example a pair 2 cm apart that slides 500 m while another
+# crossing is 10 km away.
 _TIE_BREAK_WEIGHT = 1e-6
 
 
@@ -743,7 +744,8 @@ def match_crossings(old: Sequence[np.ndarray], new: Sequence[np.ndarray]) -> lis
     The matching is one-to-one and has the smallest total distance. Totals that
     differ by no more than about a millionth of the longest distance count as a
     tie, which goes to the smallest total *squared* distance. That keeps crossings
-    that slide along a line in their order. Positions alone cannot tell such a
+    that slide along a line in their order, except very close ones after a long
+    slide, where rounding can outweigh the tie-break. Positions alone cannot tell such a
     slide from an edit that removes the crossing at one end of a line and adds one
     at the other, so there too every crossing moves along by one.
 

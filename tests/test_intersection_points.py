@@ -114,6 +114,19 @@ def test_point_follows_its_parents():
     assert not result.lost
 
 
+def test_points_that_share_one_parent_follow_their_own_crossing():
+    # ln_001 crosses ln_002 at pt_005 and ln_003 at pt_008.
+    scene = crossing_scene(
+        pt("pt_006", 0, 8),
+        pt("pt_007", 10, 8),
+        line("ln_003", "pt_006", "pt_007"),
+        pt("pt_008", 8, 8, parent_ids=("ln_001", "ln_003")),
+    )
+    result = recompute_move(*scene, "pt_002", (10, 20))
+    assert position(result.updated, "pt_005") == pytest.approx((10 / 3, 20 / 3))
+    assert position(result.updated, "pt_008") == pytest.approx((4, 8))
+
+
 def test_chain_uses_new_positions():
     # ln_000 sorts before pt_005, the point it is built on.
     scene = crossing_scene(pt("pt_006", -10 / 3, 0), line("ln_000", "pt_006", "pt_005"))
@@ -203,8 +216,8 @@ def test_altitude_edit_of_parents_that_do_not_cross_detaches_nothing():
 
 
 def test_points_sliding_along_the_parent_line_keep_their_order():
-    # The peak moves so far that both crossings pass each other's old position,
-    # so either assignment has the same total distance.
+    # The peak moves so far that both new crossings lie west of both old ones, so
+    # either assignment has the same total distance.
     east, north = 500_000, 4_500_000
     ring = [(0, 0), (100, 0), (100, 50), (60, 50), (50, 90), (40, 50), (0, 50)]
     vertices = [pt(f"pt_{i:03d}", east + e, north + n) for i, (e, n) in enumerate(ring, 1)]
@@ -311,7 +324,9 @@ def test_corrupt_line_is_a_structural_error(line_id, bad_id, caplog):
     assert "Cannot move point 'pt_001'" in caplog.text
 
 
-@pytest.mark.parametrize("parent_ids", [("ln_001",), ("ln_001", ""), ("ln_001", 5), "ln_001"])
+@pytest.mark.parametrize(
+    "parent_ids", [("ln_001",), ("ln_001", ""), ("ln_001", 5), ("ln_001",) * 2, "ln_001"]
+)
 def test_corrupt_parent_ids_are_a_structural_error(parent_ids):
     objects, graph = crossing_scene()
     point_in(objects, "pt_005").parent_ids = parent_ids
@@ -563,7 +578,7 @@ _WIDER = ("pt_001", "pt_005", "pt_006", "pt_004")
 _LOWER = ("pt_001", "pt_002", "pt_007", "pt_008")  # the line now passes above the ring
 
 
-def square_scene() -> tuple[dict[str, GeoObject], DependencyGraph]:
+def square_scene(*extra: GeoObject) -> tuple[dict[str, GeoObject], DependencyGraph]:
     """A square crossed by a line, with objects built on both and the spare corners."""
     west = pt("pt_011", 0, 5, parent_ids=("ln_001", "pg_001"))
     east = pt("pt_012", 10, 5, parent_ids=("pg_001", "ln_001"))
@@ -587,6 +602,7 @@ def square_scene() -> tuple[dict[str, GeoObject], DependencyGraph]:
             line_color="#000000",
             fill_color="#cccccc",
         ),
+        *extra,
     )
 
 
@@ -652,10 +668,7 @@ def test_vertex_edit_detach_do_undo_redo():
 
 def test_vertex_edit_detaches_only_the_lost_point():
     # The new ring still touches the line at (0, 5), where pt_011 is.
-    objects, graph = square_scene()
-    corner = pt("pt_014", 0, 5)
-    objects[corner.id] = corner
-    graph.add(corner)
+    objects, graph = square_scene(pt("pt_014", 0, 5))
     ring = ("pt_001", "pt_002", "pt_014")
     with pytest.raises(IntersectionLostError) as excinfo:
         ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", ring)
@@ -670,16 +683,13 @@ def test_vertex_edit_detaches_only_the_lost_point():
 
 @pytest.mark.parametrize("vertex", ["pt_012", "pt_022"], ids=["direct", "through-a-line"])
 def test_vertex_edit_rejects_a_cycle(vertex):
-    objects, graph = square_scene()
     # pt_022 is where ln_002, which is built on pt_012, meets ln_003.
-    for item in (
+    objects, graph = square_scene(
         pt("pt_020", 5, 9),
         pt("pt_021", 15, 9),
         line("ln_003", "pt_020", "pt_021"),
         pt("pt_022", 10, 9, parent_ids=("ln_002", "ln_003")),
-    ):
-        objects[item.id] = item
-        graph.add(item)
+    )
     ring = ("pt_001", "pt_002", vertex, "pt_004")
     with pytest.raises(ValueError, match=rf"{vertex}.*depends on"):
         ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", ring)
@@ -687,7 +697,6 @@ def test_vertex_edit_rejects_a_cycle(vertex):
 
 def test_vertex_edit_that_breaks_a_dependent_is_rejected():
     # The edit moves pt_012 onto the origin of a vector that ends there.
-    objects, graph = square_scene()
     vector = Vector(
         id="vc_001",
         name="vc_001",
@@ -696,8 +705,6 @@ def test_vertex_edit_that_breaks_a_dependent_is_rejected():
         length=10.0,
         **elevated_kwargs(),
     )
-    for item in (pt("pt_014", 20, 5), vector):
-        objects[item.id] = item
-        graph.add(item)
+    objects, graph = square_scene(pt("pt_014", 20, 5), vector)
     with pytest.raises(ValueError, match=r"pg_001.*\(vector 'vc_001'.*the edit was rejected"):
         ModifyPolygonVerticesCommand(objects, graph, EventBus(), "pg_001", _WIDER)
