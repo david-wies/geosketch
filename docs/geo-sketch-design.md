@@ -89,8 +89,8 @@ geometry/               ← main package
 
   persistence/          ← JSON serialization; no tkinter
     __init__.py
-    serializer.py       ← Document → JSON dict and back
-    schema.py           ← version checking, unknown-key passthrough
+    serializer.py       ← ProjectData ↔ JSON dict
+    schema.py           ← version checking, unknown-key split, load errors
 
   utils/                ← shared utilities; no geometry logic, no tkinter
     __init__.py
@@ -203,7 +203,7 @@ bus.fire("canvas_stale")
 | `object_deleted` | `obj_ids: list[str]` | delete command (full cascade set) |
 | `selection_changed` | `obj_id: str \| None` | project.py |
 | `canvas_stale` | — | project.py on any model mutation |
-| `project_loaded` | — | project.py after load completes |
+| `project_loaded` | — | project.py after `load()` or `new()` |
 | `history_changed` | `can_undo: bool, can_redo: bool` | command history |
 
 Keep the bus synchronous. Async dispatch is not needed; tkinter is single-threaded and all handlers run in the main loop.
@@ -471,16 +471,24 @@ ______________________________________________________________________
 
 ```python
 class Project:
-    objects: dict[str, GeoObject]    # id → object
+    objects: dict[str, GeoObject]    # id → object (read-only property)
+    metadata: ProjectMetadata        # title, created, last_modified, description (read-only property)
     selection: str | None
     history: CommandHistory
     dep_graph: DependencyGraph
+    id_factory: IDFactory
+    bus: EventBus
     is_dirty: bool
-    metadata: ProjectMetadata        # title, created, lastModified
 
-    def execute(self, cmd: Command) -> None: ...   # do() + push history + mark dirty + fire events
+    def execute(self, cmd: Command) -> None: ...   # push to history + mark dirty + canvas stale
+    def undo(self) -> Command | None: ...
+    def redo(self) -> Command | None: ...
     def select(self, obj_id: str | None) -> None: ...
     def get_objects_of_type(self, type_name: ObjectType) -> list[GeoObject]: ...
+    def next_id(self, prefix: str) -> str: ...
+    def new(self) -> None: ...
+    def load(self, raw: dict[str, Any]) -> list[str]: ...   # returns warnings
+    def save(self) -> dict[str, Any]: ...                    # writes no file
 ```
 
 `Project` depends on `services/`, `persistence/`, `models/` and `utils/`. It does not import `tkinter` or `matplotlib`.
@@ -494,14 +502,16 @@ ______________________________________________________________________
 - `save(data: ProjectData) -> dict` — returns the JSON-serializable dict
 - `load(raw: dict) -> ProjectData` — validates version and references, rebuilds objects
 
-`ProjectData` is a plain record of the objects, the metadata and any unknown content to write back. The serializer never imports `Project`, because `project.py` imports the serializer. `Project.load()` fills the store and the dependency graph from the record, reseeds the ID counters, clears the history and fires `project_loaded`.
+`ProjectData` is a plain record of the objects, the metadata and any unknown content to write back. The serializer never imports `Project`, because `project.py` imports the serializer. `Project.load()` fills the store and the dependency graph from the record, reseeds the ID counters, clears the history and fires `project_loaded`. Reading and writing files is the caller's job.
 
 Version policy:
 
 - **Same major, same-or-lower minor** → load directly.
-- **Same major, higher minor** → load with warning; unknown keys in objects are passed through verbatim on re-save (round-trip safety).
+- **Same major, higher minor** → load with warning; re-save keeps the file's version.
 - **Different major** → reject with clear error.
-- **Missing version field** → reject.
+- **Missing or malformed version field** → reject.
+
+Unknown keys of the document, the metadata and the objects, and objects of unknown types, are written back on re-save.
 
 ### ID allocation (`utils/id_factory.py`)
 
@@ -602,10 +612,9 @@ ______________________________________________________________________
 
 ## Next Steps
 
-The package structure, entry point, CI gate, models, and the geometry, validation, dependency-graph and command services are in place. Active work proceeds in this order:
+The package structure, entry point, CI gate, models, `project.py`, `persistence/`, and the geometry, validation, dependency-graph and command services are in place. Active work proceeds in this order:
 
 1. Complete `services/geometry.py` — remaining: the convex skull (#111), and Solid measures for unequal layers and 3D hull Solids (#113).
-2. Implement `project.py`, `services/slice.py` and `services/render.py` with tests.
-3. Implement `persistence/` with round-trip tests — serializer, version policy (1.1), unknown-type passthrough.
-4. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.
-5. Scaffold `ui/` main window, cards, and dialogs for all 10 object types per the wireframe.
+2. Implement `services/slice.py` and `services/render.py` with tests.
+3. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.
+4. Scaffold `ui/` main window, cards, and dialogs for all 10 object types per the wireframe.

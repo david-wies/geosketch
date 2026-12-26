@@ -51,6 +51,13 @@ ObjectType = Literal[
 ]
 
 
+def normalize_bearing(rad: float) -> float:
+    """Reduce a finite bearing in radians into ``[0, 2π)``."""
+    reduced = rad % (2 * math.pi)
+    # A tiny negative input rounds up to exactly 2π, which is outside the range.
+    return 0.0 if reduced >= 2 * math.pi else reduced
+
+
 @dataclass
 class GeoObject:
     """Base data class shared by all ten geometry object types.
@@ -211,7 +218,7 @@ class ElevatedObject(GeoObject):
             )
         if not math.isfinite(self.direction):
             raise ValueError(f"ElevatedObject.direction must be finite; got {self.direction!r}")
-        self.direction = self.direction % (2 * math.pi)
+        self.direction = normalize_bearing(self.direction)
         if not math.isfinite(self.elevation):
             raise ValueError(f"ElevatedObject.elevation must be finite; got {self.elevation!r}")
         if not -math.pi / 2 <= self.elevation <= math.pi / 2:
