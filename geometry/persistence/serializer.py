@@ -677,7 +677,7 @@ def load(raw: dict[str, Any]) -> ProjectData:
         If the version is missing, malformed or incompatible.
     ProjectFormatError
         If anything else in the document is invalid. The message names the object,
-        or its position in the list if it has no usable ID.
+        its position in the list if it has no usable ID, or the part of the document.
     """
     if not isinstance(raw, dict):
         raise _wrong_type("the project file", "a JSON object", raw)

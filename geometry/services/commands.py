@@ -177,13 +177,10 @@ def _require_finite_move(
         If any supplied coordinate is not a finite real number. The message names the
         offending axis and the point id.
     """
-    for axis_name, axis_value in (
-        ("easting", easting),
-        ("northing", northing),
-        ("altitude", altitude),
-    ):
-        if axis_value is None:
-            continue
+    requested = {"easting": easting, "northing": northing}
+    if altitude is not None:
+        requested["altitude"] = altitude
+    for axis_name, axis_value in requested.items():
         if not _is_real_number(axis_value) or not math.isfinite(axis_value):
             raise ValueError(
                 f"MovePointCommand: {axis_name} must be a finite number; got "
@@ -973,8 +970,8 @@ class ModifyObjectCommand:
 
     The constructor also makes the type checks that the models leave out: names and
     colors must be strings, ``visibility`` must be a ``bool``, and numeric fields must
-    be real numbers. Any other value that the model rejects raises the model's own
-    exception.
+    be real numbers, which are stored as ``float``. Any other value that the model
+    rejects raises the model's own exception.
 
     Direction convention caveat
     ---------------------------
@@ -1072,6 +1069,10 @@ class ModifyObjectCommand:
                 f"derived from the vertices. Use ModifyPolygonVerticesCommand."
             )
         _require_field_types(changes, obj_id)
+        # The file holds float64 values, so the model must check the same values.
+        changes = {
+            key: float(value) if key in _NUMBER_FIELDS else value for key, value in changes.items()
+        }
         self._before = before
         self._after = dataclasses.replace(before, **changes)
         self.description = f"Modify {before.type} '{before.name}'"
@@ -1178,13 +1179,16 @@ class MovePointCommand:
         # ``_require_finite_move``): the deep-copy + attribute-write install path
         # in ``do`` bypasses ``Point.__post_init__``'s finiteness check.
         _require_finite_move(point_id, easting, northing, altitude)
+        # The dependents are recomputed from these values, and arithmetic on NumPy
+        # scalars such as ``uint32`` or ``float32`` wraps around or loses precision.
+        easting, northing = float(easting), float(northing)
         self.description = f"Move {point.name}"
 
         moved_point = copy.deepcopy(point)
         moved_point.easting = easting
         moved_point.northing = northing
         if altitude is not None:
-            moved_point.altitude = altitude
+            moved_point.altitude = float(altitude)
         action = f"move point {point_id!r}"
         result = recompute_dependents(moved_point, objects, graph, action)
         detached = set(result.lost)

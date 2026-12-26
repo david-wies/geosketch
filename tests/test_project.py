@@ -375,6 +375,33 @@ def test_handler_that_changes_the_project_during_a_change_is_refused(
     assert list(project.objects) == ["pt_001"]
 
 
+def test_project_loaded_handler_that_changes_the_project_is_refused(project: Project) -> None:
+    project.bus.subscribe(PROJECT_LOADED, project.new)
+
+    with pytest.raises(RuntimeError, match="during a change"):
+        project.new()
+
+
+def test_load_announces_a_selection_that_a_handler_made(
+    scene: Project, scene_document: dict[str, Any]
+) -> None:
+    scene.select("pt_001")
+    announced: list[str | None] = []
+
+    def select_in_new_project(**_payload: Any) -> None:
+        scene.select("pt_002")
+
+    def announce(obj_id: str | None) -> None:
+        announced.append(obj_id)
+
+    scene.bus.subscribe(HISTORY_CHANGED, select_in_new_project)
+    scene.bus.subscribe(SELECTION_CHANGED, announce)
+    scene.load(scene_document)
+
+    assert scene.selection == "pt_002"
+    assert announced[-1] == "pt_002"
+
+
 def test_project_can_be_changed_after_a_handler_raised(project: Project) -> None:
     project.bus.subscribe(CANVAS_STALE, raise_boom)
     with pytest.raises(RuntimeError, match="boom"):

@@ -1482,7 +1482,8 @@ def load(raw: dict[str, Any]) -> ProjectData:
     models only reduce bearings into [0, 2π).
 
     Raises ProjectFormatError (VersionError for the version), naming the object
-    ID, or its position in the list if it has no usable ID.
+    ID, its position in the list if it has no usable ID, or the part of the
+    document.
     """
 ```
 

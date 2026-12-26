@@ -42,7 +42,7 @@ import copy
 import math
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import get_args
+from typing import Any, get_args
 
 import numpy as np
 import pytest
@@ -2323,6 +2323,7 @@ def test_reference_fields_set_matches_expected():
         ("ci_001", "radius", True),
         ("ci_001", "radius", Decimal(5)),
         ("ln_001", "elevation", False),
+        ("ln_001", "direction", True),
         ("vc_001", "length", np.array(3.0)),
         ("cy_001", "height", np.True_),
         ("pg_001", "is_convex", False),
@@ -2330,7 +2331,8 @@ def test_reference_fields_set_matches_expected():
     ],
 )
 def test_modify_object_rejects_values_that_could_not_be_saved(obj_id, field_name, value):
-    # The models accept all of these, but the saved file could not be loaded again.
+    # The models accept all of these. A wrong ``is_convex`` could be saved, but it is
+    # derived from the vertices; every other value here would make the save fail.
     objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
     graph = DependencyGraph()
     for obj in objects.values():
@@ -2349,12 +2351,51 @@ def test_modify_object_accepts_any_real_number(alpha):
     assert objects["ln_001"].alpha == alpha
 
 
-@pytest.mark.parametrize("easting", [True, np.True_, Decimal(1)])
+@pytest.mark.parametrize("easting", [None, True, np.True_, Decimal(1)])
 def test_move_point_rejects_a_coordinate_that_could_not_be_saved(easting):
     objects, graph = _line_scene_for_modify()
 
     with pytest.raises(ValueError, match="easting must be a finite number"):
         MovePointCommand(objects, graph, EventBus(), "pt_001", easting=easting, northing=0.0)
+
+
+def test_modify_object_checks_the_float64_value_that_is_saved():
+    # float32 rounds pi/2 up, which the model accepts when it compares in float32.
+    objects, graph = _line_scene_for_modify()
+
+    with pytest.raises(ValueError, match="elevation must be in"):
+        ModifyObjectCommand(
+            objects, graph, EventBus(), "ln_001", {"elevation": np.float32(math.pi / 2)}
+        )
+
+
+def test_move_point_recomputes_with_python_floats():
+    objects, graph = _line_scene_for_modify()
+    line = objects["ln_001"]
+    assert isinstance(line, Line)
+    moves: dict[str, tuple[Any, Any]] = {
+        line.point_a_id: (np.uint32(500040), np.uint32(4567890)),
+        line.point_b_id: (np.uint32(500000), np.uint32(4567800)),
+    }
+    altitude: Any = np.float32(0.0)
+
+    for point_id, (easting, northing) in moves.items():
+        MovePointCommand(
+            objects,
+            graph,
+            EventBus(),
+            point_id,
+            easting=easting,
+            northing=northing,
+            altitude=altitude,
+        ).do()
+
+    # From A to B the bearing is south-west; unsigned subtraction would wrap around.
+    moved = objects["ln_001"]
+    assert isinstance(moved, Line)
+    assert moved.direction == pytest.approx(math.atan2(-40, -90) + 2 * math.pi)
+    assert isinstance(objects["pt_001"].easting, float)
+    assert isinstance(objects["pt_001"].altitude, float)
 
 
 def test_project_loaded_clears_a_history_that_only_has_a_redo_stack():
