@@ -572,6 +572,7 @@ def test_intersection_crossings_rejects_other_types():
         ([(0, 0), (10, 0)], [(-20, 0), (-10, 0)], [0, 1]),  # equal totals: keep the order
         ([(0, 0), (10, 0)], [(10, 0), (19, 8)], [1, 0]),  # not the smallest sum of squares
         ([(0, 0), (10, 0)], [(10, 0), (19, 1.4)], [1, 0]),  # 0.3% apart is not a tie
+        ([(0, 0), (10_000, 0)], [(10_000, 0), (19_000, 1_400)], [1, 0]),  # at any scale
         # The crossing at 0 goes and one at 30 comes. This looks the same as a slide
         # by 10, so every crossing moves along by one.
         ([(0, 0), (10, 0), (20, 0)], [(10, 0), (20, 0), (30, 0)], [0, 1, 2]),
@@ -663,6 +664,14 @@ def test_polygon_polygon_corner_touching_a_sloping_edge(end_north):
         result = geo.polygon_polygon_intersections(first, second, {**pts_a, **pts_b})
         assert len(result) == 1
         assert result[0] - (500_000, 4_500_000) == pytest.approx(np.array(touch), abs=1e-6)
+
+
+def test_polygon_polygon_shared_corners_are_not_doubled():
+    # Both ends of the shared edge are vertices of both squares.
+    pts_a, poly_a = _utm_polygon("a", [(0, 0), (10, 0), (10, 10), (0, 10)])
+    pts_b, poly_b = _utm_polygon("b", [(10, 0), (20, 0), (20, 10), (10, 10)])
+    result = geo.polygon_polygon_intersections(poly_a, poly_b, {**pts_a, **pts_b})
+    assert np.array(result) - (500_000, 4_500_000) == pytest.approx(np.array([(10, 0), (10, 10)]))
 
 
 def test_polygon_polygon_nearby_edges_that_do_not_cross():
