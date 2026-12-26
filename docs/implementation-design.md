@@ -1193,7 +1193,7 @@ def recompute_dependents(
 
 `root` is the edited copy, `before` is the store before the edit, and `action` completes the message "Cannot ...". Objects are processed in dependency order, smallest ready ID first, and each result feeds the next.
 
-Intersection points use two functions in `services/geometry.py`: `intersection_crossings(parent_a, parent_b, points)` and `match_crossings(old, new)`, which pairs old and new crossings by smallest total distance, with near-ties (about one millionth of the longest distance) broken by squared distance. Points with the same two parents share one matching. An edit that changes no crossing leaves the points as they are.
+Intersection points use two functions in `services/geometry.py`: `intersection_crossings(parent_a, parent_b, points)` and `match_crossings(old, new)`, which pairs old and new crossings by smallest total distance, with near-ties (about one millionth of the longest distance between any old and any new crossing) broken by squared distance. Points with the same two parents share one matching. An edit that changes no crossing leaves the points as they are.
 
 ______________________________________________________________________
 
@@ -1367,8 +1367,8 @@ def load(raw: dict) -> ProjectData:
     Steps:
     1. schema.check_version(raw["version"])
     2. Reconstruct each object by dispatching on obj["type"].
-    3. For Point: if "altitude" absent from properties, inject 0.0; if
-       "parent_ids" is absent, the point is ordinary (None).
+    3. For Point: if "altitude" is absent from properties or null, inject 0.0;
+       if "parent_ids" is absent, the point is ordinary (None).
     4. For Line/Ray/Vector/Tangent: if "elevation" absent from properties, inject 0.0.
     5. Unknown object types: keep the raw dict in unknown_objects, warn user,
        do not insert into objects but re-emit on next save.

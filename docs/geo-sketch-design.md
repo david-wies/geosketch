@@ -596,7 +596,7 @@ Separating geometry-to-instruction translation from instruction-to-matplotlib re
 Direct callbacks couple publishers to subscriber interfaces. With the bus, `project.py` fires `"canvas_stale"` without knowing that `canvas_view.py` or `status_bar` subscribes. This lets UI components be added, removed, or replaced without touching the model layer.
 
 **Why `dep_graph.py` as a separate module?**\
-The cascading delete and point-move-recompute logic involves the same reverse-reference traversal. Centralizing it avoids duplicating the graph walk in both the delete command and the modify-point command, and makes it straightforward to unit-test the traversal independently.
+Cascading delete and the recompute after a point move or a polygon vertex edit need the same reverse-reference traversal. Centralizing it avoids duplicating the graph walk in the delete command and the two geometry-editing commands, and makes it straightforward to unit-test the traversal independently.
 
 ______________________________________________________________________
 

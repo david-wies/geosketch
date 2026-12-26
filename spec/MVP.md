@@ -131,7 +131,7 @@ Only an intersection calculation sets `parent_ids`, and it cannot be edited. A R
 
 *Following the parents.* When a parent's geometry changes, the point's `easting` and `northing` are recomputed as part of the same edit, without a prompt, and one Undo restores everything. `altitude` is kept, because intersections are 2D.
 
-- All crossings of the two parents before the edit are matched to all their crossings after it, by smallest total distance. Totals that differ by no more than about one millionth of the longest distance count as a tie, which goes to the smallest total squared distance, so points that slide along a line keep their order. Each point follows the old crossing it sits on. Points at the same position follow the same crossing. Extra crossings create no new points.
+- All crossings of the two parents before the edit are matched to all their crossings after it, by smallest total distance. Totals that differ by no more than about one millionth of the longest distance between any old and any new crossing count as a tie, which goes to the smallest total squared distance, so points that slide along a line keep their order. Points a few centimetres apart or less may swap after a long slide. Each point follows the old crossing it sits on. Points at the same position follow the same crossing. Extra crossings create no new points.
 - Only positions are compared. If one edit removes the crossing at one end of a line and adds one at the other end, that can look the same as every crossing sliding along by one place, and the points then move that way.
 - An edit that changes no crossing, such as one to an altitude, leaves the point as it is.
 - A point loses its intersection when its crossing has no match, even if the parents still cross elsewhere.
@@ -543,7 +543,7 @@ ______________________________________________________________________
 
 **Input**: Two Polygon objects\
 **Output**: List of Point objects (ordered)\
-**Description**: Finds all points where polygon boundaries cross, including a corner that touches the other boundary and the ends of a shared stretch (within `EPS_DISTANCE`). Each Point created from the result records both Polygons in `parent_ids`.
+**Description**: Finds all points where polygon boundaries cross, including a corner that touches the other boundary, and the ends of a shared stretch together with any vertices along it (within `EPS_DISTANCE`). Each Point created from the result records both Polygons in `parent_ids`.
 
 ### Distance (Point ↔ Point)
 
