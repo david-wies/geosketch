@@ -2326,6 +2326,8 @@ def test_reference_fields_set_matches_expected():
         ("ln_001", "direction", True),
         ("vc_001", "length", np.array(3.0)),
         ("cy_001", "height", np.True_),
+        ("cy_001", "axis_azimuth", False),
+        ("cy_001", "axis_elevation", Decimal(1)),
         ("pg_001", "is_convex", False),
         ("tg_001", "shape_type", "ball"),
     ],
@@ -2340,6 +2342,51 @@ def test_modify_object_rejects_values_that_could_not_be_saved(obj_id, field_name
 
     with pytest.raises(ValueError, match=rf"{field_name}.*{obj_id}"):
         ModifyObjectCommand(objects, graph, EventBus(), obj_id, {field_name: value})
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400)], ids=["positive", "negative"])
+@pytest.mark.parametrize(
+    ("obj_id", "field_name"),
+    [
+        ("pt_001", "alpha"),
+        ("ln_001", "direction"),
+        ("ln_001", "elevation"),
+        ("vc_001", "length"),
+        ("ci_001", "radius"),
+        ("cy_001", "height"),
+        ("cy_001", "axis_azimuth"),
+        ("cy_001", "axis_elevation"),
+    ],
+)
+def test_modify_object_rejects_a_number_too_large_for_a_float(obj_id, field_name, value):
+    objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
+
+    with pytest.raises(ValueError, match=field_name):
+        ModifyObjectCommand(objects, DependencyGraph(), EventBus(), obj_id, {field_name: value})
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400)], ids=["positive", "negative"])
+@pytest.mark.parametrize("axis", ["easting", "northing", "altitude"])
+def test_move_point_rejects_a_number_too_large_for_a_float(axis, value):
+    objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
+    kwargs = {"easting": 0.0, "northing": 0.0, axis: value}
+
+    with pytest.raises(ValueError, match=f"{axis} must be a finite number"):
+        MovePointCommand(objects, DependencyGraph(), EventBus(), "pt_001", **kwargs)
+
+
+@pytest.mark.parametrize("easting", [1e200, np.float64(1e200)], ids=["float", "numpy"])
+def test_move_point_rejects_a_move_that_overflows_a_dependent(easting):
+    # The coordinate is finite, but squaring it for the length of the Vector is not.
+    objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    before = copy.deepcopy(objects)
+
+    with pytest.raises(ValueError, match="would invalidate dependent 'vc_001'"):
+        MovePointCommand(objects, graph, EventBus(), "pt_001", easting=easting, northing=0.0)
+    assert objects == before
 
 
 @pytest.mark.parametrize("alpha", [0, 1, np.float32(0.5)])

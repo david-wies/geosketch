@@ -15,6 +15,7 @@
 """Tests for ``save`` and ``load`` of the JSON project format."""
 
 import copy
+import dataclasses
 import json
 import math
 from datetime import UTC, datetime
@@ -190,6 +191,20 @@ def test_warnings_are_neither_saved_nor_compared():
     assert data.warnings
     assert data == other
     assert "warnings" not in save(data)
+
+
+@pytest.mark.parametrize("type_name", OBJECT_TYPES)
+def test_save_writes_every_field_of_the_model(type_name):
+    # A field missing from the table would be lost without an error, because the
+    # model gives it its default value again on load.
+    scene = model_scene()
+    # An ordinary Point leaves out ``parent_ids``, so use an intersection Point.
+    target = scene[ID_OF_TYPE[type_name] if type_name != "point" else "pt_005"]
+    entry = entry_of(save(project_data(scene)), target.id)
+
+    saved = {*entry, *entry["properties"]} - {"properties"}
+
+    assert saved == {spec_field.name for spec_field in dataclasses.fields(target)}
 
 
 # ---------------------------------------------------------------------------

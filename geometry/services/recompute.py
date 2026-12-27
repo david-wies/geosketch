@@ -157,11 +157,12 @@ def recompute_dependents(
                 store[dep_id] = followed
             else:
                 store[dep_id] = _recompute_dependent(dependent, store)
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             # An edit can invalidate a dependent's geometry — e.g. it makes a
             # Tangent's surface point coincide horizontally with its circle's
             # center, so ``tangent_direction`` raises "zero-radius circle has
-            # no tangent". Nothing has been changed yet, so the store and graph stay
+            # no tangent", or it moves a point so far that a distance overflows.
+            # Nothing has been changed yet, so the store and graph stay
             # clean; re-raise with the edit and the offending dependent named.
             _logger.exception(
                 "Cannot %s: it would invalidate dependent %r; rejecting it", action, dep_id

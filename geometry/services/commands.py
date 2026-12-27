@@ -31,11 +31,12 @@ pointer to the old instance.
 
 Two restore strategies coexist, chosen per command:
 
-* **Deepcopy snapshots** — the three *editing* commands
+* **Before and after copies** — the three *editing* commands
   (:class:`ModifyObjectCommand`, :class:`MovePointCommand`,
   :class:`ModifyPolygonVerticesCommand`) take :func:`copy.deepcopy` snapshots of
-  the affected objects before and after the edit and restore those snapshots
-  verbatim, which is simpler and more robust than computing field-level diffs.
+  the affected objects before the edit and build separate copies with the new
+  state. Do and undo install one or the other verbatim, which is simpler and more
+  robust than computing field-level diffs.
 * **Live-instance swap** — :class:`CreateObjectCommand` reuses the single live
   instance it was handed, and :class:`CascadeDeleteCommand` stores live
   references to the instances it removes. No deepcopy is needed because a
@@ -158,6 +159,18 @@ def _is_real_number(value: Any) -> bool:
     return isinstance(value, Real) and not isinstance(value, bool)
 
 
+def _to_float(value: Any) -> float:
+    """Convert a real number to ``float``, or to infinity if it is too large for one.
+
+    ``float`` raises ``OverflowError`` for such a number. Infinity fails the checks for
+    a finite value instead, so the caller gets their ``ValueError``.
+    """
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
 def _require_finite_move(
     point_id: str, easting: float, northing: float, altitude: float | None
 ) -> None:
@@ -181,7 +194,7 @@ def _require_finite_move(
     if altitude is not None:
         requested["altitude"] = altitude
     for axis_name, axis_value in requested.items():
-        if not _is_real_number(axis_value) or not math.isfinite(axis_value):
+        if not _is_real_number(axis_value) or not math.isfinite(_to_float(axis_value)):
             raise ValueError(
                 f"MovePointCommand: {axis_name} must be a finite number; got "
                 f"{axis_value!r} (point {point_id!r})"
@@ -1071,7 +1084,8 @@ class ModifyObjectCommand:
         _require_field_types(changes, obj_id)
         # The file holds float64 values, so the model must check the same values.
         changes = {
-            key: float(value) if key in _NUMBER_FIELDS else value for key, value in changes.items()
+            key: _to_float(value) if key in _NUMBER_FIELDS else value
+            for key, value in changes.items()
         }
         self._before = before
         self._after = dataclasses.replace(before, **changes)

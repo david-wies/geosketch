@@ -33,8 +33,8 @@ from geometry.models.line import Line
 from geometry.models.point import Point
 from geometry.models.tangent import Tangent
 from geometry.models.vector import Vector
-from geometry.persistence.schema import ProjectFormatError, VersionError
-from geometry.project import Project
+from geometry.persistence.schema import VersionError
+from geometry.project import Project, ProjectFormatError
 from geometry.services.commands import (
     CascadeDeleteCommand,
     Command,
