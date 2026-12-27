@@ -449,7 +449,7 @@ Each command captures the full before/after state it needs. Cascading deletes ar
 
 ```python
 class CommandHistory:
-    _buffer: deque[Command]   # maxlen=100
+    _undo: deque[Command]   # maxlen=100
     _redo: list[Command]
 ```
 

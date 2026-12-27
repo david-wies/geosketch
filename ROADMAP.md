@@ -6,7 +6,7 @@ Snapshot: 2026-12-26, with #12, #17, #18, #51, #73, #81, #108 and #109 done. Sco
 
 - **Built and tested:** models (10 types), utils, the geometry, validation, dependency-graph and command services, the project coordinator and JSON persistence. All nine gate checks pass.
 - **Not started:** `services/render.py`, `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
-- **GitHub:** 50 open issues (8 epics, 42 work items), 25 closed.
+- **GitHub:** 51 open issues (8 epics, 43 work items), 25 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
@@ -92,6 +92,7 @@ Closes the 2D scope of epics #4 and #5.
 | 5 | #30 Polygon, #31 Ray, #32 Vector, #33 Circle | L, M, M, S | Independent of each other |
 | 5 | #34 Tangent | M | Circle only; Ball mode moves to M5 |
 | 6 | #35 Point import, #36 Polygon import | M each |  |
+| any | #127 Command and ID safeguards | S | Not urgent: no current code path runs into them |
 
 Closes the 2D scope of epics #6 and #7.
 
