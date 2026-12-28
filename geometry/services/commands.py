@@ -179,10 +179,10 @@ def _require_finite_move(
     :meth:`MovePointCommand.do` installs the moved point via a deep copy plus
     attribute writes, which bypasses ``Point.__post_init__`` and therefore its
     finiteness check — so a NaN/inf easting/northing/altitude would silently
-    install a corrupt Point. This mirrors the model-level guard (and is
-    symmetric with :class:`ModifyObjectCommand`'s envelope guards), raising
-    before any snapshot or mutation. ``altitude`` of ``None`` means "leave the
-    existing altitude untouched" and is skipped.
+    install a corrupt Point. This mirrors the model-level guard, which
+    :class:`ModifyObjectCommand` gets by building its edited copy with the model's
+    constructor, and raises before any snapshot or mutation. ``altitude`` of
+    ``None`` means "leave the existing altitude untouched" and is skipped.
 
     Raises
     ------
@@ -194,10 +194,13 @@ def _require_finite_move(
     if altitude is not None:
         requested["altitude"] = altitude
     for axis_name, axis_value in requested.items():
-        if not _is_real_number(axis_value) or not math.isfinite(_to_float(axis_value)):
+        # The message shows the converted value, because Python refuses to print an
+        # integer of more than 4,300 digits.
+        shown = _to_float(axis_value) if _is_real_number(axis_value) else axis_value
+        if not _is_real_number(axis_value) or not math.isfinite(shown):
             raise ValueError(
                 f"MovePointCommand: {axis_name} must be a finite number; got "
-                f"{axis_value!r} (point {point_id!r})"
+                f"{shown!r} (point {point_id!r})"
             )
 
 
@@ -713,7 +716,7 @@ class CreateObjectCommand:
         edge for an object the store no longer holds). No :data:`OBJECT_DELETED`
         fires in that branch — nothing was removed from the store — so it returns
         immediately after the idempotent unregister. On the normal path the
-        object is removed, unregistered, and the delete event fired.
+        object is unregistered, removed, and the delete event fired.
         """
         if self._obj.id not in self._objects:
             _logger.warning(
@@ -725,8 +728,10 @@ class CreateObjectCommand:
             self._graph.unregister(self._obj.id)
             self.is_applied = False
             return
-        del self._objects[self._obj.id]
+        # Unregister first: it checks the graph before changing it, so if it raises,
+        # both the graph and the store are as they were.
         self._graph.unregister(self._obj.id)
+        del self._objects[self._obj.id]
         self.is_applied = False
         self._bus.fire(OBJECT_DELETED, obj_ids=[self._obj.id])
 

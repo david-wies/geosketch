@@ -59,8 +59,9 @@ class Tangent(ElevatedObject):
     """
 
     # ``shape_id`` + ``shape_type`` replaced the pre-1.1 single ``circle_id``
-    # field. The loader maps a legacy ``circle_id`` key to ``shape_id = circle_id``
-    # and ``shape_type = "circle"``; see the JSON migration note in spec/MVP.md §9
+    # field. The loader reads a Tangent that has ``circle_id`` and neither
+    # ``shape_id`` nor ``shape_type`` as ``shape_id = circle_id`` and
+    # ``shape_type = "circle"``; see the JSON migration note in spec/MVP.md §9
     # (Tangent).
     shape_id: str
     shape_type: Literal["circle", "ball"]

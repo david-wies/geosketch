@@ -634,6 +634,15 @@ def test_legacy_circle_id_must_name_a_circle(target):
     _assert_rejected(document, "'tg_001'", target)
 
 
+def test_legacy_circle_id_of_the_wrong_type_is_named_in_the_error():
+    document = sample_document()
+    properties = entry_of(document, "tg_001")["properties"]
+    del properties["shape_id"], properties["shape_type"]
+    properties["circle_id"] = None
+
+    _assert_rejected(document, "'tg_001'", "circle_id must be a string")
+
+
 def test_circle_id_beside_shape_id_is_only_an_unknown_key():
     data = load(_with_property("tg_001", "circle_id", "ci_099"))
 
@@ -687,6 +696,7 @@ def test_save_writes_numpy_scalars_as_plain_values():
         ("ci_001", "radius", True, "radius must be a number"),
         ("ln_001", "point_a_id", "pt_099", "not in the file"),
         ("ln_001", "point_a_id", "ci_001", "not a point"),
+        ("pg_001", "point_ids", None, "point_ids"),
     ],
 )
 def test_save_of_a_corrupted_object_raises_and_leaves_record_unchanged(
@@ -700,6 +710,16 @@ def test_save_of_a_corrupted_object_raises_and_leaves_record_unchanged(
         save(data)
 
     assert repr(data) == before
+
+
+def test_save_of_an_object_stored_under_another_id_raises():
+    data = load(sample_document())
+    data.objects["ry_009"] = data.objects.pop("ry_001")
+
+    with pytest.raises(ValueError, match="'ry_001' is stored under the ID 'ry_009'"):
+        save(data)
+
+    assert data.metadata.last_modified == "2026-05-16T10:45:00Z"
 
 
 def test_save_after_a_referenced_object_was_removed_raises():

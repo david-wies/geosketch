@@ -472,9 +472,13 @@ def save(data: ProjectData) -> dict[str, Any]:
     Raises
     ------
     ValueError
-        If a value cannot be converted, or if :func:`load` would reject the document.
+        If an object is stored under an ID other than its own, if a value cannot be
+        converted, or if :func:`load` would reject the document.
         The message names the object or the part of the document.
     """
+    for key, obj in data.objects.items():
+        if key != obj.id:
+            raise ValueError(f"object {obj.id!r} is stored under the ID {key!r}")
     now = utc_timestamp()
     metadata = {
         "created": data.metadata.created,
@@ -584,12 +588,14 @@ def _decode_identity(raw: Any, position: str) -> tuple[str, str]:
     return obj_id, type_name
 
 
-def _upgrade_tangent(properties: dict[str, Any]) -> dict[str, Any]:
+def _upgrade_tangent(properties: dict[str, Any], where: str) -> dict[str, Any]:
     """Replace the ``circle_id`` of a pre-1.1 Tangent with ``shape_id`` and ``shape_type``."""
     if "circle_id" not in properties or "shape_id" in properties or "shape_type" in properties:
         return properties
+    # Checked here, because later errors would name ``shape_id``, which is not in the file.
+    circle_id = _decode_text(properties["circle_id"], f"{where}: circle_id")
     upgraded = {key: value for key, value in properties.items() if key != "circle_id"}
-    return upgraded | {"shape_id": properties["circle_id"], "shape_type": "circle"}
+    return upgraded | {"shape_id": circle_id, "shape_type": "circle"}
 
 
 def _decode_object(
@@ -601,7 +607,7 @@ def _decode_object(
     if not isinstance(properties, dict):
         raise _wrong_type(f"{where}: properties", "a JSON object", properties)
     if spec.cls is Tangent:
-        properties = _upgrade_tangent(properties)
+        properties = _upgrade_tangent(properties, where)
     attributes = _decode_fields(raw, spec.top_level, where)
     attributes |= _decode_fields(properties, spec.properties, where)
     try:

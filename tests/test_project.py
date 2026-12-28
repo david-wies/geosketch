@@ -191,6 +191,12 @@ def test_new_project_instance_is_empty_clean_and_untitled(project: Project) -> N
     assert project.next_id("pt") == "pt_001"
 
 
+@pytest.mark.parametrize("name", ["objects", "metadata", "selection"])
+def test_owned_state_cannot_be_replaced_from_outside(project: Project, name: str) -> None:
+    with pytest.raises(AttributeError):
+        setattr(project, name, None)
+
+
 def test_import_project_loads_neither_tkinter_nor_matplotlib() -> None:
     code = (
         "import sys, geometry.project;"

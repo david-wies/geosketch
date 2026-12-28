@@ -2049,6 +2049,45 @@ def test_bulk_import_rolls_back_on_mid_batch_failure():
     assert not graph.is_registered("pt_001")
 
 
+def test_create_object_undo_that_fails_changes_nothing():
+    graph = _FailingUnregisterGraph(fail_id="pt_001")
+    bus = EventBus()
+    counter = _EventCounter()
+    counter.subscribe_all(bus)
+    point = make_point("pt_001", 0.0, 0.0)
+    objects: dict = {}
+    cmd = CreateObjectCommand(objects, graph, bus, point)
+    cmd.do()
+
+    with pytest.raises(RuntimeError, match="induced unregister failure"):
+        cmd.undo()
+
+    assert objects == {"pt_001": point}
+    assert graph.is_registered("pt_001")
+    assert cmd.is_applied
+    assert not counter.deleted
+
+
+def test_bulk_import_undo_that_fails_midway_restores_the_whole_batch():
+    # Undo runs newest-first, so pt_003 is already reversed when pt_002 fails.
+    graph = _FailingUnregisterGraph(fail_id="pt_002")
+    bus = EventBus()
+    counter = _EventCounter()
+    counter.subscribe_all(bus)
+    points = [make_point(f"pt_00{index}", float(index), 0.0) for index in (1, 2, 3)]
+    objects: dict = {}
+    cmd = BulkImportCommand(objects, graph, bus, points)
+    cmd.do()
+
+    with pytest.raises(RuntimeError, match="induced unregister failure"):
+        cmd.undo()
+
+    assert list(objects.values()) == points
+    assert all(graph.is_registered(point.id) for point in points)
+    assert cmd.is_applied
+    assert not counter.deleted
+
+
 def test_bulk_import_do_rollback_is_fault_tolerant():
     # H1: a wrapped create fails mid-batch, triggering the rollback, and a
     # rollback ``undo()`` of an already-applied create ALSO raises. The ORIGINAL
@@ -2373,6 +2412,16 @@ def test_move_point_rejects_a_number_too_large_for_a_float(axis, value):
 
     with pytest.raises(ValueError, match=f"{axis} must be a finite number"):
         MovePointCommand(objects, DependencyGraph(), EventBus(), "pt_001", **kwargs)
+
+
+def test_move_point_names_the_axis_and_point_of_a_number_too_long_to_print():
+    # Python refuses to convert an integer of more than 4,300 digits to text.
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
+
+    with pytest.raises(ValueError, match=r"easting must be a finite number; got inf .*'pt_001'"):
+        MovePointCommand(
+            objects, DependencyGraph(), EventBus(), "pt_001", easting=10**5000, northing=0.0
+        )
 
 
 @pytest.mark.parametrize("easting", [1e200, np.float64(1e200)], ids=["float", "numpy"])

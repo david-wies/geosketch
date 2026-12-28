@@ -45,7 +45,7 @@ ______________________________________________________________________
 
 ## 2. Object Identity & ID Prefixes
 
-The `IDFactory` in `geometry/utils/id_factory.py` is correct as-is. The full prefix table:
+The `IDFactory` in `geometry/utils/id_factory.py` creates these IDs, with at most 18 digits. The full prefix table:
 
 | Object type | ID prefix | Example |
 | -- | -- | -- |
@@ -381,7 +381,7 @@ No changes. All existing functions are correct. New callers that handle `elevati
 
 ### 4.3 `geometry/utils/id_factory.py`
 
-The new prefixes (`ba`, `cy`, `so`) work automatically. The module also provides `parse_id(raw) -> tuple[str, int]`, which `reseed()` and the serializer use.
+The new prefixes (`ba`, `cy`, `so`) work automatically. The module also provides `parse_id(raw) -> tuple[str, int]`, which `reseed()` and the serializer use. It rejects an ID with more than 18 digits.
 
 ### 4.4 `geometry/utils/events.py`
 
@@ -986,7 +986,7 @@ class CreateObjectCommand:
     """Create any single GeoObject.
 
     do():  insert into objects, register in graph, fire object_created.
-    undo(): remove from objects, unregister, fire object_deleted([obj_id]).
+    undo(): unregister, remove from objects, fire object_deleted([obj_id]).
     """
     def __init__(
         self,
@@ -1448,8 +1448,9 @@ def save(data: ProjectData) -> dict[str, Any]:
     with data.
 
     The document is passed through load() before it is returned. Raises
-    ValueError, naming the object, if a value cannot be converted or load()
-    would reject the document; data is then unchanged.
+    ValueError, naming the object, if an object is stored under an ID other than
+    its own, a value cannot be converted or load() would reject the document;
+    data is then unchanged.
     """
 
 def load(raw: dict[str, Any]) -> ProjectData:
@@ -2089,7 +2090,7 @@ Implement in this order; each phase depends only on phases before it.
 
 - [ ] `geometry/utils/constants.py` — add `EPS_ALTITUDE`, `EPS_VOLUME`
 - [ ] `geometry/utils/angles.py` — already complete; no changes
-- [ ] `geometry/utils/id_factory.py` — already complete; no changes
+- [ ] `geometry/utils/id_factory.py` — add `parse_id` and the 18-digit limit (§4.3)
 - [ ] `geometry/utils/events.py` — already complete; no changes
 
 ### Phase 2 — Models

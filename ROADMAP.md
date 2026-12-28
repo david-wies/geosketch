@@ -92,7 +92,7 @@ Closes the 2D scope of epics #4 and #5.
 | 5 | #30 Polygon, #31 Ray, #32 Vector, #33 Circle | L, M, M, S | Independent of each other |
 | 5 | #34 Tangent | M | Circle only; Ball mode moves to M5 |
 | 6 | #35 Point import, #36 Polygon import | M each |  |
-| any | #127 Command and ID safeguards | S | Not urgent: no current code path runs into them |
+| any | #127 Command and ID safeguards | S | Not urgent: ordinary use does not run into them |
 
 Closes the 2D scope of epics #6 and #7.
 
