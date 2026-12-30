@@ -1895,7 +1895,7 @@ def _solid_layer_rings(
         raise ValueError(
             f"Solid {solid.id!r}: point ID {exc.args[0]!r} is not present in points"
         ) from exc
-    if not all(np.all(np.isfinite(ring)) for ring in rings):
+    if not all(np.all(np.isfinite(np.asarray(ring))) for ring in rings):
         raise ValueError(f"Solid {solid.id!r}: layer vertices contain nan or ±inf")
     return rings
 

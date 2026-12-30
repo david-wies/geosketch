@@ -31,11 +31,12 @@ pointer to the old instance.
 
 Two restore strategies coexist, chosen per command:
 
-* **Deepcopy snapshots** — the three *editing* commands
+* **Before and after copies** — the three *editing* commands
   (:class:`ModifyObjectCommand`, :class:`MovePointCommand`,
   :class:`ModifyPolygonVerticesCommand`) take :func:`copy.deepcopy` snapshots of
-  the affected objects before and after the edit and restore those snapshots
-  verbatim, which is simpler and more robust than computing field-level diffs.
+  the affected objects before the edit and build separate copies with the new
+  state. Do and undo install one or the other verbatim, which is simpler and more
+  robust than computing field-level diffs.
 * **Live-instance swap** — :class:`CreateObjectCommand` reuses the single live
   instance it was handed, and :class:`CascadeDeleteCommand` stores live
   references to the instances it removes. No deepcopy is needed because a
@@ -45,19 +46,18 @@ Two restore strategies coexist, chosen per command:
 
 Collaborators, not a Project
 ----------------------------
-``geometry/project.py`` is still an empty stub, so there is no ``Project`` class
-to own the store. Each command is instead constructed with the three live
-collaborators it needs:
+:class:`~geometry.project.Project` owns the object store and pushes commands
+into a :class:`CommandHistory`. Each command is nevertheless constructed with
+the three live collaborators it needs, so ``services/`` never imports
+``project.py``:
 
 * ``objects`` — the ``dict[str, GeoObject]`` object store (ID -> object);
 * ``graph`` — the :class:`~geometry.services.dep_graph.DependencyGraph` that
   tracks reference edges for cascade delete and dependent recompute;
 * ``bus`` — the :class:`~geometry.utils.events.EventBus` that notifies the UI.
 
-A future ``Project`` will own all three and push commands into a
-:class:`CommandHistory`; until then the command layer stands alone and the tests
-wire the collaborators directly. This module imports only models, services, and
-utils — never ``tkinter`` or ``matplotlib``.
+This module imports only models, services, and utils — never ``tkinter`` or
+``matplotlib``.
 
 Recompute on geometry change
 ----------------------------
@@ -75,6 +75,7 @@ import logging
 import math
 from collections import deque
 from collections.abc import Collection, Mapping, Sequence
+from numbers import Real
 from typing import Any, Protocol, runtime_checkable
 
 from geometry.models import GeoObject
@@ -149,34 +150,57 @@ def _require(objects: dict[str, GeoObject], obj_id: str, cmd_name: str) -> GeoOb
         raise KeyError(f"{cmd_name}: no object with id {obj_id!r} in the store") from exc
 
 
+def _is_real_number(value: Any) -> bool:
+    """Tell whether ``value`` is a number that a project file can hold.
+
+    ``bool`` is a subclass of ``int`` but is saved as a flag. ``Decimal`` and NumPy
+    arrays are not real numbers in this sense, although ``math.isfinite`` takes them.
+    """
+    return isinstance(value, Real) and not isinstance(value, bool)
+
+
+def _to_float(value: Any) -> float:
+    """Convert a real number to ``float``, or to infinity if it is too large for one.
+
+    ``float`` raises ``OverflowError`` for such a number. Infinity fails the checks for
+    a finite value instead, so the caller gets their ``ValueError``.
+    """
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
 def _require_finite_move(
     point_id: str, easting: float, northing: float, altitude: float | None
 ) -> None:
-    """Reject a non-finite requested coordinate for :class:`MovePointCommand`.
+    """Reject a coordinate that is not a finite number for :class:`MovePointCommand`.
 
     :meth:`MovePointCommand.do` installs the moved point via a deep copy plus
     attribute writes, which bypasses ``Point.__post_init__`` and therefore its
     finiteness check — so a NaN/inf easting/northing/altitude would silently
-    install a corrupt Point. This mirrors the model-level guard (and is
-    symmetric with :class:`ModifyObjectCommand`'s envelope guards), raising
-    before any snapshot or mutation. ``altitude`` of ``None`` means "leave the
-    existing altitude untouched" and is skipped.
+    install a corrupt Point. This mirrors the model-level guard, which
+    :class:`ModifyObjectCommand` gets by building its edited copy with the model's
+    constructor, and raises before any snapshot or mutation. ``altitude`` of
+    ``None`` means "leave the existing altitude untouched" and is skipped.
 
     Raises
     ------
     ValueError
-        If any supplied coordinate is not finite. The message names the
+        If any supplied coordinate is not a finite real number. The message names the
         offending axis and the point id.
     """
-    for axis_name, axis_value in (
-        ("easting", easting),
-        ("northing", northing),
-        ("altitude", altitude),
-    ):
-        if axis_value is not None and not math.isfinite(axis_value):
+    requested = {"easting": easting, "northing": northing}
+    if altitude is not None:
+        requested["altitude"] = altitude
+    for axis_name, axis_value in requested.items():
+        # The message shows the converted value, because Python refuses to print an
+        # integer of more than 4,300 digits.
+        shown = _to_float(axis_value) if _is_real_number(axis_value) else axis_value
+        if not _is_real_number(axis_value) or not math.isfinite(shown):
             raise ValueError(
-                f"MovePointCommand: {axis_name} must be finite; got "
-                f"{axis_value!r} (point {point_id!r})"
+                f"MovePointCommand: {axis_name} must be a finite number; got "
+                f"{shown!r} (point {point_id!r})"
             )
 
 
@@ -266,19 +290,23 @@ def independent_copy(
 def _install(
     objects: dict[str, GeoObject],
     graph: DependencyGraph,
-    bus: EventBus,
     snapshot: Mapping[str, GeoObject],
 ) -> None:
-    """Write ``snapshot`` into the store, then fire :data:`OBJECT_MODIFIED` per object.
+    """Write ``snapshot`` into the store and register its graph edges again.
 
-    Every object's graph edges are registered again, which changes nothing for one
-    whose references are the same. Events follow the snapshot's own order and
-    start only once the whole snapshot is in the store, so a handler never sees a
-    half-applied change.
+    Registering changes nothing for an object whose references are the same.
     """
     for obj in snapshot.values():
         graph.add(obj)
     objects.update(snapshot)
+
+
+def _fire_modified(bus: EventBus, snapshot: Mapping[str, GeoObject]) -> None:
+    """Fire :data:`OBJECT_MODIFIED` per object, in the snapshot's own order.
+
+    Call it only once the whole snapshot is in the store, so a handler never sees
+    a half-applied change.
+    """
     for oid in snapshot:
         bus.fire(OBJECT_MODIFIED, obj_id=oid)
 
@@ -298,8 +326,9 @@ MAX_HISTORY = 100
 #: any change whose key is in this set and steers callers to the create/delete or
 #: vertex commands, which keep the graph in sync. The set is the union of every
 #: reference field consumed by :func:`geometry.services.dep_graph.deps_for_type`
-#: (all ten types); keep it in lockstep with that function if a new reference
-#: field is ever added.
+#: (all ten types), plus ``shape_type``, which states the type that ``shape_id``
+#: refers to and must not change without it. Keep it in lockstep with that function
+#: if a new reference field is ever added.
 REFERENCE_FIELDS = frozenset(
     {
         "parent_ids",  # Point
@@ -311,10 +340,51 @@ REFERENCE_FIELDS = frozenset(
         "center_id",  # Circle, Ball
         "base_center_id",  # Cylinder
         "shape_id",  # Tangent
+        "shape_type",  # Tangent
         "point_id",  # Tangent
         "layers",  # Solid
     }
 )
+
+
+#: Editable fields whose value types the models do not check.
+_TEXT_FIELDS = frozenset({"name", "color", "line_color", "fill_color"})
+_NUMBER_FIELDS = frozenset(
+    {
+        "alpha",
+        "direction",
+        "elevation",
+        "length",
+        "radius",
+        "height",
+        "axis_azimuth",
+        "axis_elevation",
+    }
+)
+
+
+def _require_field_types(changes: Mapping[str, Any], obj_id: str) -> None:
+    """Reject a new value whose type the models would accept but a file cannot hold.
+
+    Raises
+    ------
+    ValueError
+        If a name or color is not a string, ``visibility`` is not a ``bool``, or a
+        numeric field is not a real number.
+    """
+    for key, value in changes.items():
+        if key in _TEXT_FIELDS:
+            valid, label = isinstance(value, str), "a string"
+        elif key in _NUMBER_FIELDS:
+            valid, label = _is_real_number(value), "a real number"
+        elif key == "visibility":
+            valid, label = isinstance(value, bool), "a bool"
+        else:
+            continue
+        if not valid:
+            raise ValueError(
+                f"ModifyObjectCommand: {key} must be {label}; got {value!r} (object {obj_id!r})"
+            )
 
 
 #: Point coordinates. :class:`ModifyObjectCommand` rejects them because it neither
@@ -327,16 +397,16 @@ _COORDINATE_FIELDS = frozenset({"easting", "northing", "altitude"})
 class Command(Protocol):
     """Structural protocol for an undoable mutation.
 
-    Any object exposing a ``description`` string plus :meth:`do` and
-    :meth:`undo` methods satisfies this protocol; :class:`CommandHistory` relies
-    only on these three members and never on a concrete base class, so command
-    classes need not inherit from anything. ``@runtime_checkable`` lets tests
+    Any object exposing a ``description`` string, an ``is_applied`` flag and
+    :meth:`do` and :meth:`undo` methods satisfies this protocol;
+    :class:`CommandHistory` relies only on these members and never on a concrete
+    base class, so command classes need not inherit from anything. ``@runtime_checkable`` lets tests
     assert ``isinstance(cmd, Command)`` structurally.
 
     Caveat: ``@runtime_checkable`` only checks **member presence**. An
     ``isinstance(cmd, Command)`` test passes as long as the object has
-    ``description``, ``do`` and ``undo`` attributes — it does *not* verify their
-    signatures, that ``do``/``undo`` are callable with no required arguments, or
+    ``description``, ``is_applied``, ``do`` and ``undo`` attributes — it does
+    *not* verify their signatures, that ``do``/``undo`` are callable with no required arguments, or
     that ``description`` is actually a ``str``. Treat a passing check as "looks
     structurally command-shaped", not as a full contract guarantee.
 
@@ -344,17 +414,26 @@ class Command(Protocol):
     the most recent :meth:`do`, so that an arbitrary ``do``/``undo``/``do`` …
     sequence is always consistent with the object store.
 
+    Both methods first complete the whole store and graph change, then update
+    :attr:`is_applied`, and only then fire events. An event handler can raise, and
+    :class:`CommandHistory` reads the flag to tell that from a failed change. A
+    change that fails must be rolled back and leave the flag as it was.
+
     Fields
     ------
     description : str
         Short human-readable label for the command (e.g. shown in an Edit menu
         "Undo <description>" item).
+    is_applied : bool
+        Whether the command's change is in the store. False until the first
+        :meth:`do`.
     """
 
     description: str
+    is_applied: bool
 
     def do(self) -> None:
-        """Apply the mutation to the object store, graph, and event bus."""
+        """Apply the mutation to the object store and graph, then fire events."""
 
     def undo(self) -> None:
         """Reverse the mutation applied by the most recent :meth:`do`."""
@@ -383,27 +462,22 @@ class CommandHistory:
     bus. Event-agnostic tests can simply pass a fresh ``EventBus()`` with no
     subscribers, which makes every ``fire`` a no-op.
 
-    .. _history-retry-caveat:
+    Exceptions
+    ----------
+    A command raises either because its change failed, and was rolled back, or
+    because an event handler raised after the change (:meth:`EventBus.fire`
+    propagates). :attr:`Command.is_applied` tells the two apart, and the stacks
+    follow it:
 
-    Retry recoverability vs. event fan-out
-    --------------------------------------
-    Both :meth:`undo` and :meth:`redo` *peek* the top command and apply its
-    reversing/applying side **before** either stack is mutated, so if that call
-    raises (e.g. a bus handler throws — :meth:`EventBus.fire` propagates — or a
-    partial mutation fails) the command stays on its originating stack,
-    :data:`HISTORY_CHANGED` never fires for the aborted transition, and the
-    caller can retry.
+    * **Failed change** — the command stays where it was, no
+      :data:`HISTORY_CHANGED` fires, and the caller can retry.
+    * **Failed handler** — the store has changed, so the command moves as usual
+      and :data:`HISTORY_CHANGED` fires. The change stays undoable and an undo
+      stays redoable.
 
-    Recoverability is scoped to the store/graph mutation, not the event fan-out.
-    Each command's own do/undo restores the object store and dependency graph to
-    a consistent state when its mutation phase fails, and leaving the command on
-    its stack lets the caller retry it. The **event fan-out phase is outside that
-    atomic region**: a command that notifies several subscribers (or whose
-    mutation succeeds but a later :meth:`EventBus.fire` raises) may already have
-    delivered events to some subscribers before the failure, and a retry re-fires
-    the whole set — so already-notified subscribers can receive the same event
-    twice. The store/graph stay consistent across a retry; subscriber-visible
-    event delivery is not guaranteed exactly-once.
+    The exception propagates in both cases. After a failed handler, the command's
+    remaining events are not delivered. If a :data:`HISTORY_CHANGED` handler then
+    raises too, its exception propagates with the first one as ``__context__``.
 
     Fields
     ------
@@ -427,8 +501,14 @@ class CommandHistory:
         bus.subscribe(PROJECT_LOADED, self._on_project_loaded)
 
     def _on_project_loaded(self) -> None:
-        """Clear all history when a new project is loaded (bus handler)."""
-        self.clear()
+        """Clear all history when a new project is loaded (bus handler).
+
+        Does nothing if :class:`~geometry.project.Project` has already cleared it, so
+        a :data:`HISTORY_CHANGED` handler that raises cannot do so a second time and
+        keep :data:`PROJECT_LOADED` from the listeners after this one.
+        """
+        if self.can_undo or self.can_redo:
+            self.clear()
 
     def _fire_history_changed(self) -> None:
         """Publish :data:`HISTORY_CHANGED` with the current undo/redo flags."""
@@ -447,30 +527,38 @@ class CommandHistory:
     def push(self, cmd: Command) -> None:
         """Apply ``cmd`` and record it as the newest undoable command.
 
-        Calls ``cmd.do()`` first so a command that raises mid-apply never enters
-        the history (the buffers stay consistent with the store). On success the
-        command is appended to the undo buffer and the redo stack is cleared —
-        taking a new action invalidates any previously undone branch.
+        A command whose change fails never enters the history. Otherwise it is
+        appended to the undo buffer and the redo stack is cleared, because a new
+        action invalidates any previously undone branch. This also happens when an
+        event handler raises; see the class docstring.
 
         Parameters
         ----------
         cmd : Command
             The command to apply and record.
+
+        Raises
+        ------
+        ValueError
+            If ``cmd`` is already applied. Applying it again would overwrite the
+            state that its undo restores.
         """
-        cmd.do()
-        self._undo.append(cmd)
-        self._redo.clear()
-        self._fire_history_changed()
+        if cmd.is_applied:
+            raise ValueError(f"CommandHistory.push: {cmd.description!r} is already applied")
+        try:
+            cmd.do()
+        finally:
+            if cmd.is_applied:
+                self._undo.append(cmd)
+                self._redo.clear()
+                self._fire_history_changed()
 
     def undo(self) -> Command | None:
         """Reverse the newest command and move it to the redo stack.
 
-        The top command is *peeked* and :meth:`Command.undo` is applied before
-        either stack is mutated; a raising ``undo`` leaves the command on the
-        undo stack with no :data:`HISTORY_CHANGED`, so it can be retried. See
-        the class docstring's :ref:`retry recoverability caveat
-        <history-retry-caveat>` for the full store/graph-vs-event-fan-out
-        contract that governs that retry.
+        A command whose reversal fails stays on the undo stack and can be
+        retried. One whose event handler raises moves to the redo stack; see the
+        class docstring.
 
         Returns
         -------
@@ -480,22 +568,22 @@ class CommandHistory:
         """
         if not self._undo:
             return None
-        cmd = self._undo[-1]  # peek; stacks untouched if undo() raises
-        cmd.undo()
-        self._undo.pop()
-        self._redo.append(cmd)
-        self._fire_history_changed()
+        cmd = self._undo[-1]  # peek; it stays there if the reversal fails
+        try:
+            cmd.undo()
+        finally:
+            if not cmd.is_applied:
+                self._undo.pop()
+                self._redo.append(cmd)
+                self._fire_history_changed()
         return cmd
 
     def redo(self) -> Command | None:
         """Re-apply the most recently undone command.
 
-        The top command is *peeked* and :meth:`Command.do` is applied before
-        either stack is mutated; a raising ``do`` leaves the command on the redo
-        stack with no :data:`HISTORY_CHANGED`, so it can be retried. See the
-        class docstring's :ref:`retry recoverability caveat
-        <history-retry-caveat>` for the full store/graph-vs-event-fan-out
-        contract that governs that retry.
+        A command whose change fails stays on the redo stack and can be retried.
+        One whose event handler raises moves to the undo stack; see the class
+        docstring.
 
         Returns
         -------
@@ -505,18 +593,22 @@ class CommandHistory:
         """
         if not self._redo:
             return None
-        cmd = self._redo[-1]  # peek; stacks untouched if do() raises
-        cmd.do()
-        self._redo.pop()
-        self._undo.append(cmd)
-        self._fire_history_changed()
+        cmd = self._redo[-1]  # peek; it stays there if the change fails
+        try:
+            cmd.do()
+        finally:
+            if cmd.is_applied:
+                self._redo.pop()
+                self._undo.append(cmd)
+                self._fire_history_changed()
         return cmd
 
     def clear(self) -> None:
         """Empty both the undo buffer and the redo stack.
 
-        Fires :data:`HISTORY_CHANGED` so listeners disable their controls. Used
-        directly and as the :data:`PROJECT_LOADED` handler.
+        Fires :data:`HISTORY_CHANGED` so listeners disable their controls. Called by
+        :class:`~geometry.project.Project` when it replaces its contents, and by the
+        :data:`PROJECT_LOADED` handler if there is still something to clear.
         """
         self._undo.clear()
         self._redo.clear()
@@ -545,8 +637,8 @@ class CreateObjectCommand:
 
     :meth:`do` adds ``obj`` to the store and registers its dependency edges via
     :meth:`DependencyGraph.add` (which derives the edge set from ``obj.type``),
-    then fires :data:`OBJECT_CREATED`. :meth:`undo` removes the object and
-    unregisters it, firing :data:`OBJECT_DELETED`. Because references are ID
+    then fires :data:`OBJECT_CREATED`. :meth:`undo` unregisters the object and
+    removes it, firing :data:`OBJECT_DELETED`. Because references are ID
     strings, re-inserting the same instance on redo restores every referrer
     automatically.
 
@@ -561,6 +653,8 @@ class CreateObjectCommand:
     ------
     description : str
         ``"Create <type> '<name>'"``, captured from ``obj`` at construction.
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _graph : DependencyGraph
@@ -582,6 +676,7 @@ class CreateObjectCommand:
         self._graph = graph
         self._bus = bus
         self._obj = obj
+        self.is_applied = False
         self.description = f"Create {obj.type} '{obj.name}'"
 
     def do(self) -> None:
@@ -605,10 +700,11 @@ class CreateObjectCommand:
             )
             del self._objects[self._obj.id]
             raise
+        self.is_applied = True
         self._bus.fire(OBJECT_CREATED, obj_id=self._obj.id)
 
     def undo(self) -> None:
-        """Remove the object, unregister it, fire :data:`OBJECT_DELETED`.
+        """Unregister the object, remove it, fire :data:`OBJECT_DELETED`.
 
         Guards the store removal: if the object was already removed out-of-band
         (so ``self._obj.id`` is absent from the store) the store removal is a
@@ -620,7 +716,7 @@ class CreateObjectCommand:
         edge for an object the store no longer holds). No :data:`OBJECT_DELETED`
         fires in that branch — nothing was removed from the store — so it returns
         immediately after the idempotent unregister. On the normal path the
-        object is removed, unregistered, and the delete event fired.
+        object is unregistered, removed, and the delete event fired.
         """
         if self._obj.id not in self._objects:
             _logger.warning(
@@ -630,9 +726,13 @@ class CreateObjectCommand:
                 self._obj.id,
             )
             self._graph.unregister(self._obj.id)
+            self.is_applied = False
             return
-        del self._objects[self._obj.id]
+        # Unregister first: it checks its edges before changing anything, so if that
+        # check raises, both the graph and the store are as they were.
         self._graph.unregister(self._obj.id)
+        del self._objects[self._obj.id]
+        self.is_applied = False
         self._bus.fire(OBJECT_DELETED, obj_ids=[self._obj.id])
 
 
@@ -670,6 +770,8 @@ class CascadeDeleteCommand:
         ``"Delete <type> '<name>'"`` for the root, captured at construction
         (the root is gone from the store after :meth:`do`, so the label cannot
         be derived lazily).
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _graph : DependencyGraph
@@ -694,6 +796,7 @@ class CascadeDeleteCommand:
         self._graph = graph
         self._bus = bus
         self._root_id = root_id
+        self.is_applied = False
         root = _require(objects, root_id, "CascadeDeleteCommand")
         self.description = f"Delete {root.type} '{root.name}'"
         self._snapshot: dict[str, GeoObject] = {}
@@ -708,8 +811,9 @@ class CascadeDeleteCommand:
         """
         closure = self._graph.dependents_of(self._root_id) | {self._root_id}
         # Store the live instances directly: they are not mutated while deleted,
-        # so their original IDs/state are preserved for a faithful undo.
-        self._snapshot = {oid: self._objects[oid] for oid in closure if oid in self._objects}
+        # so their original IDs/state are preserved for a faithful undo. Store
+        # order keeps the result independent of set iteration order.
+        self._snapshot = {oid: obj for oid, obj in self._objects.items() if oid in closure}
         store_removed: list[GeoObject] = []
         try:
             for oid, obj in self._snapshot.items():
@@ -723,6 +827,7 @@ class CascadeDeleteCommand:
             # re-raises today, but pinning the fire to ``else`` keeps it
             # structurally unreachable after a rollback even if that method is
             # ever changed to recover instead of propagate.
+            self.is_applied = True
             self._bus.fire(OBJECT_DELETED, obj_ids=list(self._snapshot))
 
     def _rollback_failed_do(
@@ -793,7 +898,9 @@ class CascadeDeleteCommand:
 
         Restoration is atomic and mirrors the hardened :meth:`do` rollback: each
         snapshot object is re-inserted into the store and re-registered in the
-        graph in turn, firing :data:`OBJECT_CREATED` per object. If any step
+        graph in turn. :data:`OBJECT_CREATED` then fires per object, once all of
+        them are back, so a handler can follow any reference; a handler that
+        raises leaves the objects restored. If any restore step
         raises mid-restore, the partial restore is rolled back — the store
         entries re-inserted so far are removed and their graph edges unregistered
         (idempotently, at ``strict=False``).
@@ -806,9 +913,10 @@ class CascadeDeleteCommand:
         chained (via ``raise ... from``) to the original mid-restore exception.
         This prevents the store and graph drifting into silent disagreement when
         cleanup partially fails. When every rollback step succeeds the ORIGINAL
-        exception is re-raised unchanged. Mirroring :meth:`do`, ``_snapshot`` is
-        cleared on any restore failure so a later :meth:`undo`/redo never
-        re-applies this failed restore against a now-inconsistent store.
+        exception is re-raised unchanged. ``_snapshot`` is kept, because it holds the
+        only copies of the deleted objects: the command stays on the undo stack and
+        a retry restores them. The restored objects go to the end of the store, in
+        their earlier relative order.
         """
         restored: list[GeoObject] = []
         try:
@@ -816,7 +924,6 @@ class CascadeDeleteCommand:
                 self._objects[obj.id] = obj
                 restored.append(obj)  # record before the graph call can raise
                 self._graph.add(obj)
-                self._bus.fire(OBJECT_CREATED, obj_id=obj.id)
         except Exception as original_exc:  # pylint: disable=broad-exception-caught
             _logger.exception(
                 "CascadeDeleteCommand.undo: failed mid-restore for root %r after "
@@ -839,8 +946,6 @@ class CascadeDeleteCommand:
                         obj.id,
                     )
                     rollback_failures.append((obj.id, rollback_exc))
-            # Mirror do()'s contract: clear the snapshot on any restore failure.
-            self._snapshot = {}
             if rollback_failures:
                 failed_ids = [oid for oid, _ in rollback_failures]
                 raise RuntimeError(
@@ -851,6 +956,9 @@ class CascadeDeleteCommand:
                     f"({rollback_failures[0][1]!r}); store and graph may disagree"
                 ) from original_exc
             raise
+        self.is_applied = False
+        for oid in self._snapshot:
+            self._bus.fire(OBJECT_CREATED, obj_id=oid)
 
 
 class ModifyObjectCommand:
@@ -864,21 +972,24 @@ class ModifyObjectCommand:
 
     :meth:`do` swaps in an ``after`` copy with the requested changes applied;
     :meth:`undo` swaps the original ``before`` copy back. Both fire
-    :data:`OBJECT_MODIFIED`. Changes are applied with :func:`setattr` on a
-    deep copy, so the read-only ``id``/``type`` guard is respected and the
-    original instance is never mutated in place.
+    :data:`OBJECT_MODIFIED`. The changed copy is built by the model's own
+    constructor, so every model check runs on the new values and the original
+    instance is never mutated in place.
 
     Rejected changes
     ----------------
     The constructor rejects (with :class:`ValueError`, before any mutation) any
     change to: an unknown field; the immutable identity fields ``id``/``type``;
-    a Point coordinate, which must go through :class:`MovePointCommand`; or any
-    reference field in :data:`REFERENCE_FIELDS` — those alter the dependency
-    graph, which this command does not touch, so they must go through the
-    create/delete or :class:`ModifyPolygonVerticesCommand` paths. Because the
-    deep-copy + :func:`setattr` path bypasses the model ``__post_init__``, the
-    constructor also re-validates ``alpha`` (real number in ``[0.0, 1.0]``) and
-    ``visibility`` (a ``bool``) so a corrupt envelope value cannot be installed.
+    a Point coordinate, which must go through :class:`MovePointCommand`; a Polygon's
+    ``is_convex``, which is derived from its vertices; or any reference field in
+    :data:`REFERENCE_FIELDS` — those alter the dependency graph, which this command
+    does not touch, so they must go through the create/delete or
+    :class:`ModifyPolygonVerticesCommand` paths.
+
+    The constructor also makes the type checks that the models leave out: names and
+    colors must be strings, ``visibility`` must be a ``bool``, and numeric fields must
+    be real numbers, which are stored as ``float``. Any other value that the model
+    rejects raises the model's own exception.
 
     Direction convention caveat
     ---------------------------
@@ -896,6 +1007,8 @@ class ModifyObjectCommand:
     ------
     description : str
         ``"Modify <type> '<name>'"`` derived from the pre-edit object.
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _obj_id : str
@@ -905,7 +1018,7 @@ class ModifyObjectCommand:
     _before : GeoObject
         Deep copy of the object as it was before the edit.
     _after : GeoObject
-        Deep copy of the object with ``changes`` applied.
+        Copy of the object with ``changes`` applied.
     """
 
     def __init__(
@@ -918,19 +1031,16 @@ class ModifyObjectCommand:
     ) -> None:
         # ``graph`` is accepted but unused: an envelope/property edit changes no
         # references, so the dependency graph never needs updating. Keeping it in
-        # the signature lets the (future) Project construct every command the
-        # same way.
+        # the signature lets a caller construct every command the same way.
         del graph
         self._objects = objects
         self._obj_id = obj_id
         self._bus = bus
         before = copy.deepcopy(_require(objects, obj_id, "ModifyObjectCommand"))
-        after = copy.deepcopy(before)
-        # Validate every key against the model's declared fields before any
-        # setattr, so a typo (e.g. ``"colour"``) raises rather than silently
-        # creating a stray attribute that no renderer reads. The models are
+        # Validate every key against the model's declared fields, so a typo
+        # (e.g. ``"colour"``) raises an error that names the object. The models are
         # dataclasses, so ``dataclasses.fields`` is the authoritative field set.
-        valid_fields = {f.name for f in dataclasses.fields(after)}
+        valid_fields = {f.name for f in dataclasses.fields(before)}
         for key in changes:
             if key not in valid_fields:
                 raise ValueError(
@@ -938,10 +1048,8 @@ class ModifyObjectCommand:
                     f"{before.type!r} (object {obj_id!r})"
                 )
         # ``id`` and ``type`` are identity, not editable state: ``type`` is
-        # read-only post-construction (the setattr below would raise) and
-        # changing ``id`` would orphan every ID-string referrer. Reject both up
-        # front with a clear message rather than letting ``type`` surface a raw
-        # AttributeError or ``id`` silently break references.
+        # fixed by the model class and changing ``id`` would orphan every
+        # ID-string referrer. Reject both up front with a clear message.
         for identity_field in ("id", "type"):
             if identity_field in changes:
                 raise ValueError(
@@ -973,44 +1081,32 @@ class ModifyObjectCommand:
                 f"{offending_coords} (object {obj_id!r}); use MovePointCommand, "
                 f"which also recomputes the dependents."
             )
-        # Envelope value guards. ``ModifyObjectCommand`` applies changes with
-        # ``setattr`` on a deep copy, which does NOT re-run the model's
-        # ``__post_init__`` — so the model-level alpha/visibility checks in
-        # ``GeoObject.__post_init__`` (alpha) are bypassed here, and visibility
-        # is not validated at the model level at all. Re-validate the two
-        # envelope fields whose corruption would silently break rendering before
-        # any mutation, so a bad value is rejected rather than installed.
-        if "alpha" in changes:
-            alpha = changes["alpha"]
-            if isinstance(alpha, bool) or not isinstance(alpha, (int, float)):
-                raise ValueError(
-                    f"ModifyObjectCommand: alpha must be a real number in "
-                    f"[0.0, 1.0]; got {alpha!r} (object {obj_id!r})"
-                )
-            if not 0.0 <= float(alpha) <= 1.0:
-                raise ValueError(
-                    f"ModifyObjectCommand: alpha must be in [0.0, 1.0]; got "
-                    f"{alpha!r} (object {obj_id!r})"
-                )
-        if "visibility" in changes and not isinstance(changes["visibility"], bool):
+        if "is_convex" in changes:
             raise ValueError(
-                f"ModifyObjectCommand: visibility must be a bool; got "
-                f"{changes['visibility']!r} (object {obj_id!r})"
+                f"ModifyObjectCommand: cannot change is_convex (object {obj_id!r}); it is "
+                f"derived from the vertices. Use ModifyPolygonVerticesCommand."
             )
-        for key, value in changes.items():
-            setattr(after, key, value)
+        _require_field_types(changes, obj_id)
+        # The file holds float64 values, so the model must check the same values.
+        changes = {
+            key: _to_float(value) if key in _NUMBER_FIELDS else value
+            for key, value in changes.items()
+        }
         self._before = before
-        self._after = after
+        self._after = dataclasses.replace(before, **changes)
         self.description = f"Modify {before.type} '{before.name}'"
+        self.is_applied = False
 
     def do(self) -> None:
         """Install the edited copy and fire :data:`OBJECT_MODIFIED`."""
         self._objects[self._obj_id] = self._after
+        self.is_applied = True
         self._bus.fire(OBJECT_MODIFIED, obj_id=self._obj_id)
 
     def undo(self) -> None:
         """Restore the pre-edit copy and fire :data:`OBJECT_MODIFIED`."""
         self._objects[self._obj_id] = self._before
+        self.is_applied = False
         self._bus.fire(OBJECT_MODIFIED, obj_id=self._obj_id)
 
 
@@ -1054,6 +1150,8 @@ class MovePointCommand:
     ------
     description : str
         ``"Move <name>"`` for the moved point.
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _graph : DependencyGraph
@@ -1100,13 +1198,16 @@ class MovePointCommand:
         # ``_require_finite_move``): the deep-copy + attribute-write install path
         # in ``do`` bypasses ``Point.__post_init__``'s finiteness check.
         _require_finite_move(point_id, easting, northing, altitude)
+        # The dependents are recomputed from these values, and arithmetic on NumPy
+        # scalars such as ``uint32`` or ``float32`` wraps around or loses precision.
+        easting, northing = float(easting), float(northing)
         self.description = f"Move {point.name}"
 
         moved_point = copy.deepcopy(point)
         moved_point.easting = easting
         moved_point.northing = northing
         if altitude is not None:
-            moved_point.altitude = altitude
+            moved_point.altitude = float(altitude)
         action = f"move point {point_id!r}"
         result = recompute_dependents(moved_point, objects, graph, action)
         detached = set(result.lost)
@@ -1118,14 +1219,19 @@ class MovePointCommand:
         # Point first so the UI updates the marker before its dependents.
         self._after: dict[str, GeoObject] = {point_id: moved_point, **result.updated}
         self._before = {oid: copy.deepcopy(objects[oid]) for oid in self._after}
+        self.is_applied = False
 
     def do(self) -> None:
         """Install the moved point and recomputed dependents; fire per object."""
-        _install(self._objects, self._graph, self._bus, self._after)
+        _install(self._objects, self._graph, self._after)
+        self.is_applied = True
+        _fire_modified(self._bus, self._after)
 
     def undo(self) -> None:
         """Restore the pre-move point and dependents; fire per object."""
-        _install(self._objects, self._graph, self._bus, self._before)
+        _install(self._objects, self._graph, self._before)
+        self.is_applied = False
+        _fire_modified(self._bus, self._before)
 
 
 class ModifyPolygonVerticesCommand:
@@ -1171,6 +1277,8 @@ class ModifyPolygonVerticesCommand:
     ------
     description : str
         ``"Edit vertices of '<name>'"``.
+    is_applied : bool
+        See :class:`Command`.
     _objects : dict[str, GeoObject]
         The object store this command mutates.
     _graph : DependencyGraph
@@ -1248,15 +1356,20 @@ class ModifyPolygonVerticesCommand:
         _require_detach(result.lost, graph, action, detach=detach)
         self._after: dict[str, GeoObject] = {polygon_id: after, **result.updated}
         self._before = {oid: copy.deepcopy(objects[oid]) for oid in self._after}
+        self.is_applied = False
         self.description = f"Edit vertices of '{polygon.name}'"
 
     def do(self) -> None:
         """Install the polygon and its dependents, re-register edges, fire per object."""
-        _install(self._objects, self._graph, self._bus, self._after)
+        _install(self._objects, self._graph, self._after)
+        self.is_applied = True
+        _fire_modified(self._bus, self._after)
 
     def undo(self) -> None:
         """Restore the polygon and its dependents, re-register edges, fire per object."""
-        _install(self._objects, self._graph, self._bus, self._before)
+        _install(self._objects, self._graph, self._before)
+        self.is_applied = False
+        _fire_modified(self._bus, self._before)
 
 
 class BulkImportCommand:
@@ -1269,6 +1382,10 @@ class BulkImportCommand:
     it (which, with ID-string references, would not matter for correctness but
     keeps the event order intuitive).
 
+    The wrapped commands get a private bus that nobody listens to. This command
+    fires the events itself, once every object has been changed, so a handler sees
+    the whole batch and one that raises leaves the batch applied and undoable.
+
     Both :meth:`do` and :meth:`undo` are atomic: if a wrapped create (or its
     reversal) raises mid-batch, the creations already applied in that call are
     rolled back before the exception propagates, so a partially-applied batch
@@ -1278,6 +1395,14 @@ class BulkImportCommand:
     ------
     description : str
         Caller-supplied label, or ``"Import <n> object(s)"`` by default.
+    is_applied : bool
+        See :class:`Command`.
+    _objects : dict[str, GeoObject]
+        The object store this command mutates.
+    _bus : EventBus
+        Event bus for create/delete notifications.
+    _ids : list[str]
+        IDs of the imported objects, in import order.
     _commands : list[CreateObjectCommand]
         The per-object create commands, in import order.
     """
@@ -1290,7 +1415,12 @@ class BulkImportCommand:
         objs: Sequence[GeoObject],
         description: str | None = None,
     ) -> None:
-        self._commands = [CreateObjectCommand(objects, graph, bus, obj) for obj in objs]
+        self._objects = objects
+        self._bus = bus
+        self._ids = [obj.id for obj in objs]
+        silent_bus = EventBus()
+        self._commands = [CreateObjectCommand(objects, graph, silent_bus, obj) for obj in objs]
+        self.is_applied = False
         self.description = description or f"Import {len(objs)} object(s)"
 
     def do(self) -> None:
@@ -1340,6 +1470,9 @@ class BulkImportCommand:
                     f"import"
                 ) from original_exc
             raise
+        self.is_applied = True
+        for oid in self._ids:
+            self._bus.fire(OBJECT_CREATED, obj_id=oid)
 
     def undo(self) -> None:
         """Reverse each wrapped creation in the opposite order, atomically.
@@ -1348,6 +1481,9 @@ class BulkImportCommand:
         reversal already applied in this call is re-applied before the exception
         propagates, so the store is not left in a partially-undone state.
         """
+        # An object already removed out-of-band gets no event, as in
+        # :meth:`CreateObjectCommand.undo`.
+        present = [oid for oid in reversed(self._ids) if oid in self._objects]
         reversed_so_far: list[CreateObjectCommand] = []
         try:
             for cmd in reversed(self._commands):
@@ -1388,3 +1524,6 @@ class BulkImportCommand:
                     f"partially-undone batch"
                 ) from original_exc
             raise
+        self.is_applied = False
+        for oid in present:
+            self._bus.fire(OBJECT_DELETED, obj_ids=[oid])

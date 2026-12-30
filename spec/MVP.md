@@ -411,7 +411,7 @@ ______________________________________________________________________
 - `alpha`: float (transparency level, 0.0 to 1.0)
 - `visibility`: boolean
 
-> ⚠️ **JSON migration note**: Files written before this schema change used `circle_id` instead of `shape_id` + `shape_type`. The loader treats a present `circle_id` key as `shape_id = circle_id, shape_type = "circle"` for backward compatibility.
+> ⚠️ **JSON migration note**: Files written before this schema change used `circle_id` instead of `shape_id` + `shape_type`. For backward compatibility, the loader reads a Tangent that has `circle_id` and neither `shape_id` nor `shape_type` as `shape_id = circle_id, shape_type = "circle"`.
 
 **Creation Methods**:
 
@@ -1287,7 +1287,7 @@ The cascade-delete **confirmation dialog from §Deletion is still required** eve
 - The application maintains a per-type counter so new IDs are always `<type>_<next>` with `<next>` strictly greater than every existing same-type ID in the scene.
 - **Opening a project** (`Open Project`) replaces the scene; loaded IDs are preserved verbatim. The counters are reseeded from the loaded data.
 - **Importing into an existing scene** (point text import, polygon file import) never reuses IDs from the import payload, because those formats do not carry IDs — new IDs are minted from the current counters.
-- **Merging two project files is out of MVP scope.** If a future merge feature is added, the spec must define a collision policy (renumber-with-mapping is the expected choice); until then, the loader rejects any payload whose ID format violates `<type>_<positive int>` or whose IDs duplicate within the file.
+- **Merging two project files is out of MVP scope.** If a future merge feature is added, the spec must define a collision policy (renumber-with-mapping is the expected choice); until then, the loader rejects any payload whose ID format violates `<type>_<positive int>`, whose integer part has more than 18 digits, or whose IDs duplicate within the file.
 
 ______________________________________________________________________
 

@@ -15,7 +15,7 @@ The existing GitHub issue backlog (#12–#44) was written against the old **7-ty
 - Issues #10, #13, #17, #26–#34, #37–#39 assumed 7 types. They now cover **10 types**: Point, Line, Polygon, Ray, Vector, Circle, Ball, Cylinder, Solid, Tangent.
 - `distance()` (#13) was 2D; it is now 3D.
 - `vector_endpoint()` (#13) was 2D; it now carries elevation.
-- `Tangent.circle_id` becomes `Tangent.shape_id` + `Tangent.shape_type` — touching models (#10), serializer (#17), dep-graph (#15), and validation (#16). The project is pre-release, so this is a clean replacement: `circle_id` is removed outright, with no compatibility path.
+- `Tangent.circle_id` becomes `Tangent.shape_id` + `Tangent.shape_type` — touching models (#10), serializer (#17), dep-graph (#15), and validation (#16). The model has no `circle_id`; the loader still maps the key in older files (§7.2).
 - Three new model files must be created: `ball.py`, `cylinder.py`, `solid.py`.
 - Two new service files must be created: `services/slice.py`, `models/slice_plane.py`.
 - `ui/canvas_tabs.py` and `ui/slice_controls.py` are net-new.
@@ -45,7 +45,7 @@ ______________________________________________________________________
 
 ## 2. Object Identity & ID Prefixes
 
-The `IDFactory` in `geometry/utils/id_factory.py` is correct as-is. The full prefix table:
+The `IDFactory` in `geometry/utils/id_factory.py` creates these IDs, with at most 18 digits. The full prefix table:
 
 | Object type | ID prefix | Example |
 | -- | -- | -- |
@@ -60,7 +60,7 @@ The `IDFactory` in `geometry/utils/id_factory.py` is correct as-is. The full pre
 | Solid | `so` | `so_001` |
 | Tangent | `tg` | `tg_001` |
 
-No changes to `IDFactory` itself. The serializer must call `reseed()` with all loaded IDs, including the three new prefixes.
+`Project.load()` calls `reseed()` with all loaded IDs, including those of objects with an unknown type (§6).
 
 ______________________________________________________________________
 
@@ -381,7 +381,7 @@ No changes. All existing functions are correct. New callers that handle `elevati
 
 ### 4.3 `geometry/utils/id_factory.py`
 
-No changes. The new prefixes (`ba`, `cy`, `so`) work automatically.
+The new prefixes (`ba`, `cy`, `so`) work automatically. The module also provides `parse_id(raw) -> tuple[str, int]`, which `reseed()` and the serializer use. It rejects an ID with more than 18 digits.
 
 ### 4.4 `geometry/utils/events.py`
 
@@ -680,7 +680,7 @@ def three_point_azimuth_elevation(
 
 ### 5.2 `geometry/services/validation.py`
 
-Currently a license-headed stub. Full implementation:
+Design:
 
 ```python
 # Public API
@@ -863,7 +863,7 @@ def project_to_plane_axes(
 
 ### 5.4 `geometry/services/dep_graph.py`
 
-Currently a stub. The dependency edge table for all 10 types:
+The dependency edge table for all 10 types:
 
 | Object type | Direct dependencies (forward edges) |
 | -- | -- |
@@ -919,7 +919,7 @@ class DependencyGraph:
 
 ### 5.5 `geometry/services/commands.py`
 
-Currently a stub. The Command protocol and CommandHistory ring buffer are straightforward; the edge cases are in the snapshot logic.
+The Command protocol and CommandHistory ring buffer are straightforward; the edge cases are in the snapshot logic.
 
 ```python
 from typing import Protocol, runtime_checkable
@@ -927,6 +927,7 @@ from typing import Protocol, runtime_checkable
 @runtime_checkable
 class Command(Protocol):
     description: str
+    is_applied: bool  # set when the store change is complete, before any event
     def do(self) -> None: ...
     def undo(self) -> None: ...
 
@@ -935,27 +936,33 @@ class CommandHistory:
 
     Fields
     ------
-    _done : deque[Command]
+    _undo : deque[Command]
         Commands that have been executed (maxlen=100).
-    _undone : list[Command]
+    _redo : list[Command]
         Commands available for redo. Cleared on new do().
     _bus : EventBus
         Fires history_changed after every push/undo/redo.
+
+    Commands move between the stacks by is_applied, even when an event handler
+    raises; its exception still propagates. A change that fails and is rolled
+    back leaves both stacks as they were.
     """
 
     def __init__(self, bus: "EventBus") -> None: ...
 
     def push(self, cmd: Command) -> None:
-        """Execute cmd.do(), push onto _done, clear _undone, fire history_changed."""
-
-    def undo(self) -> None:
-        """Pop _done, call undo(), push to _undone, fire history_changed.
-        No-op if _done is empty.
+        """Call cmd.do(); once is_applied is set, record cmd in _undo, clear _redo
+        and fire history_changed. ValueError if cmd is already applied.
         """
 
-    def redo(self) -> None:
-        """Pop _undone, call do(), push to _done, fire history_changed.
-        No-op if _undone is empty.
+    def undo(self) -> Command | None:
+        """Call undo() on the newest command; once is_applied is False, move it to
+        _redo and fire history_changed. Return it, or None if there is none.
+        """
+
+    def redo(self) -> Command | None:
+        """Call do() on the last undone command; once is_applied is set, move it to
+        _undo and fire history_changed. Return it, or None if there is none.
         """
 
     @property
@@ -965,7 +972,11 @@ class CommandHistory:
     def can_redo(self) -> bool: ...
 
     def clear(self) -> None:
-        """Called by project on project_loaded. Clears both stacks."""
+        """Clear both stacks and fire history_changed.
+
+        Project calls it when it replaces its contents. The history also calls it on
+        project_loaded, if there is still something to clear.
+        """
 ```
 
 **Command classes** (all in `services/commands.py`):
@@ -974,32 +985,33 @@ class CommandHistory:
 class CreateObjectCommand:
     """Create any single GeoObject.
 
-    do():  insert into project.objects, register in dep_graph,
-           fire object_created, mark canvas stale.
-    undo(): unregister, remove from project.objects,
-            fire object_deleted([obj_id]), mark canvas stale.
+    do():  insert into objects, register in graph, fire object_created.
+    undo(): unregister, remove from objects, fire object_deleted([obj_id]).
     """
     def __init__(
         self,
-        project: "Project",
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
         obj: GeoObject,
-        dep_ids: set[str],
     ) -> None: ...
 
 class CascadeDeleteCommand:
     """Delete an object and all its transitive dependents as one atomic unit.
 
-    Snapshots the full set of removed objects before do(); restores them
-    (in dependency-safe insertion order) on undo().
+    do() keeps the removed objects; undo() puts them back at the end of the store,
+    in their earlier relative order.
 
-    do():  collect closure via dep_graph.dependents_of(),
-           remove all from project.objects, fire object_deleted(all_ids).
+    do():  collect closure via graph.dependents_of(),
+           remove all from objects, fire object_deleted(all_ids).
     undo(): re-insert all objects, re-register all dep edges,
-            fire object_created for each.
+            then fire object_created for each.
     """
     def __init__(
         self,
-        project: "Project",
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
         root_id: str,
     ) -> None: ...
 
@@ -1009,7 +1021,9 @@ class ModifyObjectCommand:
     Snapshots the object before and after the edit; undo restores the first.
     Does NOT handle coordinate moves or vertex list changes. Rejects easting,
     northing and altitude (use MovePointCommand) and reference fields such as
-    point_ids (use ModifyPolygonVerticesCommand) and parent_ids.
+    point_ids and the derived is_convex (use ModifyPolygonVerticesCommand),
+    parent_ids and shape_type. Rejects values that the model rejects or whose type
+    could not be saved.
     """
     def __init__(
         self,
@@ -1093,13 +1107,18 @@ def independent_copy(
 class BulkImportCommand:
     """Create multiple objects as a single undoable unit (text import, file import).
 
-    do():  create all objects in dependency order (Points before Polygons).
-    undo(): delete all in reverse dependency order.
+    do():  create all objects in the given order; the caller puts Points before
+           the objects that use them.
+    undo(): delete all in reverse order.
+    Both fire their events only after every object has been changed.
     """
     def __init__(
         self,
-        project: "Project",
-        objects: list[tuple[GeoObject, set[str]]],  # (obj, dep_ids) pairs
+        objects: dict[str, GeoObject],
+        graph: DependencyGraph,
+        bus: EventBus,
+        objs: Sequence[GeoObject],
+        description: str | None = None,
     ) -> None: ...
 ```
 
@@ -1199,8 +1218,6 @@ ______________________________________________________________________
 
 ## 6. Project Coordinator (`geometry/project.py`)
 
-Currently a license-headed stub. Full design:
-
 ```python
 class Project:
     """Central coordinator: object store, selection, history, dep graph.
@@ -1208,52 +1225,73 @@ class Project:
     Fields
     ------
     objects : dict[str, GeoObject]
-        All objects in the current scene, keyed by ID.
+        All objects in the current scene, keyed by ID. Read-only property.
+    metadata : ProjectMetadata
+        Read-only property; the class comes from persistence/serializer.py (§7.2).
     selection : str | None
-        ID of the currently selected object, or None.
+        ID of the currently selected object, or None. Read-only property.
     history : CommandHistory
     dep_graph : DependencyGraph
     id_factory : IDFactory
     bus : EventBus
     is_dirty : bool
         True when there are unsaved changes.
-    metadata : ProjectMetadata
-        Imported from ``persistence/serializer.py`` (§7.2).
     """
 
     def __init__(self, bus: EventBus) -> None: ...
 
     def execute(self, cmd: Command) -> None:
-        """Execute cmd via history.push() → mark dirty → (events fired by cmd)."""
+        """Mark dirty, history.push(cmd), fire CANVAS_STALE."""
+
+    def undo(self) -> Command | None:
+        """Undo the newest command and return it; None if there is none."""
+
+    def redo(self) -> Command | None:
+        """Redo the last undone command and return it; None if there is none."""
 
     def select(self, obj_id: str | None) -> None:
-        """Set selection and fire SELECTION_CHANGED."""
+        """Set selection and fire SELECTION_CHANGED. KeyError for an unknown ID."""
 
     def get_objects_of_type(self, type_name: ObjectType) -> list[GeoObject]:
         """Return all objects whose .type == type_name."""
 
-    def new(self) -> None:
-        """Clear all objects, reset dirty, clear history, reset metadata. Fire PROJECT_LOADED."""
-
-    def load(self, data: dict) -> None:
-        """Replace the current project with the one in ``data``.
-
-        Steps:
-        1. serializer.load(data) returns a ProjectData. If it raises, the
-           current project is unchanged.
-        2. Replace objects and metadata; keep the unknown content for save().
-        3. Register every object in a fresh dep_graph.
-        4. id_factory.reseed(list(objects.keys())).
-        5. Clear selection, history and the dirty flag.
-        6. Fire PROJECT_LOADED.
-        """
-
-    def save(self) -> dict:
-        """Pass a ProjectData to serializer.save() and return its dict. Clear dirty flag."""
-
     def next_id(self, prefix: str) -> str:
         """Delegate to self.id_factory.next_id(prefix)."""
+
+    def new(self) -> None:
+        """Replace the open project with an empty one. Same events as load()."""
+
+    def load(self, raw: dict[str, Any]) -> list[str]:
+        """Replace the open project with the one in ``raw``; return the warnings.
+
+        Steps:
+        1. serializer.load(raw) returns a ProjectData.
+        2. Register every object in a fresh DependencyGraph.
+        3. Reseed a fresh IDFactory with the IDs of the known and unknown objects.
+           If any of steps 1-3 raises, the open project is unchanged.
+        4. Replace the record, graph and factory; clear the selection and the dirty
+           flag, then the history, which fires HISTORY_CHANGED.
+        5. Fire SELECTION_CHANGED if something was selected.
+        6. Fire PROJECT_LOADED, even if a handler of steps 4-5 raises.
+        """
+
+    def save(self) -> dict[str, Any]:
+        """Return serializer.save() of the current ProjectData and clear is_dirty.
+
+        If serializer.save() raises ValueError, is_dirty is unchanged.
+        """
 ```
+
+- Change objects through `execute`, `undo` and `redo` only. Calling `history` directly leaves `is_dirty` and the selection out of date.
+- The object and history events fire during the change, when `selection` may still name a deleted object. `CANVAS_STALE` fires last.
+- The fields of `metadata` can be edited; a caller that does so sets `is_dirty`.
+- A command that raises still marks the project dirty and fires `CANVAS_STALE`, because an event handler can raise after the store has changed.
+- If a command removes the selected object, `Project` clears the selection and fires `SELECTION_CHANGED` before `CANVAS_STALE`.
+- An event handler must not call `execute`, `undo`, `redo`, `new` or `load` while a change is in progress, which includes the handlers of `CANVAS_STALE` and `PROJECT_LOADED`; they raise `RuntimeError`. `undo` and `redo` still return `None` when there is nothing to do. The history is not up to date until its events have been delivered.
+- `execute` raises `ValueError` for a command that is already applied. After a handler raised, the change is in place, so do not execute the command again.
+- `load` raises `ProjectFormatError` for a rejected document, and the open project is then unchanged. An exception from a handler arrives after the new project has been opened. `project.py` re-exports `ProjectFormatError`, so that `ui/` can catch it without importing `persistence/`.
+- `new` and `load` replace the store, metadata, graph and ID factory. Do not keep references to them across those calls, and do not execute a command built before one.
+- `save` writes no file. A caller whose write fails must set `is_dirty` back to `True`.
 
 `Project` does not import `tkinter` or `matplotlib`. It subscribes to no events itself — it fires them.
 
@@ -1263,29 +1301,49 @@ ______________________________________________________________________
 
 ### 7.1 `geometry/persistence/schema.py`
 
+Imports the standard library only.
+
 ```python
 CURRENT_VERSION = "1.1"
 
-def check_version(version_str: str) -> None:
-    """Raise ValueError on major-version mismatch or missing version.
+class ProjectFormatError(ValueError):
+    """The file cannot be loaded. Every rejection by load() is of this type.
 
-    Same major, lower-or-equal minor → OK.
-    Same major, higher minor → issue warning (unknown fields will be passed through).
-    Different major → raise ValueError.
-    Missing version → raise ValueError.
+    The message is cut to 500 characters, because it can quote the file.
+    """
+
+class VersionError(ProjectFormatError):
+    """The version is missing, malformed or incompatible."""
+
+def check_version(data: Mapping[str, Any]) -> Literal["ok", "warn"]:
+    """Check the version of the whole document.
+
+    The version is a "<major>.<minor>" string.
+
+    Same major, lower-or-equal minor → "ok".
+    Same major, higher minor → "warn".
+    Different major → VersionError ("incompatible major version").
+    Missing or malformed version → VersionError.
     """
 
 def extract_unknown_keys(
-    raw_obj: dict,
-    known_top_level: set[str],
-    known_properties: set[str],
-) -> tuple[dict, dict]:
-    """Return (unknown_top_level, unknown_properties) dicts for round-trip passthrough."""
+    raw_obj: Mapping[str, Any],
+    known_top_level: Collection[str],
+    known_properties: Collection[str],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return (unknown_top_level, unknown_properties) dicts for round-trip passthrough.
+
+    "properties" always counts as a known top-level key. Raises ProjectFormatError
+    if it is present but not a JSON object.
+    """
+
+def shorten(message: str) -> str:
+    """Cut a message for the user to 500 characters."""
 ```
 
 ### 7.2 `geometry/persistence/serializer.py`
 
-Currently a stub. The JSON envelope structure: top-level fields `id`, `type`, `name`, `alpha`, `visibility`, plus color fields (`color` for Point; `line_color` + `fill_color` for all others), with type-specific fields nested under `"properties"`.
+The JSON envelope structure: top-level fields `id`, `type`, `name`, `alpha`, `visibility`, plus color fields (`color` for Point; `line_color` + `fill_color` for all others), with type-specific fields nested under `"properties"`.
 
 #### JSON properties split per type
 
@@ -1328,6 +1386,19 @@ class ProjectMetadata:
 
 
 @dataclass
+class UnknownKeys:
+    """Unknown keys of one object, kept for re-saving.
+
+    Fields
+    ------
+    top_level : dict[str, Any]
+    properties : dict[str, Any]
+    """
+    top_level: dict[str, Any]
+    properties: dict[str, Any]
+
+
+@dataclass
 class ProjectData:
     """Plain contents of a project file.
 
@@ -1336,47 +1407,88 @@ class ProjectData:
     objects : dict[str, GeoObject]
         Rebuilt objects, keyed by ID.
     metadata : ProjectMetadata
-    unknown_keys : dict[str, dict]
+    unknown_keys : dict[str, UnknownKeys]
         Unknown keys per object ID, re-emitted on save.
-    unknown_objects : list[dict]
+    unknown_objects : list[dict[str, Any]]
         Raw objects of unknown types, re-emitted on save.
+    unknown_top_level : dict[str, Any]
+        Unknown keys of the document.
+    unknown_metadata : dict[str, Any]
+        Unknown keys of the metadata block.
+    version : str
+        Version that save() writes.
+    warnings : list[str]
+        Messages for the user from load(). Not saved, and ignored by ==.
     """
     objects: dict[str, GeoObject]
     metadata: ProjectMetadata
-    unknown_keys: dict[str, dict] = field(default_factory=dict)
-    unknown_objects: list[dict] = field(default_factory=list)
+    unknown_keys: dict[str, UnknownKeys] = field(default_factory=dict)
+    unknown_objects: list[dict[str, Any]] = field(default_factory=list)
+    unknown_top_level: dict[str, Any] = field(default_factory=dict)
+    unknown_metadata: dict[str, Any] = field(default_factory=dict)
+    version: str = CURRENT_VERSION
+    warnings: list[str] = field(default_factory=list, compare=False)
 
 
-def save(data: ProjectData) -> dict:
+def utc_timestamp() -> str:
+    """Current UTC time in the ISO 8601 form that project files use."""
+
+
+def save(data: ProjectData) -> dict[str, Any]:
     """Serialize a project's contents to a JSON-compatible dict.
 
-    Returns
-    -------
-    dict
-        Top-level keys: ``version``, ``metadata``, ``objects``.
-        Enum values serialized as lowercase strings.
-        Unknown keys (from round-trip passthrough) re-appended verbatim.
+    Sets data.metadata.last_modified to the current UTC time, so
+    load(save(data)) == data, apart from unknown_keys entries of objects that no
+    longer exist, which are not written. Writes data.version: the file's own
+    version if its minor version was newer, otherwise CURRENT_VERSION.
+
+    Coordinates, angles, lengths and alpha are written as plain float, flags as
+    plain bool and enum values as lowercase strings. Unknown content is written
+    back, unknown objects after the known ones. The result shares nothing mutable
+    with data.
+
+    The document is passed through load() before it is returned. Raises
+    ValueError, naming the object, if an object is stored under an ID other than
+    its own, a value cannot be converted or load() would reject the document;
+    data is then unchanged.
     """
 
-def load(raw: dict) -> ProjectData:
+def load(raw: dict[str, Any]) -> ProjectData:
     """Deserialize a JSON dict to a ProjectData.
 
     Project.load() (§6) does the rest: dependency graph, ID counters, history
     and the PROJECT_LOADED event.
 
     Steps:
-    1. schema.check_version(raw["version"])
-    2. Reconstruct each object by dispatching on obj["type"].
-    3. For Point: if "altitude" is absent from properties or null, inject 0.0;
-       if "parent_ids" is absent, the point is ordinary (None).
-    4. For Line/Ray/Vector/Tangent: if "elevation" absent from properties, inject 0.0.
-    5. Unknown object types: keep the raw dict in unknown_objects, warn user,
-       do not insert into objects but re-emit on next save.
-    6. Load validation: verify every referenced ID exists in objects, each
-       parent in parent_ids is a Line or Polygon, and there is no cycle.
-       Saved coordinates are trusted, not recomputed.
+    1. schema.check_version(raw); a "warn" result adds a warning.
+    2. Decode the metadata. title, created and lastModified are required;
+       description defaults to "".
+    3. For each object, check the ID (<letters>_<positive int> with at most 18
+       digits, unique in the file, and the prefix of its type for a known type),
+       then dispatch on type.
+    4. Unknown object types: keep a copy of the raw dict in unknown_objects and do
+       not insert into objects. One warning lists the types and their counts.
+    5. For a known type, rebuild the model. An absent or null altitude or
+       elevation becomes 0.0; an absent or null parent_ids means an ordinary
+       point; an absent endpoint_id means null. Every other known key is
+       required, and a value of the wrong JSON type is rejected. A Tangent with circle_id and neither shape_id nor
+       shape_type is read as a tangent to that Circle.
+    6. Check references: each referenced ID exists and has the right type, no
+       known object refers to one of unknown type, and there is no cycle.
+
+    Unknown content that holds NaN or Infinity, or that is nested 100 levels deep
+    or more, is rejected, because it could not be written as JSON again.
+
+    Coordinates, directions and vertex order are trusted, not recomputed; the
+    models only reduce bearings into [0, 2π).
+
+    Raises ProjectFormatError (VersionError for the version), naming the object
+    ID, its position in the list if it has no usable ID, or the part of the
+    document.
     """
 ```
+
+`persistence/` cannot import `services/`, so the serializer has its own table of reference fields. It must stay in step with `deps_for_type`.
 
 #### JSON examples
 
@@ -1595,7 +1707,7 @@ class CanvasViewSlice:
 
 ### 8.4 `geometry/canvas/interaction.py`
 
-State machine for click-capture on the 2D canvas. Currently a stub.
+State machine for click-capture on the 2D canvas. Not yet written.
 
 ```python
 class InteractionMode(enum.Enum):
@@ -1978,7 +2090,7 @@ Implement in this order; each phase depends only on phases before it.
 
 - [ ] `geometry/utils/constants.py` — add `EPS_ALTITUDE`, `EPS_VOLUME`
 - [ ] `geometry/utils/angles.py` — already complete; no changes
-- [ ] `geometry/utils/id_factory.py` — already complete; no changes
+- [ ] `geometry/utils/id_factory.py` — add `parse_id` and the 18-digit limit (§4.3)
 - [ ] `geometry/utils/events.py` — already complete; no changes
 
 ### Phase 2 — Models
@@ -2009,9 +2121,9 @@ Implement in this order; each phase depends only on phases before it.
 
 ### Phase 4 — Project + Persistence
 
-- [ ] `geometry/project.py` — full implementation
-- [ ] `geometry/persistence/schema.py` — version check + unknown-key extraction
-- [ ] `geometry/persistence/serializer.py` — full round-trip for all 10 types
+- [x] `geometry/project.py` — full implementation
+- [x] `geometry/persistence/schema.py` — version check + unknown-key extraction
+- [x] `geometry/persistence/serializer.py` — full round-trip for all 10 types
 
 ### Phase 5 — Canvas
 
@@ -2038,7 +2150,7 @@ Implement in this order; each phase depends only on phases before it.
 - [ ] `tests/test_dep_graph.py` — register/unregister/transitive BFS
 - [ ] `tests/test_commands.py` — undo/redo for each command class
 - [ ] `tests/test_slice.py` — plane membership, segment intersection, project_to_plane_axes
-- [ ] `tests/test_serializer.py` — round-trip all 10 types; unknown-key passthrough; altitude/elevation default-injection on load
+- [x] `tests/test_serializer.py` — round-trip all 10 types; unknown-key passthrough; altitude/elevation default-injection on load
 
 ______________________________________________________________________
 
@@ -2066,7 +2178,7 @@ All existing polygon operations (CCW winding, signed area, convexity, simplicity
 
 ### 13.6 Tangent `shape_type` dispatch
 
-`Tangent` binds to a Circle or a Ball, distinguished only by `shape_type`. Every consumer must branch on it: validation (`validate_circle_tangent_point` vs `validate_ball_tangent_point`/`validate_ball_tangent_perpendicular`), the geometry that computes/redraws the tangent line, and the properties panel. A `shape_type` that disagrees with the actual type of `shape_id` (e.g. `shape_type="ball"` pointing at a `ci_` ID) is a corrupt object — load validation must verify `objects[shape_id].type == shape_type` and reject the file otherwise. There is no `circle_id` field anywhere in the schema (pre-release; removed outright), so no legacy-key handling is needed.
+`Tangent` binds to a Circle or a Ball, distinguished only by `shape_type`. Every consumer must branch on it: validation (`validate_circle_tangent_point` vs `validate_ball_tangent_point`/`validate_ball_tangent_perpendicular`), the geometry that computes/redraws the tangent line, and the properties panel. A `shape_type` that disagrees with the actual type of `shape_id` (e.g. `shape_type="ball"` pointing at a `ci_` ID) is a corrupt object — load validation must verify `objects[shape_id].type == shape_type` and reject the file otherwise. `circle_id` is not part of the current schema. The loader reads a Tangent that has `circle_id` and neither `shape_id` nor `shape_type` as a tangent to that Circle, and `save()` writes the current keys.
 
 ### 13.7 3D convex hull — coplanar degenerate case
 

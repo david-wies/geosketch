@@ -19,8 +19,8 @@ Three concerns are exercised here:
 * :class:`CommandHistory` mechanics — undo/redo round-trips, the bounded
   ring-buffer overflow, redo-stack invalidation on a fresh push, the
   :data:`HISTORY_CHANGED` event payload, clearing (explicit and on
-  :data:`PROJECT_LOADED`), and the peek-apply-then-move contract that keeps a
-  command recoverable when its ``do``/``undo`` raises;
+  :data:`PROJECT_LOADED`), and the ``is_applied`` contract: the stacks follow
+  whether the store changed, not whether an event handler raised;
 * each of the six command classes — do/undo/redo against a live object store
   and dependency graph, asserting the store and graph return to their
   pre-command state on undo and re-reach the post-command state on redo; and
@@ -38,10 +38,13 @@ reads as a self-contained scene.
 # scatter the shared builders/fault-injection fixtures across modules.
 # pylint: disable=too-many-lines
 
+import copy
 import math
 from collections.abc import Sequence
-from typing import get_args
+from decimal import Decimal
+from typing import Any, get_args
 
+import numpy as np
 import pytest
 
 from geometry.models import (
@@ -83,6 +86,7 @@ from geometry.utils.events import (
     EventBus,
 )
 from geometry.utils.id_factory import IDFactory
+from tests.builders import full_scene
 
 # ---------------------------------------------------------------------------
 # Model builders. Each factory fills the display envelope and direction
@@ -266,36 +270,42 @@ class _NoOpCommand:
 
     def __init__(self, label: str, log: list[str]) -> None:
         self.description = label
+        self.is_applied = False
         self._log = log
 
     def do(self) -> None:
         self._log.append(f"do:{self.description}")
+        self.is_applied = True
 
     def undo(self) -> None:
         self._log.append(f"undo:{self.description}")
+        self.is_applied = False
 
 
 class _RaisingCommand:
     """A :class:`Command` whose :meth:`do`/:meth:`undo` can be armed to raise.
 
-    Used to exercise the peek-apply-then-move contract of
-    :meth:`CommandHistory.undo`/:meth:`CommandHistory.redo`: when the applied
-    side raises, the command must stay on its originating stack and
+    Models a failing mutation: when :meth:`CommandHistory.undo`/
+    :meth:`CommandHistory.redo` raise without ``is_applied`` changing, the
+    command must stay on its originating stack and
     :data:`HISTORY_CHANGED` must not fire for the failed transition.
     """
 
     def __init__(self, label: str = "raiser") -> None:
         self.description = label
+        self.is_applied = False
         self.raise_on_do = False
         self.raise_on_undo = False
 
     def do(self) -> None:
         if self.raise_on_do:
             raise RuntimeError("do failed on purpose")
+        self.is_applied = True
 
     def undo(self) -> None:
         if self.raise_on_undo:
             raise RuntimeError("undo failed on purpose")
+        self.is_applied = False
 
 
 class _FailingUnregisterGraph(DependencyGraph):
@@ -337,6 +347,11 @@ class _FaultInjectGraph(DependencyGraph):
         self._add_fail_id = add_fail_id
         self.add_attempts: list[str] = []
 
+    def arm(self, *, unregister_fail_id: str | None = None, add_fail_id: str | None = None):
+        """Set the one-shot faults after the scene has been registered."""
+        self._unregister_fail_id = unregister_fail_id
+        self._add_fail_id = add_fail_id
+
     def unregister(self, obj_id: str, *, strict: bool = False) -> None:
         if obj_id == self._unregister_fail_id:
             self._unregister_fail_id = None  # fire once
@@ -362,6 +377,7 @@ class _RaisingUndoCreate:
 
     def __init__(self, label: str, log: list[str]) -> None:
         self.description = f"Create {label}"
+        self.is_applied = False
         self._label = label
         self._log = log
         self.raise_on_do = False
@@ -371,11 +387,13 @@ class _RaisingUndoCreate:
         self._log.append(f"do:{self._label}")
         if self.raise_on_do:
             raise RuntimeError(f"do failed for {self._label}")
+        self.is_applied = True
 
     def undo(self) -> None:
         self._log.append(f"undo:{self._label}")
         if self.raise_on_undo:
             raise RuntimeError(f"undo failed for {self._label}")
+        self.is_applied = False
 
 
 # ---------------------------------------------------------------------------
@@ -579,6 +597,266 @@ def test_undo_keeps_command_when_undo_raises():
 
 
 # ---------------------------------------------------------------------------
+# is_applied, and event handlers that raise
+# ---------------------------------------------------------------------------
+
+_COMMAND_KINDS = (
+    "create",
+    "cascade-delete",
+    "modify",
+    "move-point",
+    "modify-vertices",
+    "bulk-import",
+)
+_SCENE_IDS = (
+    *(f"pt_{i:03d}" for i in range(1, 7)),
+    "ln_001",
+    "ln_002",
+    "ln_003",
+    "pg_001",
+)
+
+
+def _command_scene(
+    kind: str, bus: EventBus, graph: DependencyGraph | None = None
+) -> tuple[dict, DependencyGraph, Command]:
+    """Build the shared scene plus ``pt_004``, and one command of ``kind`` on it."""
+    objects, _ = _point_line_polygon_scene()
+    objects["pt_004"] = make_point("pt_004", 10.0, 10.0)
+    if graph is None:
+        graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    args = (objects, graph, bus)
+    imported = [
+        make_point("pt_005", 1.0, 1.0),
+        make_point("pt_006", 2.0, 2.0),
+        make_line("ln_003", "pt_005", "pt_006"),
+    ]
+    factories = {
+        "create": lambda: CreateObjectCommand(*args, make_line("ln_002", "pt_002", "pt_003")),
+        "cascade-delete": lambda: CascadeDeleteCommand(*args, "pt_001"),
+        "modify": lambda: ModifyObjectCommand(*args, "ln_001", {"name": "renamed"}),
+        "move-point": lambda: MovePointCommand(*args, "pt_003", easting=1.0, northing=12.0),
+        "modify-vertices": lambda: ModifyPolygonVerticesCommand(
+            *args, "pg_001", ("pt_001", "pt_002", "pt_004")
+        ),
+        "bulk-import": lambda: BulkImportCommand(*args, imported),
+    }
+    return objects, graph, factories[kind]()
+
+
+def _state(objects: dict, graph: DependencyGraph) -> tuple[dict, dict]:
+    """Snapshot the store and every registered object's edges, both directions."""
+    graph._test_only_assert_consistent()  # pylint: disable=protected-access
+    edges = {
+        oid: (graph._test_only_dep_ids_of(oid), graph.dependents_of(oid))  # pylint: disable=protected-access
+        for oid in _SCENE_IDS
+        if graph.is_registered(oid)
+    }
+    return copy.deepcopy(objects), edges
+
+
+def _applied_state(kind: str) -> tuple[dict, dict]:
+    """The state a clean ``do`` of ``kind`` produces, taken from a twin scene."""
+    objects, graph, cmd = _command_scene(kind, EventBus())
+    cmd.do()
+    return _state(objects, graph)
+
+
+class _RaisingHandler:
+    """Subscribes to all three object events and raises one known exception."""
+
+    _EVENTS = (OBJECT_CREATED, OBJECT_DELETED, OBJECT_MODIFIED)
+
+    def __init__(self) -> None:
+        self.error = RuntimeError("handler failed on purpose")
+
+    def __call__(self, **_payload: object) -> None:
+        raise self.error
+
+    def subscribe(self, bus: EventBus) -> None:
+        for event in self._EVENTS:
+            bus.subscribe(event, self)
+
+    def unsubscribe(self, bus: EventBus) -> None:
+        for event in self._EVENTS:
+            bus.unsubscribe(event, self)
+
+
+def test_command_protocol_requires_is_applied():
+    class _WithoutFlag:
+        description = "no flag"
+
+        def do(self) -> None:
+            """Do nothing."""
+
+        def undo(self) -> None:
+            """Do nothing."""
+
+    assert not isinstance(_WithoutFlag(), Command)
+
+
+@pytest.mark.parametrize("kind", _COMMAND_KINDS)
+def test_is_applied_flips_before_any_event_is_fired(kind: str):
+    bus = EventBus()
+    _, _, cmd = _command_scene(kind, bus)
+    seen: list[bool] = []
+
+    def record(**_payload: object) -> None:
+        seen.append(cmd.is_applied)
+
+    for event in (OBJECT_CREATED, OBJECT_DELETED, OBJECT_MODIFIED):
+        bus.subscribe(event, record)
+    assert not cmd.is_applied
+
+    for action, applied in ((cmd.do, True), (cmd.undo, False), (cmd.do, True)):
+        seen.clear()
+        action()
+        assert cmd.is_applied is applied
+        assert seen and set(seen) == {applied}
+
+
+@pytest.mark.parametrize("action", ["push", "undo", "redo"])
+@pytest.mark.parametrize("kind", _COMMAND_KINDS)
+def test_history_action_with_raising_handler_still_records_the_change(kind: str, action: str):
+    bus = EventBus()
+    objects, graph, cmd = _command_scene(kind, bus)
+    history = CommandHistory(bus)
+    before, after = _state(objects, graph), _applied_state(kind)
+    if action != "push":
+        history.push(cmd)
+    if action == "redo":
+        history.undo()
+    recorder, handler = _HistoryRecorder(), _RaisingHandler()
+    bus.subscribe(HISTORY_CHANGED, recorder)
+    handler.subscribe(bus)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        if action == "push":
+            history.push(cmd)
+        else:
+            getattr(history, action)()
+
+    assert excinfo.value is handler.error
+    applied = action != "undo"
+    assert cmd.is_applied is applied
+    assert _state(objects, graph) == (after if applied else before)
+    assert (history.can_undo, history.can_redo) == (applied, not applied)
+    assert recorder.events == [(applied, not applied)]
+
+    handler.unsubscribe(bus)
+    reverse = history.undo if applied else history.redo
+    assert reverse() is cmd
+    assert cmd.is_applied is not applied
+    assert _state(objects, graph) == (before if applied else after)
+
+
+def test_push_with_raising_handler_clears_the_redo_stack():
+    bus = EventBus()
+    objects, graph, cmd = _command_scene("create", bus)
+    history = CommandHistory(bus)
+    history.push(ModifyObjectCommand(objects, graph, bus, "ln_001", {"name": "old"}))
+    history.undo()
+    recorder = _HistoryRecorder()
+    bus.subscribe(HISTORY_CHANGED, recorder)
+    _RaisingHandler().subscribe(bus)
+
+    with pytest.raises(RuntimeError, match="handler failed on purpose"):
+        history.push(cmd)
+
+    assert not history.can_redo
+    assert recorder.events == [(True, False)]
+
+
+@pytest.mark.parametrize(
+    ("kind", "action", "fault"),
+    [
+        ("create", "push", {"add_fail_id": "ln_002"}),
+        ("cascade-delete", "push", {"unregister_fail_id": "ln_001"}),
+        ("cascade-delete", "undo", {"add_fail_id": "ln_001"}),
+        ("move-point", "push", {"add_fail_id": "pt_003"}),
+        ("modify-vertices", "push", {"add_fail_id": "pg_001"}),
+        ("bulk-import", "push", {"add_fail_id": "ln_003"}),
+    ],
+)
+def test_rolled_back_mutation_leaves_is_applied_and_history_unchanged(
+    kind: str, action: str, fault: dict[str, str]
+):
+    bus = EventBus()
+    graph = _FaultInjectGraph()
+    objects, _, cmd = _command_scene(kind, bus, graph)
+    history = CommandHistory(bus)
+    if action == "undo":
+        history.push(cmd)
+    before = _state(objects, graph)
+    recorder, counter = _HistoryRecorder(), _EventCounter()
+    bus.subscribe(HISTORY_CHANGED, recorder)
+    counter.subscribe_all(bus)
+    graph.arm(**fault)
+
+    with pytest.raises(RuntimeError, match="induced"):
+        if action == "push":
+            history.push(cmd)
+        else:
+            history.undo()
+
+    applied = action == "undo"
+    assert cmd.is_applied is applied
+    assert _state(objects, graph) == before
+    assert (history.can_undo, history.can_redo) == (applied, False)
+    assert not recorder.events
+    assert not (counter.created or counter.deleted or counter.modified)
+
+
+def test_cascade_delete_can_be_undone_after_a_failed_undo():
+    bus = EventBus()
+    graph = _FaultInjectGraph()
+    objects, _, cmd = _command_scene("cascade-delete", bus, graph)
+    history = CommandHistory(bus)
+    before = _state(objects, graph)
+    history.push(cmd)
+    graph.arm(add_fail_id="ln_001")
+    with pytest.raises(RuntimeError, match="induced add failure"):
+        history.undo()
+
+    assert history.undo() is cmd
+
+    assert _state(objects, graph) == before
+
+
+def test_bulk_import_fires_events_only_once_the_whole_batch_has_changed():
+    bus = EventBus()
+    objects, _, cmd = _command_scene("bulk-import", bus)
+    original = set(objects)
+    batch = ["pt_005", "pt_006", "ln_003"]
+    seen: list[tuple[object, set[str]]] = []
+    bus.subscribe(OBJECT_CREATED, lambda obj_id: seen.append((obj_id, set(objects))))
+    bus.subscribe(OBJECT_DELETED, lambda obj_ids: seen.append((obj_ids, set(objects))))
+
+    cmd.do()
+    assert seen == [(oid, original | set(batch)) for oid in batch]
+
+    seen.clear()
+    cmd.undo()
+    assert seen == [([oid], original) for oid in reversed(batch)]
+
+
+def test_bulk_import_undo_fires_no_event_for_an_object_already_absent():
+    bus = EventBus()
+    objects, graph, cmd = _command_scene("bulk-import", bus)
+    cmd.do()
+    del objects["ln_003"]
+    counter = _EventCounter()
+    counter.subscribe_all(bus)
+
+    cmd.undo()
+
+    assert counter.deleted == [["pt_006"], ["pt_005"]]
+    assert not graph.is_registered("ln_003")
+
+
+# ---------------------------------------------------------------------------
 # CreateObjectCommand
 # ---------------------------------------------------------------------------
 
@@ -677,6 +955,7 @@ def test_create_object_undo_unregisters_even_when_already_absent():
     assert unregistered == ["pt_001"]  # idempotent unregister still called
     assert not graph.is_registered("pt_001")  # store and graph back in sync
     assert not counter.deleted  # no OBJECT_DELETED for the no-op branch
+    assert not cmd.is_applied
 
 
 def _create_round_trip_scene(kind: str) -> tuple[Sequence[GeoObject], GeoObject, frozenset[str]]:
@@ -987,7 +1266,7 @@ def test_move_point_rejects_non_finite_coordinate(axis: str, kwargs: dict):
     objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
     graph = DependencyGraph()
     graph.add(objects["pt_001"])
-    with pytest.raises(ValueError, match=rf"{axis} must be finite.*pt_001"):
+    with pytest.raises(ValueError, match=rf"{axis} must be a finite number.*pt_001"):
         MovePointCommand(objects, graph, EventBus(), "pt_001", **kwargs)
     # Construction raised before any mutation: the point is unmoved.
     assert (objects["pt_001"].easting, objects["pt_001"].northing) == (0.0, 0.0)
@@ -1757,11 +2036,56 @@ def test_bulk_import_rolls_back_on_mid_batch_failure():
     # its CreateObjectCommand.do registers edges.
     bad_line = make_line("ln_bad", "pt_001", "pt_002")
     object.__setattr__(bad_line, "point_b_id", 123)  # corrupt to force add() failure
+    counter = _EventCounter()
+    counter.subscribe_all(bus)
+    cmd = BulkImportCommand(objects, graph, bus, [good, bad_line])
     with pytest.raises(TypeError):
-        BulkImportCommand(objects, graph, bus, [good, bad_line]).do()
+        cmd.do()
+    # A rolled-back batch is never announced, neither as created nor deleted.
+    assert not counter.created and not counter.deleted
+    assert not cmd.is_applied
     # The good point created before the failure was rolled back.
     assert not objects
     assert not graph.is_registered("pt_001")
+
+
+def test_create_object_undo_that_fails_changes_nothing():
+    graph = _FailingUnregisterGraph(fail_id="pt_001")
+    bus = EventBus()
+    counter = _EventCounter()
+    counter.subscribe_all(bus)
+    point = make_point("pt_001", 0.0, 0.0)
+    objects: dict = {}
+    cmd = CreateObjectCommand(objects, graph, bus, point)
+    cmd.do()
+
+    with pytest.raises(RuntimeError, match="induced unregister failure"):
+        cmd.undo()
+
+    assert objects == {"pt_001": point}
+    assert graph.is_registered("pt_001")
+    assert cmd.is_applied
+    assert not counter.deleted
+
+
+def test_bulk_import_undo_that_fails_midway_restores_the_whole_batch():
+    # Undo runs newest-first, so pt_003 is already reversed when pt_002 fails.
+    graph = _FailingUnregisterGraph(fail_id="pt_002")
+    bus = EventBus()
+    counter = _EventCounter()
+    counter.subscribe_all(bus)
+    points = [make_point(f"pt_00{index}", float(index), 0.0) for index in (1, 2, 3)]
+    objects: dict = {}
+    cmd = BulkImportCommand(objects, graph, bus, points)
+    cmd.do()
+
+    with pytest.raises(RuntimeError, match="induced unregister failure"):
+        cmd.undo()
+
+    assert list(objects.values()) == points
+    assert all(graph.is_registered(point.id) for point in points)
+    assert cmd.is_applied
+    assert not counter.deleted
 
 
 def test_bulk_import_do_rollback_is_fault_tolerant():
@@ -1876,9 +2200,8 @@ def test_cascade_delete_undo_rolls_back_partial_restore():
     # H2: ``undo`` re-inserts each snapshot object and calls ``graph.add``. If an
     # ``add`` raises mid-restore, the partial restore must be rolled back (the
     # just-re-inserted store entries removed, their edges unregistered) and the
-    # ORIGINAL exception must propagate. Mirroring ``do``'s contract, ``_snapshot``
-    # is cleared on any restore failure so a later undo/redo never re-applies this
-    # failed restore against a now-inconsistent store.
+    # ORIGINAL exception must propagate. ``_snapshot`` is kept:
+    # it holds the only copies of the deleted objects, which a retry restores.
     objects, _ = _point_line_polygon_scene()
     graph = DependencyGraph()
     for obj in objects.values():
@@ -1902,11 +2225,10 @@ def test_cascade_delete_undo_rolls_back_partial_restore():
         cmd.undo()
 
     # Partial restore was rolled back: none of the snapshot ids leaked into the
-    # store, and the snapshot was cleared (do()'s contract) so a failed restore
-    # cannot be re-applied by a later undo/redo.
+    # store, and the snapshot was kept so that a retry can restore them.
     for oid in snapshot_ids:
         assert oid not in objects
-    assert not cmd._snapshot  # pylint: disable=protected-access
+    assert set(cmd._snapshot) == snapshot_ids  # pylint: disable=protected-access
 
 
 def test_cascade_delete_undo_rollback_failure_chains_runtime_error():
@@ -2019,14 +2341,183 @@ def test_modify_object_rejects_coordinate_fields(field_name: str):
 def test_reference_fields_set_matches_expected():
     # Pin the exported set so a drift between REFERENCE_FIELDS and
     # deps_for_type's reference fields is caught here. The set is the union of
-    # every inter-object reference field the dependency graph consumes. Written
-    # as a whitespace-split string to avoid duplicating commands.py's frozenset
-    # block (which would otherwise trip pylint's duplicate-code check).
+    # every inter-object reference field the dependency graph consumes, plus
+    # shape_type, which belongs to shape_id. Written as a whitespace-split string
+    # to avoid duplicating commands.py's frozenset block (which would otherwise
+    # trip pylint's duplicate-code check).
     expected = (
         "parent_ids point_a_id point_b_id point_ids origin_id endpoint_id "
-        "center_id base_center_id shape_id point_id layers"
+        "center_id base_center_id shape_id shape_type point_id layers"
     )
     assert REFERENCE_FIELDS == frozenset(expected.split())
+
+
+@pytest.mark.parametrize(
+    ("obj_id", "field_name", "value"),
+    [
+        ("pt_001", "name", None),
+        ("pt_001", "color", 5),
+        ("ln_001", "line_color", None),
+        ("ci_001", "fill_color", 5),
+        ("ci_001", "radius", True),
+        ("ci_001", "radius", Decimal(5)),
+        ("ln_001", "elevation", False),
+        ("ln_001", "direction", True),
+        ("vc_001", "length", np.array(3.0)),
+        ("cy_001", "height", np.True_),
+        ("cy_001", "axis_azimuth", False),
+        ("cy_001", "axis_elevation", Decimal(1)),
+        ("pg_001", "is_convex", False),
+        ("tg_001", "shape_type", "ball"),
+    ],
+)
+def test_modify_object_rejects_values_that_could_not_be_saved(obj_id, field_name, value):
+    # The models accept all of these. A wrong ``is_convex`` could be saved, but it is
+    # derived from the vertices; every other value here would make the save fail.
+    objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+
+    with pytest.raises(ValueError, match=rf"{field_name}.*{obj_id}"):
+        ModifyObjectCommand(objects, graph, EventBus(), obj_id, {field_name: value})
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400)], ids=["positive", "negative"])
+@pytest.mark.parametrize(
+    ("obj_id", "field_name"),
+    [
+        ("pt_001", "alpha"),
+        ("ln_001", "direction"),
+        ("ln_001", "elevation"),
+        ("vc_001", "length"),
+        ("ci_001", "radius"),
+        ("cy_001", "height"),
+        ("cy_001", "axis_azimuth"),
+        ("cy_001", "axis_elevation"),
+    ],
+)
+def test_modify_object_rejects_a_number_too_large_for_a_float(obj_id, field_name, value):
+    objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
+
+    with pytest.raises(ValueError, match=field_name):
+        ModifyObjectCommand(objects, DependencyGraph(), EventBus(), obj_id, {field_name: value})
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400)], ids=["positive", "negative"])
+@pytest.mark.parametrize("axis", ["easting", "northing", "altitude"])
+def test_move_point_rejects_a_number_too_large_for_a_float(axis, value):
+    objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
+    kwargs = {"easting": 0.0, "northing": 0.0, axis: value}
+
+    with pytest.raises(ValueError, match=f"{axis} must be a finite number"):
+        MovePointCommand(objects, DependencyGraph(), EventBus(), "pt_001", **kwargs)
+
+
+def test_move_point_names_the_axis_and_point_of_a_number_too_long_to_print():
+    # Python refuses to convert an integer of more than 4,300 digits to text.
+    objects: dict = {"pt_001": make_point("pt_001", 0.0, 0.0)}
+
+    with pytest.raises(ValueError, match=r"easting must be a finite number; got inf .*'pt_001'"):
+        MovePointCommand(
+            objects, DependencyGraph(), EventBus(), "pt_001", easting=10**5000, northing=0.0
+        )
+
+
+@pytest.mark.parametrize("easting", [1e200, np.float64(1e200)], ids=["float", "numpy"])
+def test_move_point_rejects_a_move_that_overflows_a_dependent(easting):
+    # The coordinate is finite, but squaring it for the length of the Vector is not.
+    objects = {obj.id: obj for obj in full_scene(IDFactory().next_id)}
+    graph = DependencyGraph()
+    for obj in objects.values():
+        graph.add(obj)
+    before = copy.deepcopy(objects)
+
+    with pytest.raises(ValueError, match="would invalidate dependent 'vc_001'"):
+        MovePointCommand(objects, graph, EventBus(), "pt_001", easting=easting, northing=0.0)
+    assert objects == before
+
+
+@pytest.mark.parametrize("alpha", [0, 1, np.float32(0.5)])
+def test_modify_object_accepts_any_real_number(alpha):
+    objects, graph = _line_scene_for_modify()
+
+    ModifyObjectCommand(objects, graph, EventBus(), "ln_001", {"alpha": alpha}).do()
+
+    assert objects["ln_001"].alpha == alpha
+
+
+@pytest.mark.parametrize("easting", [None, True, np.True_, Decimal(1)])
+def test_move_point_rejects_a_coordinate_that_could_not_be_saved(easting):
+    objects, graph = _line_scene_for_modify()
+
+    with pytest.raises(ValueError, match="easting must be a finite number"):
+        MovePointCommand(objects, graph, EventBus(), "pt_001", easting=easting, northing=0.0)
+
+
+def test_modify_object_checks_the_float64_value_that_is_saved():
+    # float32 rounds pi/2 up, which the model accepts when it compares in float32.
+    objects, graph = _line_scene_for_modify()
+
+    with pytest.raises(ValueError, match="elevation must be in"):
+        ModifyObjectCommand(
+            objects, graph, EventBus(), "ln_001", {"elevation": np.float32(math.pi / 2)}
+        )
+
+
+def test_move_point_recomputes_with_python_floats():
+    objects, graph = _line_scene_for_modify()
+    line = objects["ln_001"]
+    assert isinstance(line, Line)
+    moves: dict[str, tuple[Any, Any]] = {
+        line.point_a_id: (np.uint32(500040), np.uint32(4567890)),
+        line.point_b_id: (np.uint32(500000), np.uint32(4567800)),
+    }
+    altitude: Any = np.float32(0.0)
+
+    for point_id, (easting, northing) in moves.items():
+        MovePointCommand(
+            objects,
+            graph,
+            EventBus(),
+            point_id,
+            easting=easting,
+            northing=northing,
+            altitude=altitude,
+        ).do()
+
+    # From A to B the bearing is south-west; unsigned subtraction would wrap around.
+    moved = objects["ln_001"]
+    assert isinstance(moved, Line)
+    assert moved.direction == pytest.approx(math.atan2(-40, -90) + 2 * math.pi)
+    assert isinstance(objects["pt_001"].easting, float)
+    assert isinstance(objects["pt_001"].altitude, float)
+
+
+def test_project_loaded_clears_a_history_that_only_has_a_redo_stack():
+    bus = EventBus()
+    history = CommandHistory(bus)
+    history.push(_NoOpCommand("a", []))
+    history.undo()
+
+    bus.fire(PROJECT_LOADED)
+
+    assert not history.can_redo
+
+
+def test_push_of_an_applied_command_is_refused_and_changes_nothing():
+    bus = EventBus()
+    objects, graph, cmd = _command_scene("cascade-delete", bus)
+    before = _state(objects, graph)
+    history = CommandHistory(bus)
+    history.push(cmd)
+
+    with pytest.raises(ValueError, match="already applied"):
+        history.push(cmd)
+
+    assert history.undo() is cmd
+    assert not history.can_undo
+    assert _state(objects, graph) == before
 
 
 def _line_scene_for_modify() -> tuple[dict, DependencyGraph]:

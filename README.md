@@ -10,8 +10,8 @@ GeoSketch is designed to build geometric scenes from ten object types: **Points,
 
 In development, with no release and no user interface yet. Running the app prints a placeholder message.
 
-- **Working and tested:** the ten object models, the geometry and validation services, the dependency graph (cascading delete), and the undoable commands.
-- **Not built yet:** project save and load, the canvas, and the UI.
+- **Working and tested:** the ten object models, the geometry and validation services, the dependency graph (cascading delete), the undoable commands, and project save and load as JSON.
+- **Not built yet:** the canvas and the UI.
 
 See [ROADMAP.md](ROADMAP.md) for the order of work.
 
