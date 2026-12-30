@@ -637,8 +637,8 @@ class CreateObjectCommand:
 
     :meth:`do` adds ``obj`` to the store and registers its dependency edges via
     :meth:`DependencyGraph.add` (which derives the edge set from ``obj.type``),
-    then fires :data:`OBJECT_CREATED`. :meth:`undo` removes the object and
-    unregisters it, firing :data:`OBJECT_DELETED`. Because references are ID
+    then fires :data:`OBJECT_CREATED`. :meth:`undo` unregisters the object and
+    removes it, firing :data:`OBJECT_DELETED`. Because references are ID
     strings, re-inserting the same instance on redo restores every referrer
     automatically.
 
@@ -704,7 +704,7 @@ class CreateObjectCommand:
         self._bus.fire(OBJECT_CREATED, obj_id=self._obj.id)
 
     def undo(self) -> None:
-        """Remove the object, unregister it, fire :data:`OBJECT_DELETED`.
+        """Unregister the object, remove it, fire :data:`OBJECT_DELETED`.
 
         Guards the store removal: if the object was already removed out-of-band
         (so ``self._obj.id`` is absent from the store) the store removal is a
@@ -728,8 +728,8 @@ class CreateObjectCommand:
             self._graph.unregister(self._obj.id)
             self.is_applied = False
             return
-        # Unregister first: it checks the graph before changing it, so if it raises,
-        # both the graph and the store are as they were.
+        # Unregister first: it checks its edges before changing anything, so if that
+        # check raises, both the graph and the store are as they were.
         self._graph.unregister(self._obj.id)
         del self._objects[self._obj.id]
         self.is_applied = False

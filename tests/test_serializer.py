@@ -634,11 +634,12 @@ def test_legacy_circle_id_must_name_a_circle(target):
     _assert_rejected(document, "'tg_001'", target)
 
 
-def test_legacy_circle_id_of_the_wrong_type_is_named_in_the_error():
+@pytest.mark.parametrize("value", [None, 5])
+def test_legacy_circle_id_of_the_wrong_type_is_named_in_the_error(value):
     document = sample_document()
     properties = entry_of(document, "tg_001")["properties"]
     del properties["shape_id"], properties["shape_type"]
-    properties["circle_id"] = None
+    properties["circle_id"] = value
 
     _assert_rejected(document, "'tg_001'", "circle_id must be a string")
 
