@@ -1,6 +1,7 @@
 version: 2
 updates:
-  # Python runtime + dev dependencies (requirements*.txt at repo root).
+  # Python dependencies. requirements-dev.in is compiled into the lock file
+  # requirements-dev.txt, which CI installs.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
@@ -19,17 +20,10 @@ updates:
           - "matplotlib"
           - "shapely"
           - "scipy"
+      # Everything else, including the indirect dependencies in the lock file.
       python-dev:
         patterns:
-          - "ruff"
-          - "pylint"
-          - "pyright"
-          - "pytest"
-          - "pytest-cov"
-          - "flake8"
-          - "yamllint"
-          - "pymarkdownlnt"
-          - "mdformat*"
+          - "*"
 
   # GitHub Actions — keeps the SHA-pinned action refs current.
   - package-ecosystem: "github-actions"

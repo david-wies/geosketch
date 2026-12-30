@@ -79,7 +79,7 @@ Inline comments follow the normal rule: only when the WHY is non-obvious.
 
 ## Environment + common commands
 
-The project has a Python 3.14 virtualenv at `.venv/` (gitignored). Dependencies are pinned in `requirements.txt` (runtime) and `requirements-dev.txt` (adds `ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, `pymarkdownlnt`, `mdformat`, `mdformat-gfm`, and `flake8`). Note that `flake8` is installed/available but is **not** one of the CI gate checks listed below. Activate it before running anything:
+The project has a Python 3.14 virtualenv at `.venv/` (gitignored). `requirements.txt` holds the runtime dependencies as ranges, and `requirements-dev.in` adds the development tools (`ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, `pymarkdownlnt`, `mdformat`, `mdformat-gfm`, and `flake8`). `requirements-dev.txt` is the lock file compiled from both: exact versions of every package, installed by CI and the virtualenv. Never edit it by hand. Note that `flake8` is installed/available but is **not** one of the CI gate checks listed below. Activate it before running anything:
 
 ```bash
 source .venv/bin/activate          # or: .venv/bin/python <cmd>
@@ -87,9 +87,11 @@ source .venv/bin/activate          # or: .venv/bin/python <cmd>
 
 - **`./scripts/check.sh` — run the full CI gate locally. Run this before every commit/push.** It mirrors the `lint` and `test` jobs in `.github/workflows/ci.yml` step-for-step and in order; keep the two in lockstep. `./scripts/check.sh lint` and `./scripts/check.sh test` run one stage. `.github/workflows/release.yml` has no copy of the checks: it calls `ci.yml` as a reusable workflow and publishes only if every job passes.
 - `python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-dev.txt` — recreate the venv from scratch (e.g. on a fresh clone). Use the **venv's own pip** (`.venv/bin/python -m pip`), not the system pip — system pip on Debian redirects `--prefix` installs to a `local/` subdirectory and skips entry-point script creation.
+- `.venv/bin/python -m pip install -r requirements-dev.txt` — bring the venv back in line with the lock file. Run it when `check.sh` reports a `[venv]` mismatch, for example after pulling a Dependabot merge.
+- `uvx --python 3.14 --from pip-tools pip-compile --strip-extras --output-file=requirements-dev.txt requirements-dev.in` — regenerate the lock file after editing `requirements-dev.in` or `requirements.txt`. Add `--upgrade` to move every package to its newest version. It uses pip-tools because Dependabot regenerates the file with `pip-compile` too.
 - `.venv/bin/python spec/design/_generate_drawio.py` — regenerate `spec/design/geometry-app-ui-ux.drawio` from the Python source. Run this whenever you change the generator; never hand-edit the drawio XML.
 
-The gate has two independent stages, which are separate CI jobs that run in parallel: tests run whether or not lint passes. **`lint`** is checks 1–8 and **`test`** is check 9. All must pass, but a failed check does not stop the ones after it, so one run shows every failure. `scripts/check.sh` runs them in this exact order:
+The gate has two independent stages, which are separate CI jobs that run in parallel: tests run whether or not lint passes. **`lint`** is checks 1–8 and **`test`** is check 9. All must pass, but a failed check does not stop the ones after it, so one run shows every failure. Before either stage, `scripts/check.sh` runs `scripts/check_venv.py`, which fails if the venv differs from `requirements-dev.txt`; CI has no such step because it installs that file from scratch. `scripts/check.sh` then runs the checks in this exact order:
 
 1. `.venv/bin/ruff check .` — lint. Rule families are listed in `[tool.ruff.lint]` in `pyproject.toml`.
 2. `.venv/bin/ruff format --check .` — formatting is verified, not applied. Run `.venv/bin/ruff format .` first to apply it.

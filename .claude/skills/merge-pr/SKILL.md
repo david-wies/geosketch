@@ -26,9 +26,9 @@ of Done, and the "Git workflow" rules.
 2. **Confirm CI is green on the current head.** Every check in
    `gh pr checks <N>` must have finished and passed.
 
-3. **Confirm the green run is recent.** `requirements-dev.txt` sets minimum
-   versions (such as `pylint>=4.1.3`), not exact ones, so a newer linter can fail
-   code that passed a few days ago. If the run is more than a day old, rerun it
+3. **Confirm the green run is recent.** `requirements-dev.txt` pins the
+   packages that `lint` and `test` use, but `build-wheel` installs the newest
+   NumPy, SciPy, Shapely and matplotlib, so a new release can still break it. If the run is more than a day old, rerun it
    with `gh run rerun <run-id>` and wait for green.
 
 ## Merge

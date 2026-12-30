@@ -7,6 +7,9 @@
 # As in CI, a failed check does not stop the ones after it. The script lists the
 # failures at the end and exits with status 1 if there were any.
 #
+# Before the checks it compares the virtualenv with requirements-dev.txt. CI has
+# no such step because it installs that file from scratch on every run.
+#
 # Keep this script in lockstep with ci.yml: if a step is added, removed, or
 # reordered there, mirror the change here (and vice versa).
 #
@@ -60,11 +63,22 @@ run_test() {
   check "[test 1/1] pytest --cov" "$BIN/pytest" --cov --tb=short
 }
 
+check_venv() {
+  check "[venv] check_venv.py" "$PYTHON" scripts/check_venv.py requirements-dev.txt
+}
+
 STAGE="${1:-all}"
 case "$STAGE" in
-  lint) run_lint ;;
-  test) run_test ;;
+  lint)
+    check_venv
+    run_lint
+    ;;
+  test)
+    check_venv
+    run_test
+    ;;
   all)
+    check_venv
     run_lint
     run_test
     ;;
