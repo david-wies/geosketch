@@ -103,7 +103,7 @@ jobs:
 
       - name: Test (pytest)
         # The UI tests open Tk windows; the runner has no display.
-        run: xvfb-run -a pytest --cov --tb=short
+        run: xvfb-run -a pytest --cov --tb=short -rs
 
   # Not part of scripts/check.sh. Mirrors the build and smoke-test steps in
   # release.yml, so a packaging break shows up on the pull request rather than

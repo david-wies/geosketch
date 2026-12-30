@@ -46,10 +46,11 @@ from geometry.services.render import (
     build_2d_instructions,
 )
 from geometry.utils.constants import EPS_DISTANCE
+from geometry.utils.id_factory import IDFactory
 from tests.builders import full_scene, line, poly, pt, ray
 
-# A UTM-sized origin, where float32 resolves northing only to 0.25 m.
-_E, _N = 500_000.25, 4_000_000.75
+# A UTM-sized origin that float32 cannot hold: it resolves this northing only to 0.25 m.
+_E, _N = 500_000.1, 4_000_000.3
 _THIRTY = math.radians(30.0)
 _SIN30, _COS30 = 0.5, math.sqrt(3.0) / 2.0
 
@@ -64,13 +65,7 @@ def _points(objects: Mapping[str, GeoObject]) -> dict[str, Point]:
 
 def _scene() -> dict[str, GeoObject]:
     """The full scene, with IDs numbered per prefix."""
-    counts: dict[str, int] = {}
-
-    def mint(prefix: str) -> str:
-        counts[prefix] = counts.get(prefix, 0) + 1
-        return f"{prefix}_{counts[prefix]:03d}"
-
-    return _store(*full_scene(mint))
+    return _store(*full_scene(IDFactory().next_id))
 
 
 def _build(objects: Mapping[str, GeoObject], selected: str | None = None):
@@ -151,17 +146,17 @@ def test_line_has_its_two_defining_points():
 )
 @pytest.mark.parametrize("type_name", ["ray", "tangent", "vector"])
 def test_directed_objects_respect_the_direction_mode(type_name, mode, unit):
-    changes = {"direction": _THIRTY, "direction_mode": mode, "elevation": 0.0}
-    others: list[GeoObject] = [pt("pt_o", _E, _N)]
     obj: GeoObject
     if type_name == "ray":
         obj, kind, reach = ray("ry_1", "pt_o", _THIRTY, mode), "ray", 1.0
     elif type_name == "tangent":
-        obj = dataclasses.replace(_scene()["tg_001"], point_id="pt_o", **changes)
+        obj = dataclasses.replace(
+            _scene()["tg_001"], point_id="pt_o", direction=_THIRTY, direction_mode=mode
+        )
         kind, reach = "line", 1.0
     else:
         obj, kind, reach = _vector(8.0, direction_mode=mode), "arrow", 8.0
-    instruction = _single(obj, *others)
+    instruction = _single(obj, pt("pt_o", _E, _N))
     assert instruction.kind == kind
     _assert_coords(instruction, [(_E, _N), (_E + reach * unit[0], _N + reach * unit[1])])
 
@@ -256,15 +251,22 @@ def test_polygon_keeps_its_stored_vertex_order(order):
     assert instruction.style["linewidth"] == render.DEFAULT_STROKE_WIDTH
 
 
-@pytest.mark.parametrize("layers", [("pg_1", "pg_2"), ("pt_a", "pg_1", "pg_2")])
-def test_solid_draws_its_first_polygon_layer(layers):
+@pytest.mark.parametrize(
+    ("layers", "outline"),
+    [
+        (("pg_1", "pg_2"), [(0, 0), (4, 0), (1, 3)]),
+        (("pg_2", "pg_1"), [(4, 0), (1, 3), (0, 0)]),
+        (("pt_a", "pg_1", "pg_2"), [(0, 0), (4, 0), (1, 3)]),
+    ],
+)
+def test_solid_draws_its_first_polygon_layer(layers, outline):
     solid = dataclasses.replace(_scene()["so_001"], layers=layers, fill_color="#777777")
     assert isinstance(solid, Solid)
     first = poly("pg_1", ("pt_a", "pt_b", "pt_c"))
     second = poly("pg_2", ("pt_b", "pt_c", "pt_a"))
     instruction = _single(solid, *_CORNERS, first, second)
     assert instruction.kind == "polygon"
-    _assert_coords(instruction, [(0, 0), (4, 0), (1, 3)])
+    _assert_coords(instruction, outline)
     assert instruction.style["facecolor"] == "#777777"
 
 
@@ -356,6 +358,7 @@ def test_nothing_to_highlight(selected):
 @pytest.mark.parametrize("obj_id", list(_scene()))
 def test_highlight_style_of_every_type(obj_id):
     scene = _scene()
+    scene[obj_id].alpha = 0.0
     base = [i for i in _build(scene) if i.obj_id == obj_id]
     highlight = build_2d_highlight(scene, _points(scene), obj_id)
     for before, after in zip(base, highlight, strict=True):
@@ -367,6 +370,10 @@ def test_highlight_style_of_every_type(obj_id):
             assert "color" not in after.style
         else:
             assert after.style["color"] == render.HIGHLIGHT_COLOR
+        if after.kind == "point":
+            # A ring, so that the marker inside it stays visible.
+            assert after.style["fillstyle"] == "none"
+            assert after.style["markeredgewidth"] == render.DEFAULT_STROKE_WIDTH
         size = "markersize" if after.kind == "point" else "linewidth"
         assert after.style[size] == render.HIGHLIGHT_SCALE * before.style[size]
 
@@ -390,12 +397,12 @@ def test_highlight_restyles_the_objects_own_instructions():
     assert axis.style["linestyle"] == "--"
 
 
-def test_highlighted_point_is_larger_and_opaque():
-    point = dataclasses.replace(pt("pt_o", 1, 2), alpha=0.0)
+def test_highlight_ring_encloses_the_point_marker():
+    point = pt("pt_o", 1, 2)
     (highlight,) = build_2d_highlight(_store(point), {"pt_o": point}, "pt_o")
-    assert highlight.style["markersize"] > render.DEFAULT_MARKER_SIZE
-    assert highlight.style["color"] == render.HIGHLIGHT_COLOR
-    assert highlight.style["alpha"] == 1.0
+    # The edge is centred on the marker's outline, so half of it lies inside.
+    hole = highlight.style["markersize"] - highlight.style["markeredgewidth"]
+    assert hole > _single(point).style["markersize"]
 
 
 def test_zorder_puts_surfaces_below_strokes_below_markers_below_the_highlight():
@@ -423,8 +430,11 @@ def test_zorder_puts_surfaces_below_strokes_below_markers_below_the_highlight():
     ["pg_001", "ln_001", "ry_001", "vc_001", "ci_001", "ba_001", "cy_001", "so_001", "tg_001"],
 )
 def test_dangling_point_reference_raises(obj_id):
+    scene = _scene()
+    # Only the Solid needs its layer: anywhere else, the Polygon would raise instead.
+    needed = {obj_id, "pg_001"} if obj_id == "so_001" else {obj_id}
     with pytest.raises(KeyError, match="pt_"):
-        build_2d_instructions({obj_id: _scene()[obj_id], "pg_001": _scene()["pg_001"]}, {})
+        build_2d_instructions({key: scene[key] for key in needed}, {})
 
 
 def test_dangling_solid_layer_raises():
@@ -469,6 +479,13 @@ def test_instruction_fields_are_read_only():
     instruction = _single(pt("pt_o", 0, 0))
     with pytest.raises(dataclasses.FrozenInstanceError):
         instruction.kind = "line"  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_instructions_compare_by_identity():
+    instruction = _single(pt("pt_o", 0, 0))
+    twin = dataclasses.replace(instruction)
+    assert instruction != twin
+    assert len({instruction, twin}) == 2
 
 
 def test_import_loads_no_gui_or_plotting_library():

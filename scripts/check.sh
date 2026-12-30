@@ -57,7 +57,7 @@ run_lint() {
 }
 
 run_test() {
-  local cmd=("$BIN/pytest" --cov --tb=short)
+  local cmd=("$BIN/pytest" --cov --tb=short -rs)
   # As in CI, a virtual display, so test windows do not flash on the desktop.
   if command -v xvfb-run >/dev/null; then
     cmd=(xvfb-run -a "${cmd[@]}")

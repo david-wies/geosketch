@@ -153,9 +153,10 @@ def build_2d_instructions(
     Raises
     ------
     KeyError
-        If a visible object refers to a missing Point or Solid layer.
+        If drawing a visible object needs a Point or Solid layer that is missing.
     TypeError
-        If a Solid layer to be drawn is not a Polygon.
+        If a Solid has no Polygon layer, or a layer before its first Polygon is
+        not a Point.
     ValueError
         If an object is not one of the ten supported types.
     """
@@ -176,8 +177,8 @@ def build_2d_highlight(
     """Describe only the highlight of the selected object.
 
     The highlight repeats the object's own instructions in the accent colour,
-    with a wider stroke or larger marker, unfilled and fully opaque, so it shows
-    even on a nearly transparent object.
+    with a wider stroke or larger marker, unfilled and fully opaque. It therefore
+    shows even on a nearly transparent object, and hides nothing inside it.
 
     Returns
     -------
@@ -368,6 +369,8 @@ def _highlighted(instruction: RenderInstruction) -> RenderInstruction:
         style |= {"edgecolor": HIGHLIGHT_COLOR, "facecolor": "none"}
     else:
         style["color"] = HIGHLIGHT_COLOR
+    if instruction.kind == "point":
+        style |= {"fillstyle": "none", "markeredgewidth": DEFAULT_STROKE_WIDTH}
     size = "markersize" if instruction.kind == "point" else "linewidth"
     style[size] *= HIGHLIGHT_SCALE
     return dataclasses.replace(instruction, style=style, highlight=True)

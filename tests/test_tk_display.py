@@ -15,6 +15,7 @@
 """Tests that Tk windows can be opened, and of the `tk_root` fixture's helpers."""
 
 import tkinter
+from collections.abc import Iterator
 
 import pytest
 
@@ -24,6 +25,8 @@ NO_DISPLAY_ERRORS = [
     "no display name and no $DISPLAY environment variable",
     'couldn\'t connect to display ":99"',
 ]
+# Tests of the failure catch both: an uncaught skip would skip them, not fail them.
+SKIP_OR_FAIL = (pytest.skip.Exception, pytest.fail.Exception)
 
 
 def test_tk_root_opens_and_destroys() -> None:
@@ -41,6 +44,23 @@ def test_fixture_yields_a_withdrawn_root(tk_root: tkinter.Tk) -> None:
     assert tk_root.state() == "withdrawn"
 
 
+@pytest.fixture(name="expect_destroyed")
+def _expect_destroyed() -> Iterator[list[tkinter.Tk]]:
+    """Check after the test that every root put in the list is destroyed.
+
+    Request it before `tk_root`, so that its teardown runs after that one.
+    """
+    roots: list[tkinter.Tk] = []
+    yield roots
+    for root in roots:
+        with pytest.raises(tkinter.TclError, match="application has been destroyed"):
+            root.winfo_exists()
+
+
+def test_fixture_destroys_its_root(expect_destroyed: list[tkinter.Tk], tk_root: tkinter.Tk) -> None:
+    expect_destroyed.append(tk_root)
+
+
 def test_fixture_tolerates_a_destroyed_root(tk_root: tkinter.Tk) -> None:
     # The assertion is the fixture teardown, which must not raise.
     tk_root.destroy()
@@ -54,9 +74,12 @@ def test_no_display_skips_outside_ci(message: str, environ: dict[str, str]) -> N
 
 
 @pytest.mark.parametrize("message", NO_DISPLAY_ERRORS)
-def test_no_display_fails_in_ci(message: str) -> None:
-    with pytest.raises(pytest.fail.Exception, match="Tk cannot open a display"):
-        handle_tk_error(tkinter.TclError(message), {"CI": "true"})
+@pytest.mark.parametrize("ci", ["true", "1"])
+def test_no_display_fails_in_ci(message: str, ci: str) -> None:
+    with pytest.raises(SKIP_OR_FAIL, match="Tk cannot open a display") as raised:
+        handle_tk_error(tkinter.TclError(message), {"CI": ci})
+
+    assert raised.type is pytest.fail.Exception
 
 
 def test_create_tk_root_reads_the_real_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,8 +88,10 @@ def test_create_tk_root_reads_the_real_environment(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(tkinter, "Tk", no_display)
     monkeypatch.setenv("CI", "true")
-    with pytest.raises(pytest.fail.Exception, match="Tk cannot open a display"):
+    with pytest.raises(SKIP_OR_FAIL, match="Tk cannot open a display") as raised:
         create_tk_root()
+
+    assert raised.type is pytest.fail.Exception
 
 
 @pytest.mark.parametrize("environ", [{}, {"CI": "true"}])

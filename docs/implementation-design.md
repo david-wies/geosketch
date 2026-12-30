@@ -1147,7 +1147,7 @@ class RenderInstruction:
 
 | `kind` | `coords` | Artist | Other style keys |
 | -- | -- | -- | -- |
-| `"point"` | one position | `Line2D` | `color`, `marker`, `markersize` |
+| `"point"` | one position | `Line2D` | `color`, `marker`, `markersize`; `fillstyle` and `markeredgewidth` on a highlight |
 | `"line"` | two points; the canvas extends the line to the viewport | `Line2D` | `color`, `linewidth` |
 | `"ray"` | origin and a second point; the canvas extends it past the second | `Line2D` | `color`, `linewidth` |
 | `"segment"` | both ends; not extended | `Line2D` | `color`, `linewidth`, `linestyle` when dashed |
@@ -1191,9 +1191,9 @@ def build_2d_highlight(
     """Describe only the highlight of the selected object."""
 ```
 
-Objects are drawn in store order, and `zorder` puts surfaces below strokes, strokes below point markers and the highlight on top. A missing Point or layer raises `KeyError`, a layer of the wrong type `TypeError`, and an unsupported object type `ValueError`.
+Objects are drawn in store order, and `zorder` puts surfaces below strokes, strokes below point markers and the highlight on top. A missing Point or layer that the drawing needs raises `KeyError`, a layer of the wrong type before the first Polygon `TypeError`, and an unsupported object type `ValueError`.
 
-**Selection highlight**: the selected object's own instructions, repeated with `highlight=True` in the accent colour, with the stroke width or marker size doubled, no fill and `alpha` 1.0. The object's normal instructions do not change with the selection, so the canvas can save the background without the highlight and call only `build_2d_highlight` when the selection changes. There is no highlight for `None`, an unknown ID or a hidden object.
+**Selection highlight**: the selected object's own instructions, repeated with `highlight=True` in the accent colour, with the stroke width or marker size doubled, no fill and `alpha` 1.0. A marker's highlight is therefore a ring around it. The object's normal instructions do not change with the selection, so the canvas can save the background without the highlight and call only `build_2d_highlight` when the selection changes. There is no highlight for `None`, an unknown ID or a hidden object.
 
 #### Planned builders
 
@@ -1646,11 +1646,16 @@ class CanvasView:
 
     def full_redraw(self) -> None:
         """Draw build_2d_instructions() without a selection, save the blit buffer,
-        then draw build_2d_highlight() on top. Keeps the current view limits.
+        then draw build_2d_highlight() on top. Keeps the current view limits,
+        except after a project load, when it fits the view to the scene.
         """
 
     def blit_selection(self, obj_id: str | None) -> None:
-        """Restore the buffer, draw only build_2d_highlight(), blit."""
+        """Restore the buffer, draw only build_2d_highlight(), blit.
+
+        Uses the objects as they were at the last full_redraw(), so that on a
+        stale canvas the highlight still matches the drawn scene.
+        """
 
     def on_resize(self, event) -> None:
         """Trigger full_redraw."""
@@ -2226,7 +2231,7 @@ The `EventBus` holds subscribers strongly (confirmed by implementation). UI comp
 
 ### 13.10 `horizontal_unit_vector()` is 2D — intentional
 
-`horizontal_unit_vector(obj)` (renamed from `direction_unit_vector`) returns a 2D `(e, n)` unit vector. It is used by `ray_polygon_distance()`, which is a 2D operation (ray-polygon in the horizontal plane). For the 3D view, rays are rendered using `(sin(az)*cos(el), cos(az)*cos(el), sin(el))` — this computation lives in `build_3d_instructions()` and does not go through `horizontal_unit_vector()`. Do not change `horizontal_unit_vector()` to 3D; doing so would break the 2D ray-polygon distance calculation.
+`horizontal_unit_vector(obj)` (renamed from `direction_unit_vector`) returns a 2D `(e, n)` unit vector. It is used by `ray_polygon_distance()`, which is a 2D operation (ray-polygon in the horizontal plane), and by the 2D render builders. For the 3D view, rays are rendered using `(sin(az)*cos(el), cos(az)*cos(el), sin(el))` — this computation lives in `build_3d_instructions()` and does not go through `horizontal_unit_vector()`. Do not change `horizontal_unit_vector()` to 3D; doing so would break the 2D ray-polygon distance calculation and the 2D builders.
 
 ### 13.11 `distance()` is now 3D — test impact
 

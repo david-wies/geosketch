@@ -26,7 +26,7 @@ ______________________________________________________________________
 
 **scipy for convex hull**: `scipy.spatial.ConvexHull` uses QHull (C library, O(n log n) expected). Critically, it returns vertex indices into the original point array, making it trivial to build the hull polygon from existing Point IDs without creating new point objects. `shapely.convex_hull` computes the same geometry but returns a new coordinate array that must then be matched back to existing Point objects — expensive and error-prone. Use `scipy` here.
 
-**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (the whole scene, without the selection highlight) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. This reduces selection-highlight latency to \<5 ms.
+**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (the whole scene, without the selection highlight) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. This reduces selection-highlight latency to under 10 ms.
 
 **No numba**: JIT warm-up cost (~1 s for the first call per function) would hurt responsiveness on first use. Scene sizes never justify it. Use NumPy vectorization for any tight loops.
 
@@ -353,7 +353,7 @@ The full redraw path and the selection-highlight path are distinct:
 
 **Full redraw** (trigger: Refresh button, pan/zoom, project load, window resize, tab activation when stale):
 
-1. Remove the old artists but keep the view limits: `ax.clear()` resets them, which would undo the pan or zoom that triggered the redraw.
+1. Remove the old artists but keep the view limits: `ax.clear()` resets them, which would undo the pan or zoom that triggered the redraw. After a project load, fit the view to the scene instead, because UTM coordinates lie far outside the default limits.
 2. Fetch the `RenderInstruction` list from `services/render.py` (2D or slice builder), without a selection.
 3. Add an artist for each instruction. Hidden objects have none; `alpha` and colors are in the style.
 4. `canvas.draw()` — render the scene.
@@ -364,7 +364,7 @@ The full redraw path and the selection-highlight path are distinct:
 **Selection-highlight update only** (trigger: selection changes):
 
 1. `canvas.restore_region(bg)` — restore saved background.
-2. Replace the previous highlight artists on the axes with those of `build_2d_highlight()` (2D tab) and draw them.
+2. Replace the previous highlight artists on the axes with those of `build_2d_highlight()` (2D tab) and draw them. Pass it the objects as they were at the last full redraw, so that on a stale canvas the highlight still matches the drawn scene.
 3. `canvas.blit(ax.bbox)` — push just the highlight to screen.
 4. No other object is recomputed or redrawn.
 
