@@ -59,6 +59,16 @@ def test_no_display_fails_in_ci(message: str) -> None:
         handle_tk_error(tkinter.TclError(message), {"CI": "true"})
 
 
+def test_create_tk_root_reads_the_real_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_display() -> None:
+        raise tkinter.TclError(NO_DISPLAY_ERRORS[0])
+
+    monkeypatch.setattr(tkinter, "Tk", no_display)
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(pytest.fail.Exception, match="Tk cannot open a display"):
+        create_tk_root()
+
+
 @pytest.mark.parametrize("environ", [{}, {"CI": "true"}])
 def test_other_tk_errors_propagate(environ: dict[str, str]) -> None:
     error = tkinter.TclError("unknown option")

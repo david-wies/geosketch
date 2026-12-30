@@ -45,10 +45,10 @@ from geometry.services.render import (
     build_2d_highlight,
     build_2d_instructions,
 )
-from geometry.utils.constants import EPS_ANGLE, EPS_DISTANCE
+from geometry.utils.constants import EPS_DISTANCE
 from tests.builders import full_scene, line, poly, pt, ray
 
-# A UTM-sized origin, where float32 would lose the metre digits.
+# A UTM-sized origin, where float32 resolves northing only to 0.25 m.
 _E, _N = 500_000.25, 4_000_000.75
 _THIRTY = math.radians(30.0)
 _SIN30, _COS30 = 0.5, math.sqrt(3.0) / 2.0
@@ -188,6 +188,9 @@ def test_vector_with_an_endpoint_ends_on_that_point():
     assert instruction.style["alpha"] == 0.6
     assert instruction.style["linewidth"] == render.DEFAULT_STROKE_WIDTH
     assert instruction.style["shrinkA"] == instruction.style["shrinkB"] == 0.0
+    assert instruction.style["arrowstyle"] == "-|>"
+    # At matplotlib's default of 1 the head is too small to see.
+    assert instruction.style["mutation_scale"] > 5
 
 
 @pytest.mark.parametrize("obj_id", ["ci_001", "ba_001", "cy_001"])
@@ -212,13 +215,21 @@ def test_round_objects_are_an_arc_with_center_and_radius(obj_id):
 
 
 def test_inclined_cylinder_adds_its_dashed_projected_axis():
-    cylinder = _inclined_cylinder(_THIRTY, math.pi / 3, height=10.0)
+    cylinder = dataclasses.replace(_inclined_cylinder(_THIRTY, math.pi / 3, height=10.0), alpha=0.3)
     base, axis = _only(cylinder, pt("pt_o", _E, _N))
     assert base.kind == "arc"
     assert axis.kind == "segment"
     _assert_coords(axis, [(_E, _N), (_E + 5 * _SIN30, _N + 5 * _COS30)])
     assert axis.style["linestyle"] == "--"
     assert axis.style["color"] == cylinder.line_color
+    assert axis.style["alpha"] == 0.3
+    assert axis.style["linewidth"] == render.DEFAULT_STROKE_WIDTH
+
+
+def test_cylinder_axis_just_above_the_tolerance_is_kept():
+    height = 4.0
+    cylinder = _inclined_cylinder(0.0, math.acos(3 * EPS_DISTANCE / height), height)
+    assert [i.kind for i in _only(cylinder, pt("pt_o", 0, 0))] == ["arc", "segment"]
 
 
 def test_cylinder_axis_that_projects_to_a_point_is_left_out():
@@ -242,6 +253,7 @@ def test_polygon_keeps_its_stored_vertex_order(order):
     assert instruction.style["edgecolor"] == "#0000aa"
     assert instruction.style["facecolor"] == "#00ff00"
     assert instruction.style["alpha"] == 0.2
+    assert instruction.style["linewidth"] == render.DEFAULT_STROKE_WIDTH
 
 
 @pytest.mark.parametrize("layers", [("pg_1", "pg_2"), ("pt_a", "pg_1", "pg_2")])
@@ -266,7 +278,7 @@ def _vertical_objects() -> list[GeoObject]:
         _vector(5.0, endpoint_id="pt_up"),
         _vector(5.0, up),
         dataclasses.replace(ray("ry_1", "pt_o", _THIRTY), elevation=up),
-        dataclasses.replace(ray("ry_1", "pt_o", _THIRTY), elevation=-(up - EPS_ANGLE / 2)),
+        dataclasses.replace(ray("ry_1", "pt_o", _THIRTY), elevation=-(up - EPS_DISTANCE / 2)),
         dataclasses.replace(
             _scene()["tg_001"], point_id="pt_o", shape_type="ball", shape_id="ba_1", elevation=up
         ),
@@ -282,13 +294,18 @@ def test_vertical_object_is_a_marker_in_its_line_color(obj):
     _assert_coords(base, [(_E, _N)])
     assert base.style["color"] == "#aa0000"
     assert base.style["alpha"] == 0.5
+    # A ring around the Point at its foot: larger, and between strokes and Points.
+    foot = _build(store)[0]
+    assert base.style["markersize"] > foot.style["markersize"]
+    stroke = _single(line("ln_9", "pt_o", "pt_b"), pt("pt_o", 0, 0), pt("pt_b", 1, 0))
+    assert stroke.style["zorder"] < base.style["zorder"] < foot.style["zorder"]
     (highlight,) = build_2d_highlight(store, _points(store), obj.id)
     assert highlight.kind == "point"
     assert highlight.style["markersize"] > base.style["markersize"]
 
 
 def test_nearly_vertical_objects_keep_their_direction():
-    steep = dataclasses.replace(ray("ry_1", "pt_o", 0.0), elevation=math.pi / 2 - 100 * EPS_ANGLE)
+    steep = dataclasses.replace(ray("ry_1", "pt_o", 0.0), elevation=math.pi / 2 - 3 * EPS_DISTANCE)
     assert _single(steep, pt("pt_o", 0, 0)).kind == "ray"
     short = line("ln_1", "pt_o", "pt_b")
     ends = pt("pt_o", 0, 0), pt("pt_b", 3 * EPS_DISTANCE, 0)
@@ -334,6 +351,24 @@ def test_nothing_to_highlight(selected):
     scene["ln_001"].visibility = False
     assert build_2d_highlight(scene, _points(scene), selected) == []
     assert _dump(_build(scene, selected)) == _dump(_build(scene))
+
+
+@pytest.mark.parametrize("obj_id", list(_scene()))
+def test_highlight_style_of_every_type(obj_id):
+    scene = _scene()
+    base = [i for i in _build(scene) if i.obj_id == obj_id]
+    highlight = build_2d_highlight(scene, _points(scene), obj_id)
+    for before, after in zip(base, highlight, strict=True):
+        assert after.style["alpha"] == 1.0
+        if after.kind in ("polygon", "arc"):
+            assert after.style["edgecolor"] == render.HIGHLIGHT_COLOR
+            assert after.style["facecolor"] == "none"
+            # Patches fill with a plain ``color``, overriding ``facecolor``.
+            assert "color" not in after.style
+        else:
+            assert after.style["color"] == render.HIGHLIGHT_COLOR
+        size = "markersize" if after.kind == "point" else "linewidth"
+        assert after.style[size] == render.HIGHLIGHT_SCALE * before.style[size]
 
 
 def test_highlight_restyles_the_objects_own_instructions():

@@ -57,7 +57,7 @@ from geometry.models.solid import Solid
 from geometry.models.tangent import Tangent
 from geometry.models.vector import Vector
 from geometry.services.geometry import cylinder_axis_vector, horizontal_unit_vector
-from geometry.utils.constants import EPS_ANGLE, EPS_DISTANCE
+from geometry.utils.constants import EPS_DISTANCE
 
 __all__ = [
     "DEFAULT_MARKER_SIZE",
@@ -76,11 +76,14 @@ HIGHLIGHT_COLOR: str = "#ff6d00"
 HIGHLIGHT_SCALE: float = 2.0
 
 _ARROW_HEAD_SCALE = 12.0
+# Larger than a Point marker, to show as a ring around the Point it starts from.
+_VERTICAL_MARKER_SIZE = 1.75 * DEFAULT_MARKER_SIZE
 
 # Set on every instruction, because the default order differs between the
 # matplotlib artist classes.
 _Z_SURFACE = 1.0
 _Z_STROKE = 2.0
+_Z_VERTICAL = 2.5
 _Z_MARKER = 3.0
 _Z_HIGHLIGHT = 4.0
 
@@ -230,10 +233,11 @@ def _coords(points: Iterable[Point]) -> np.ndarray:
 def _unit_step(obj: Ray | Tangent, start: Point) -> np.ndarray:
     """``start``, and the point one horizontal metre along the bearing of ``obj``.
 
-    Both rows are ``start`` when ``obj`` is vertical.
+    Both rows are ``start`` when ``obj`` is vertical: a metre along it moves no
+    more than ``EPS_DISTANCE`` horizontally, so its bearing may be rounding noise.
     """
     ends = _coords([start, start])
-    if math.pi / 2 - abs(obj.elevation) > EPS_ANGLE:
+    if math.cos(obj.elevation) > EPS_DISTANCE:
         ends[1] += horizontal_unit_vector(obj)
     return ends
 
@@ -258,11 +262,13 @@ def _directed(
 ) -> RenderInstruction:
     """Draw ``obj`` along ``ends``, or as a marker if it is vertical.
 
-    A vertical object has no direction in the plane, and the marker keeps it
-    visible and selectable.
+    A vertical object has no direction in the plane. Its marker is larger than
+    that of a Point and drawn below it, so that both stay visible.
     """
     if not _has_length(ends):
-        return _marker(obj, ends[:1], color)
+        marker = _marker(obj, ends[:1], color)
+        marker.style.update(markersize=_VERTICAL_MARKER_SIZE, zorder=_Z_VERTICAL)
+        return marker
     style = _stroke_style(obj, color)
     if kind == "arrow":
         # Without the zero shrink, matplotlib stops the arrow short of its ends.
@@ -334,7 +340,10 @@ def _cylinder(cylinder: Cylinder, base_center: Point) -> list[RenderInstruction]
 
 
 def _first_polygon_layer(solid: Solid, objects: Mapping[str, GeoObject]) -> Polygon:
-    """The lowest Polygon layer of ``solid``; the first layer may be a nadir Point.
+    """The first Polygon layer of ``solid``, the lowest one in an ordered stack.
+
+    A nadir Point may come before it. The facets of a 3D hull are unordered, so
+    for such a Solid this is not its outline.
 
     Raises
     ------

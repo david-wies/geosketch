@@ -75,7 +75,7 @@ class Cylinder(GeoObject):
     line_color : str
         Edge/stroke color.
     fill_color : str
-        Face fill color (rendered in 3D and Slice views).
+        Face fill color (fills the 2D footprint; also rendered in 3D and Slice views).
 
     See Also
     --------

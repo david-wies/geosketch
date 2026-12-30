@@ -289,7 +289,7 @@ class Solid(GeoObject):
     line_color : str
         Edge/stroke color.
     fill_color : str
-        Face fill color (rendered in 3D and Slice views).
+        Face fill color (fills the 2D footprint; also rendered in 3D and Slice views).
     """
     layers: list[str]
     line_color: str
@@ -1169,7 +1169,7 @@ class RenderInstruction:
 | Cylinder | `"arc"` for the base; an inclined one adds a dashed `"segment"` to the projected centre of the top, unless that is within `EPS_DISTANCE` of the base centre |
 | Solid | `"polygon"` of the first Polygon in `layers`; the first layer may be a nadir Point |
 
-**Vertical objects** have no direction in the plane, so they become a `"point"` in their `line_color`. This applies to a Line or Vector whose ends are within `EPS_DISTANCE` in `(E, N)`, and to a Ray or Tangent whose elevation is within `EPS_ANGLE` of ±π/2. The canvas therefore never receives a zero-length line.
+**Vertical objects** have no direction in the plane, so they become a `"point"` in their `line_color`. That marker is larger than a Point marker and has a `zorder` between strokes and Points, so it shows as a ring around the Point it starts from. The rule applies to a Line or Vector whose ends are within `EPS_DISTANCE` in `(E, N)`, and to a Ray or Tangent that moves no more than `EPS_DISTANCE` horizontally over 1 m. The canvas therefore never receives a zero-length line.
 
 **Known limit:** for a Solid from a rank-3 `convex_hull_3d()`, `layers` are facets in no particular order, so the first one is not the outline of the Solid.
 
@@ -1646,7 +1646,7 @@ class CanvasView:
 
     def full_redraw(self) -> None:
         """Draw build_2d_instructions() without a selection, save the blit buffer,
-        then draw build_2d_highlight() on top.
+        then draw build_2d_highlight() on top. Keeps the current view limits.
         """
 
     def blit_selection(self, obj_id: str | None) -> None:
