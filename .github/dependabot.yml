@@ -11,6 +11,10 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
+    # By default only direct dependencies are updated. The lock file also pins
+    # the indirect ones.
+    allow:
+      - dependency-type: "all"
     # Bundle bumps into one PR per group so the PR limit isn't eaten by
     # individual version bumps.
     groups:

@@ -23,16 +23,40 @@ Packages that are installed but not locked are ignored.
 Usage: ``python scripts/check_venv.py LOCK_FILE``
 """
 
-import re
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-_PIN = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)")
+try:
+    from packaging.requirements import InvalidRequirement, Requirement
+except ImportError:
+    # Without an explanation, an empty virtualenv would only show a traceback.
+    sys.exit(
+        "The virtualenv does not match the lock file: packaging is not installed.\n"
+        "Install the lock file as described in CLAUDE.md."
+    )
+
+INSTALL = ".venv/bin/python -m pip install -r"
+
+
+def _parse_pin(entry: str) -> tuple[Requirement, str] | None:
+    """Return the requirement and its exact version, or None if it has none."""
+    try:
+        requirement = Requirement(entry)
+    except InvalidRequirement:
+        return None
+    specifiers = list(requirement.specifier)
+    if len(specifiers) != 1 or specifiers[0].operator != "==":
+        return None
+    locked = specifiers[0].version
+    return None if locked.endswith("*") else (requirement, locked)
 
 
 def read_pins(text: str) -> dict[str, str]:
     """Return the version pinned for each package in a lock file.
+
+    Pins whose environment marker excludes this platform are left out, because
+    pip does not install them either.
 
     Raises ``ValueError`` for a line that is not an exact pin, and for a file
     with no pins, so that a file this parser cannot read never passes.
@@ -42,10 +66,12 @@ def read_pins(text: str) -> dict[str, str]:
         entry = line.strip()
         if not entry or entry.startswith("#"):
             continue
-        match = _PIN.match(entry)
-        if match is None:
+        pin = _parse_pin(entry)
+        if pin is None:
             raise ValueError(f"line {number} is not an exact pin: {entry}")
-        pins[match[1]] = match[2]
+        requirement, locked = pin
+        if requirement.marker is None or requirement.marker.evaluate():
+            pins[requirement.name] = locked
     if not pins:
         raise ValueError("no pinned packages found")
     return pins
@@ -65,6 +91,21 @@ def find_mismatches(pins: dict[str, str]) -> list[str]:
     return messages
 
 
+def fix_command(path: str) -> str:
+    """Return the advice for bringing the virtualenv in line with the lock file.
+
+    A symlinked ``.venv`` belongs to another checkout, so installing through it
+    would change the packages of every session that shares it.
+    """
+    if Path(".venv").is_symlink():
+        return (
+            ".venv is a link to a shared virtualenv, so do not install into it. "
+            "To give this worktree its own, run:\n"
+            f"  rm .venv && python3 -m venv .venv && {INSTALL} {path}"
+        )
+    return f"To fix it, run: {INSTALL} {path}"
+
+
 def main(path: str) -> int:
     """Print every mismatch and return the exit status."""
     try:
@@ -78,7 +119,7 @@ def main(path: str) -> int:
     print(f"The virtualenv does not match {path}:", file=sys.stderr)
     for message in mismatches:
         print(f"  {message}", file=sys.stderr)
-    print(f"To fix it, run: .venv/bin/python -m pip install -r {path}", file=sys.stderr)
+    print(fix_command(path), file=sys.stderr)
     return 1
 
 

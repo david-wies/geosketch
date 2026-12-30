@@ -28,8 +28,9 @@ of Done, and the "Git workflow" rules.
 
 3. **Confirm the green run is recent.** `requirements-dev.txt` pins the
    packages that `lint` and `test` use, but `build-wheel` installs the newest
-   NumPy, SciPy, Shapely and matplotlib, so a new release can still break it. If the run is more than a day old, rerun it
-   with `gh run rerun <run-id>` and wait for green.
+   NumPy, SciPy, Shapely and matplotlib, so a new release can still break it.
+   If the run is more than a day old, rerun it with `gh run rerun <run-id>` and
+   wait for green.
 
 ## Merge
 
