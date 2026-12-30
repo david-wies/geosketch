@@ -103,7 +103,7 @@ tests/                  ← pytest suite
 main.py                 ← thin shim for `python main.py` during development only
 pyproject.toml
 requirements.txt        ← numpy, matplotlib, shapely, scipy
-requirements-dev.in     ← adds ruff, pytest, pytest-cov, flake8, pylint, pyright, yamllint, pymarkdownlnt, mdformat, mdformat-gfm
+requirements-dev.in     ← adds ruff, pytest, pytest-cov, flake8, pylint, pyright, yamllint, pymarkdownlnt, mdformat, mdformat-gfm, packaging
 requirements-dev.txt    ← lock file compiled from requirements-dev.in; CI and the virtualenv install it
 ```
 

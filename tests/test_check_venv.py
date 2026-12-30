@@ -59,7 +59,7 @@ def test_matching_packages_pass(tmp_path: Path, lock: str) -> None:
 
 def test_every_mismatch_is_reported(tmp_path: Path) -> None:
     """Wrong and missing packages are all listed, with the command that fixes them."""
-    lock = f"numpy==0.0.1\nno-such-package==1.0\npytest=={version('pytest')}\n"
+    lock = f"no-such-package==1.0\nnumpy==0.0.1\npytest=={version('pytest')}\n"
     status, errors = _check(tmp_path, lock)
     assert status == 1
     assert f"numpy: installed {NUMPY}, locked at 0.0.1" in errors
@@ -83,13 +83,23 @@ def test_any_other_version_fails(tmp_path: Path, locked: str) -> None:
     assert f"numpy: installed {NUMPY}, locked at {locked}\n" in errors
 
 
+def test_own_virtualenv_is_installed_into(tmp_path: Path) -> None:
+    """With a real ``.venv`` directory the fix is a plain install."""
+    (tmp_path / ".venv").mkdir()
+    status, errors = _check(tmp_path, "numpy==0.0.1\n")
+    assert status == 1
+    assert "To fix it, run: .venv/bin/python -m pip install -r lock.txt\n" in errors
+    assert "rm .venv" not in errors
+
+
 def test_shared_virtualenv_is_not_offered_for_install(tmp_path: Path) -> None:
     """With a symlinked ``.venv`` the fix replaces the link before installing."""
     (tmp_path / "shared").mkdir()
     (tmp_path / ".venv").symlink_to("shared")
     status, errors = _check(tmp_path, "numpy==0.0.1\n")
     assert status == 1
-    assert "rm .venv && python3 -m venv .venv && .venv/bin/python -m pip install" in errors
+    install = ".venv/bin/python -m pip install -r lock.txt"
+    assert f"rm .venv && python3 -m venv .venv && {install}\n" in errors
 
 
 def test_virtualenv_without_packages_fails(tmp_path: Path) -> None:

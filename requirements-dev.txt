@@ -64,6 +64,7 @@ numpy==2.6.0
     #   shapely
 packaging==26.4
     # via
+    #   -r requirements-dev.in
     #   matplotlib
     #   pytest
 pathspec==1.1.1

@@ -15,6 +15,9 @@ updates:
     # the indirect ones.
     allow:
       - dependency-type: "all"
+    # Leave a range alone when it already allows the new release. If Dependabot
+    # raised the ranges in pyproject.toml, it would not recompile the lock file.
+    versioning-strategy: "increase-if-necessary"
     # Bundle bumps into one PR per group so the PR limit isn't eaten by
     # individual version bumps.
     groups:
