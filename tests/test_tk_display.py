@@ -15,17 +15,16 @@
 """Tests that Tk windows can be opened, and of the `tk_root` fixture's helpers."""
 
 import tkinter
-from collections.abc import Iterator
 
 import pytest
 
-from tests.conftest import create_tk_root, destroy_tk_root, handle_tk_error
+from tests.conftest import create_tk_root, destroy_tk_root, handle_tk_error, open_tk_root
 
 NO_DISPLAY_ERRORS = [
     "no display name and no $DISPLAY environment variable",
     'couldn\'t connect to display ":99"',
 ]
-# Tests of the failure catch both: an uncaught skip would skip them, not fail them.
+# Caught together, because an uncaught skip would skip the test instead of failing it.
 SKIP_OR_FAIL = (pytest.skip.Exception, pytest.fail.Exception)
 
 
@@ -44,21 +43,26 @@ def test_fixture_yields_a_withdrawn_root(tk_root: tkinter.Tk) -> None:
     assert tk_root.state() == "withdrawn"
 
 
-@pytest.fixture(name="expect_destroyed")
-def _expect_destroyed() -> Iterator[list[tkinter.Tk]]:
-    """Check after the test that every root put in the list is destroyed.
+def test_window_is_destroyed_on_exit() -> None:
+    with open_tk_root() as root:
+        assert root.winfo_exists()
 
-    Request it before `tk_root`, so that its teardown runs after that one.
-    """
-    roots: list[tkinter.Tk] = []
-    yield roots
-    for root in roots:
-        with pytest.raises(tkinter.TclError, match="application has been destroyed"):
-            root.winfo_exists()
+    with pytest.raises(tkinter.TclError, match="application has been destroyed"):
+        root.winfo_exists()
 
 
-def test_fixture_destroys_its_root(expect_destroyed: list[tkinter.Tk], tk_root: tkinter.Tk) -> None:
-    expect_destroyed.append(tk_root)
+def test_errors_in_callbacks_are_raised_on_exit() -> None:
+    first, second = ValueError("first"), KeyError("second")
+
+    def fail(error: Exception) -> None:
+        raise error
+
+    with pytest.raises(ExceptionGroup, match="Tk callbacks") as raised, open_tk_root() as root:
+        root.after_idle(fail, first)
+        root.after_idle(fail, second)
+        root.update()
+
+    assert raised.value.exceptions == (first, second)
 
 
 def test_fixture_tolerates_a_destroyed_root(tk_root: tkinter.Tk) -> None:
@@ -98,7 +102,7 @@ def test_create_tk_root_reads_the_real_environment(monkeypatch: pytest.MonkeyPat
 def test_other_tk_errors_propagate(environ: dict[str, str]) -> None:
     error = tkinter.TclError("unknown option")
 
-    with pytest.raises(tkinter.TclError) as raised:
+    with pytest.raises((tkinter.TclError, *SKIP_OR_FAIL)) as raised:
         handle_tk_error(error, environ)
 
     assert raised.value is error

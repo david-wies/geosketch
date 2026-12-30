@@ -17,6 +17,7 @@
 import os
 import tkinter
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import NoReturn
 
 import pytest
@@ -72,12 +73,30 @@ def destroy_tk_root(root: tkinter.Tk) -> None:
             raise
 
 
-@pytest.fixture
-def tk_root() -> Iterator[tkinter.Tk]:
-    """Yield a withdrawn Tk root window and destroy it after the test."""
+@contextmanager
+def open_tk_root() -> Iterator[tkinter.Tk]:
+    """Open a withdrawn Tk root window and destroy it on exit.
+
+    Raises
+    ------
+    BaseExceptionGroup
+        On exit, if event handlers or `after` callbacks raised. Tk itself only
+        prints such errors, so a test would pass in spite of them.
+    """
     root = create_tk_root()
+    errors: list[BaseException] = []
+    root.report_callback_exception = lambda _type, error, _traceback: errors.append(error)
     try:
         root.withdraw()
         yield root
     finally:
         destroy_tk_root(root)
+    if errors:
+        raise BaseExceptionGroup("errors in Tk callbacks", errors)
+
+
+@pytest.fixture
+def tk_root() -> Iterator[tkinter.Tk]:
+    """Yield the window of `open_tk_root` for the duration of the test."""
+    with open_tk_root() as root:
+        yield root

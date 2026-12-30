@@ -433,10 +433,10 @@ def test_zorder_puts_surfaces_below_strokes_below_markers_below_the_highlight():
 )
 def test_dangling_point_reference_raises(obj_id):
     scene = _scene()
-    # Only the Solid needs its layer: anywhere else, the Polygon would raise instead.
-    needed = {obj_id, "pg_001"} if obj_id == "so_001" else {obj_id}
+    # The Solid needs its layer in the store. Hidden, the layer cannot raise itself.
+    scene["pg_001"].visibility = obj_id == "pg_001"
     with pytest.raises(KeyError, match="pt_"):
-        build_2d_instructions({key: scene[key] for key in needed}, {})
+        build_2d_instructions({obj_id: scene[obj_id], "pg_001": scene["pg_001"]}, {})
 
 
 @pytest.mark.parametrize(
