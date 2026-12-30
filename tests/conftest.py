@@ -80,7 +80,8 @@ def open_tk_root() -> Iterator[tkinter.Tk]:
     Raises
     ------
     BaseExceptionGroup
-        On exit, if event handlers or `after` callbacks raised. Tk itself only
+        On exit, if event handlers or `after` callbacks raised anything but
+        SystemExit, which tkinter handles itself. Tk only
         prints such errors, so a test would pass in spite of them.
     """
     root = create_tk_root()
