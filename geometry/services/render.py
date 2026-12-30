@@ -371,6 +371,7 @@ def _highlighted(instruction: RenderInstruction) -> RenderInstruction:
         style["color"] = HIGHLIGHT_COLOR
     if instruction.kind == "point":
         style |= {"fillstyle": "none", "markeredgewidth": DEFAULT_STROKE_WIDTH}
-    size = "markersize" if instruction.kind == "point" else "linewidth"
-    style[size] *= HIGHLIGHT_SCALE
+        style["markersize"] *= HIGHLIGHT_SCALE
+    else:
+        style["linewidth"] *= HIGHLIGHT_SCALE
     return dataclasses.replace(instruction, style=style, highlight=True)

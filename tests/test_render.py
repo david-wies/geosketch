@@ -23,6 +23,7 @@ import math
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import get_args
 
 import numpy as np
@@ -291,13 +292,12 @@ def _vertical_objects() -> list[GeoObject]:
 def test_vertical_object_is_a_marker_in_its_line_color(obj):
     obj = dataclasses.replace(obj, line_color="#aa0000", alpha=0.5)
     store = _store(pt("pt_o", _E, _N), pt("pt_up", _E, _N + EPS_DISTANCE / 2, 5), obj)
-    *_, base = _build(store)
+    foot, *_, base = _build(store)
     assert (base.obj_id, base.kind) == (obj.id, "point")
     _assert_coords(base, [(_E, _N)])
     assert base.style["color"] == "#aa0000"
     assert base.style["alpha"] == 0.5
     # A ring around the Point at its foot: larger, and between strokes and Points.
-    foot = _build(store)[0]
     assert base.style["markersize"] > foot.style["markersize"]
     stroke = _single(line("ln_9", "pt_o", "pt_b"), pt("pt_o", 0, 0), pt("pt_b", 1, 0))
     assert stroke.style["zorder"] < base.style["zorder"] < foot.style["zorder"]
@@ -324,9 +324,11 @@ def test_full_scene_is_drawn_in_store_order():
 
 def test_hidden_objects_are_left_out_but_still_locate_others():
     scene = _scene()
-    for obj in scene.values():
-        obj.visibility = obj.type == "line"
-    assert [i.obj_id for i in _build(scene)] == ["ln_001", "ln_002"]
+    hidden = [*_points(scene), "pg_001"]
+    assert "pg_001" in scene["so_001"].layers  # pyright: ignore[reportAttributeAccessIssue]
+    for obj_id in hidden:
+        scene[obj_id].visibility = False
+    assert [i.obj_id for i in _build(scene)] == [i for i in scene if i not in hidden]
 
 
 def test_empty_scene_has_no_instructions():
@@ -437,6 +439,16 @@ def test_dangling_point_reference_raises(obj_id):
         build_2d_instructions({key: scene[key] for key in needed}, {})
 
 
+@pytest.mark.parametrize(
+    "obj",
+    [line("ln_1", "pt_o", "pt_gone"), _vector(1.0, endpoint_id="pt_gone")],
+    ids=lambda obj: obj.type,
+)
+def test_dangling_second_point_raises(obj):
+    with pytest.raises(KeyError, match="pt_gone"):
+        _single(obj, pt("pt_o", 0, 0))
+
+
 def test_dangling_solid_layer_raises():
     scene = _scene()
     del scene["pg_001"]
@@ -494,7 +506,12 @@ def test_import_loads_no_gui_or_plotting_library():
         "print({name.partition('.')[0] for name in sys.modules} & {'matplotlib', 'tkinter'})"
     )
     result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+        timeout=60,
     )
     assert result.stdout.strip() == "set()"
 

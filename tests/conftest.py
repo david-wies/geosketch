@@ -76,6 +76,8 @@ def destroy_tk_root(root: tkinter.Tk) -> None:
 def tk_root() -> Iterator[tkinter.Tk]:
     """Yield a withdrawn Tk root window and destroy it after the test."""
     root = create_tk_root()
-    root.withdraw()
-    yield root
-    destroy_tk_root(root)
+    try:
+        root.withdraw()
+        yield root
+    finally:
+        destroy_tk_root(root)

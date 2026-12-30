@@ -353,19 +353,19 @@ The full redraw path and the selection-highlight path are distinct:
 
 **Full redraw** (trigger: Refresh button, pan/zoom, project load, window resize, tab activation when stale):
 
-1. Remove the old artists but keep the view limits: `ax.clear()` resets them, which would undo the pan or zoom that triggered the redraw. After a project load, fit the view to the scene instead, because UTM coordinates lie far outside the default limits.
+1. Remove the old artists but keep the view limits: `ax.clear()` resets them, which would undo the pan or zoom that triggered the redraw. After a project load, or if the previous redraw drew no objects, fit the view to the scene instead, because UTM coordinates lie far outside the default limits.
 2. Fetch the `RenderInstruction` list from `services/render.py` (2D or slice builder), without a selection.
 3. Add an artist for each instruction. Hidden objects have none; `alpha` and colors are in the style.
 4. `canvas.draw()` — render the scene.
-5. Save the background buffer: `bg = canvas.copy_from_bbox(ax.bbox)`.
-6. Add the highlight artists, if any, to the axes, draw them and `canvas.blit(ax.bbox)`. They stay on the axes, not `animated`, until the next selection change or full redraw.
+5. Save the background buffer: `bg = canvas.copy_from_bbox(fig.bbox)`. The edges of `ax.bbox` are not whole pixels, so saving only that area leaves traces of an old highlight on the border.
+6. Add the highlight artists, if any, to the axes, draw them and `canvas.blit(fig.bbox)`. They stay on the axes, not `animated`, until the next selection change or full redraw.
 7. Clear stale indicator.
 
 **Selection-highlight update only** (trigger: selection changes):
 
 1. `canvas.restore_region(bg)` — restore saved background.
 2. Replace the previous highlight artists on the axes with those of `build_2d_highlight()` (2D tab) and draw them. Pass it the objects as they were at the last full redraw, so that on a stale canvas the highlight still matches the drawn scene.
-3. `canvas.blit(ax.bbox)` — push just the highlight to screen.
+3. `canvas.blit(fig.bbox)` — push just the highlight to screen.
 4. No other object is recomputed or redrawn.
 
 The highlight artists must stay on the axes because TkAgg calls `draw_idle()` after its resize handlers. That draw would otherwise erase the highlight.
