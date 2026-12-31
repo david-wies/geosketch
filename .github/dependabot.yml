@@ -1,6 +1,7 @@
 version: 2
 updates:
-  # Python runtime + dev dependencies (requirements*.txt at repo root).
+  # Python dependencies. requirements-dev.in is compiled into the lock file
+  # requirements-dev.txt, which CI installs.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
@@ -10,6 +11,13 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
+    # By default only direct dependencies are updated. The lock file also pins
+    # the indirect ones.
+    allow:
+      - dependency-type: "all"
+    # Leave a range alone when it already allows the new release. If Dependabot
+    # raised the ranges in pyproject.toml, it would not recompile the lock file.
+    versioning-strategy: "increase-if-necessary"
     # Bundle bumps into one PR per group so the PR limit isn't eaten by
     # individual version bumps.
     groups:
@@ -19,17 +27,10 @@ updates:
           - "matplotlib"
           - "shapely"
           - "scipy"
+      # Everything else, including the indirect dependencies in the lock file.
       python-dev:
         patterns:
-          - "ruff"
-          - "pylint"
-          - "pyright"
-          - "pytest"
-          - "pytest-cov"
-          - "flake8"
-          - "yamllint"
-          - "pymarkdownlnt"
-          - "mdformat*"
+          - "*"
 
   # GitHub Actions — keeps the SHA-pinned action refs current.
   - package-ecosystem: "github-actions"
