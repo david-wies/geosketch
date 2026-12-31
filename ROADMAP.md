@@ -1,12 +1,13 @@
 # GeoSketch Roadmap
 
-Snapshot: 2026-12-26, with #12, #17, #18, #51, #73, #81, #108 and #109 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
+Snapshot: 2026-12-30, with #12, #17, #18, #19, #51, #73, #81, #108, #109 and #110 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
 
 ## Where the project stands
 
 - **Built and tested:** models (10 types), utils, the geometry, validation, dependency-graph and command services, the project coordinator and JSON persistence. All nine gate checks pass.
-- **Not started:** `services/render.py`, `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
-- **GitHub:** 51 open issues (8 epics, 43 work items), 25 closed.
+- **2D drawing instructions** (`services/render.py`) are built and tested; nothing draws them yet.
+- **Not started:** `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
+- **GitHub:** 49 open issues (8 epics, 41 work items), 27 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
@@ -69,8 +70,8 @@ M1 completes the scope of epics #1 and #3, and of #2 once #61 is tracked under M
 
 | Order | Issue | Size | Notes |
 | -- | -- | -- | -- |
-| 1 | #110 Headless UI tests in CI | S | CI has no display setup. Add `xvfb`, keeping `check.sh` and the `test` job in `ci.yml` in step |
-| 2 | #19 Render instructions | M | 2D builder only |
+| 1 | #110 Headless UI tests in CI | S | **Done.** CI and `check.sh` run the tests under `xvfb-run` |
+| 2 | #19 Render instructions | M | **Done** (2D builders). 3D is part of #62, slice of #63 |
 | 3 | #20 2D canvas | L | Riskiest item in M2: measure the 10 ms selection target early |
 | 4 | #22 Main window, plus a one-tab #64 | M | First runnable app |
 | 5 | #23 Menubar and shortcuts | M |  |
@@ -157,7 +158,7 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 ## Next pull requests
 
-M2 comes next.
+M2 is in progress.
 
-1. #110 Headless UI tests in CI.
-2. #19 Render instructions.
+1. #20 2D canvas, with the 10 ms selection benchmark.
+2. #22 Main window, plus the one-tab part of #64.

@@ -16,7 +16,7 @@
 # Usage:
 #   ./scripts/check.sh          # both stages
 #   ./scripts/check.sh lint     # the eight static checks
-#   ./scripts/check.sh test     # pytest with coverage
+#   ./scripts/check.sh test     # pytest with coverage (under xvfb-run if installed)
 #
 set -euo pipefail
 
@@ -60,7 +60,12 @@ run_lint() {
 }
 
 run_test() {
-  check "[test 1/1] pytest --cov" "$BIN/pytest" --cov --tb=short
+  local cmd=("$BIN/pytest" --cov --tb=short -rs)
+  # As in CI, a virtual display, so test windows do not flash on the desktop.
+  if command -v xvfb-run >/dev/null; then
+    cmd=(xvfb-run -a "${cmd[@]}")
+  fi
+  check "[test 1/1] pytest --cov" "${cmd[@]}"
 }
 
 check_venv() {

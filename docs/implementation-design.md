@@ -289,7 +289,7 @@ class Solid(GeoObject):
     line_color : str
         Edge/stroke color.
     fill_color : str
-        Face fill color (rendered in 3D and Slice views).
+        Face fill color (fills the 2D footprint; also rendered in 3D and Slice views).
     """
     layers: list[str]
     line_color: str
@@ -442,7 +442,7 @@ def vector_endpoint(
     """
 ```
 
-`el` defaults to `0.0` purely as ergonomics for a horizontal vector; callers normally pass the vector's stored elevation. The return shape changes from `(2,)` to `(3,)`, so every caller (tests, render, command layer) updates from `e, n = vector_endpoint(...)` to `e, n, z = vector_endpoint(...)`.
+`el` defaults to `0.0` purely as ergonomics for a horizontal vector; callers normally pass the vector's stored elevation. The return shape changes from `(2,)` to `(3,)`, so every caller (tests, command layer) updates from `e, n = vector_endpoint(...)` to `e, n, z = vector_endpoint(...)`.
 
 **`horizontal_unit_vector(obj)`** (renamed from `direction_unit_vector`) — returns a 2D `(e, n)` unit vector from `ElevatedObject.direction`. This function is used for `ray_polygon_distance` (2D ray-polygon test) which is correct — the ray-polygon intersection is a 2D operation on `(easting, northing)`. The 2D projection is intentional; the rename makes the horizontal-only semantics explicit now that `ElevatedObject` also carries an out-of-plane `elevation`.
 
@@ -1124,71 +1124,81 @@ class BulkImportCommand:
 
 ### 5.6 `geometry/services/render.py`
 
-Currently a stub. The render instruction design must accommodate three distinct views.
+The 2D builders are implemented (#19). The 3D builder (#62) and the slice builder (#63) are planned. The module only describes what to draw: the canvas creates the matplotlib artists, and nothing here imports matplotlib or tkinter.
 
 ```python
-@dataclass
-class RenderInstruction:
-    """A single drawable primitive for one object on one canvas tab.
+RenderKind = Literal["point", "line", "ray", "segment", "arrow", "polygon", "arc"]
 
-    Fields
-    ------
-    kind : str
-        See the table below.
-    coords : np.ndarray
-        For 2D/Slice: shape (N, 2) in (E, N) or plane-local axes.
-        For 3D:       shape (N, 3) in (E, N, Z).
-    style : dict
-        Matplotlib artist keyword arguments (color, linewidth, alpha, marker, etc.).
-    obj_id : str
-        Back-reference to the source GeoObject.
-    is_3d : bool
-        True when coords is (N, 3) and the consumer uses Axes3D calls.
-    """
-    kind: str
-    coords: np.ndarray
-    style: dict
+@dataclass(frozen=True, eq=False)
+class RenderInstruction:
+    """One primitive to draw for one object."""
+    kind: RenderKind
+    coords: np.ndarray      # float64, shape (N, 2), (easting, northing)
+    style: dict[str, Any]   # keyword arguments for the matplotlib artist
     obj_id: str
-    is_3d: bool = False
+    highlight: bool = False
 ```
 
-#### RenderInstruction kinds per tab
+`eq=False` because comparing arrays gives no single truth value; instructions compare by identity.
 
-| `kind` | 2D flat | 3D | Slice |
+#### 2D kinds
+
+`style` holds only keyword arguments that the artist class accepts, so the canvas can pass it as `**style`. Every style has `alpha` and an explicit `zorder`.
+
+| `kind` | `coords` | Artist | Other style keys |
 | -- | -- | -- | -- |
-| `"point"` | scatter marker | scatter3D | scatter marker |
-| `"line"` | infinite line (clipped to viewport) | 3D line between two points | infinite line in plane coords |
-| `"ray"` | half-line (clipped) | 3D half-line | half-line in plane coords |
-| `"arrow"` | quiver (E,N) | quiver3D (E,N,Z) | quiver in plane coords |
-| `"polygon"` | filled patch | Poly3DCollection | filled patch |
-| `"arc"` | Arc patch or parametric line | parametric 3D curve | Arc patch or ellipse |
-| `"wireframe"` | — | line collection for Ball/Solid shells | — |
+| `"point"` | one position | `Line2D` | `color`, `marker`, `markersize`; `fillstyle` and `markeredgewidth` on a highlight |
+| `"line"` | two points; the canvas extends the line to the viewport | `Line2D` | `color`, `linewidth` |
+| `"ray"` | origin and a second point; the canvas extends it past the second | `Line2D` | `color`, `linewidth` |
+| `"segment"` | both ends; not extended | `Line2D` | `color`, `linewidth`, `linestyle` when dashed |
+| `"arrow"` | tail and tip | `FancyArrowPatch` | `color`, `linewidth`, `arrowstyle`, `mutation_scale`, `shrinkA`, `shrinkB` |
+| `"polygon"` | vertices | `patches.Polygon` | `edgecolor`, `facecolor`, `linewidth` |
+| `"arc"` | centre of a full circle | `patches.Circle` | `edgecolor`, `facecolor`, `linewidth`, `radius` |
 
-Three builder functions, each pure (no matplotlib calls):
+#### 2D instructions per object type
+
+| Type | Instructions |
+| -- | -- |
+| Point | `"point"` |
+| Line | `"line"` through its two Points |
+| Ray | `"ray"` from the origin, with the second point 1 m along the horizontal direction |
+| Tangent | `"line"` through its Point and a point 1 m along the horizontal direction |
+| Vector | `"arrow"` to the Point `endpoint_id`, or to `length · cos(elevation)` along the horizontal direction when that is `None` |
+| Polygon | `"polygon"`, vertices in stored order; never re-wound, because hull facets may be clockwise |
+| Circle, Ball | `"arc"` |
+| Cylinder | `"arc"` for the base; an inclined one adds a dashed `"segment"` to the projected centre of the top, unless that is within `EPS_DISTANCE` of the base centre |
+| Solid | `"polygon"` of the first Polygon in `layers`; the first layer may be a nadir Point |
+
+**Vertical objects** have no direction in the plane, so they become a `"point"` in their `line_color`. That marker is larger than a Point marker and has a `zorder` between strokes and Points, so it shows as a ring around the Point it starts from. The rule applies to a Line or Vector whose ends are within `EPS_DISTANCE` in `(E, N)`, and to a Ray or Tangent that moves no more than `EPS_DISTANCE` horizontally over 1 m. The canvas therefore never receives a zero-length line.
+
+**Known limit:** for a Solid from a rank-3 `convex_hull_3d()`, `layers` are facets in no particular order, so the first one is not the outline of the Solid.
+
+#### Builders
 
 ```python
 def build_2d_instructions(
     objects: Mapping[str, GeoObject],
     points: Mapping[str, Point],
-    selected_id: str | None,
+    selected_id: str | None = None,
 ) -> list[RenderInstruction]:
-    """Produce 2D (E,N) instructions for all visible objects."""
+    """Describe every visible object, followed by the selection highlight."""
 
-def build_3d_instructions(
+def build_2d_highlight(
     objects: Mapping[str, GeoObject],
     points: Mapping[str, Point],
     selected_id: str | None,
 ) -> list[RenderInstruction]:
-    """Produce 3D (E,N,Z) instructions for all visible objects. is_3d=True."""
-
-def build_slice_instructions(
-    slice_geoms: list["SliceGeometry"],
-    selected_id: str | None,
-) -> list[RenderInstruction]:
-    """Convert SliceGeometry records (output of services/slice.py) to RenderInstructions."""
+    """Describe only the highlight of the selected object."""
 ```
 
-**Selection highlight**: The selected object's instruction gets an additional entry in `style` with `linewidth` doubled and an accent color overlay. The blitting strategy uses this — the non-selected background is saved, then only the highlight instruction is drawn on top.
+Objects are drawn in store order, and `zorder` puts surfaces below strokes, strokes below point markers and the highlight on top. A missing Point or layer that the drawing needs raises `KeyError`, a layer of the wrong type before the first Polygon `TypeError`, and an unsupported object type `ValueError`.
+
+**Selection highlight**: the selected object's own instructions, repeated with `highlight=True` in the accent colour, with the stroke width or marker size doubled, no fill and `alpha` 1.0. A marker's highlight is therefore a ring around it. The object's normal instructions do not change with the selection, so the canvas can save the background without the highlight and call only `build_2d_highlight` when the selection changes. There is no highlight for `None`, an unknown ID or a hidden object.
+
+#### Planned builders
+
+- `build_3d_instructions` (#62): `(N, 3)` coordinates in `(E, N, Z)` for `Axes3D`, and wireframe shells for Ball, Cylinder and Solid. That issue decides how an instruction marks 3D coordinates.
+- `build_slice_instructions` (#63): converts the `SliceGeometry` records of `services/slice.py`, in plane-local axes.
 
 ______________________________________________________________________
 
@@ -1602,7 +1612,7 @@ ______________________________________________________________________
 
 ### 8.1 `geometry/canvas/canvas_view.py`
 
-2D flat tab canvas. Existing design from the design doc is correct; expand to the 10-type instruction set.
+2D flat tab canvas. It draws the instructions of §5.6, creating the artist listed there for each `kind`, and extends `"line"` and `"ray"` to the viewport.
 
 ```python
 class CanvasView:
@@ -1635,10 +1645,18 @@ class CanvasView:
         """Full redraw if _stale. Called on tab activation."""
 
     def full_redraw(self) -> None:
-        """Build 2D instructions, draw all objects, save blit buffer, draw selection highlight."""
+        """Draw build_2d_instructions() without a selection, save the blit buffer,
+        then draw build_2d_highlight() on top. Keeps the current view limits,
+        but fits the view to the scene after a project load, or if the
+        previous redraw drew no objects.
+        """
 
     def blit_selection(self, obj_id: str | None) -> None:
-        """Restore buffer, draw only the selection highlight, blit."""
+        """Restore the buffer, draw only build_2d_highlight(), blit.
+
+        Uses the objects as they were at the last full_redraw(), so that on a
+        stale canvas the highlight still matches the drawn scene.
+        """
 
     def on_resize(self, event) -> None:
         """Trigger full_redraw."""
@@ -2117,7 +2135,7 @@ Implement in this order; each phase depends only on phases before it.
 - [ ] `geometry/services/commands.py` — full implementation
 - [ ] `geometry/services/recompute.py` — dependency-order recompute (§5.7)
 - [ ] `geometry/services/slice.py` — NEW; full implementation
-- [ ] `geometry/services/render.py` — full implementation (all three builders)
+- [ ] `geometry/services/render.py` — 2D builders done (#19); 3D builder (#62) and slice builder (#63) remain
 
 ### Phase 4 — Project + Persistence
 
@@ -2214,7 +2232,7 @@ The `EventBus` holds subscribers strongly (confirmed by implementation). UI comp
 
 ### 13.10 `horizontal_unit_vector()` is 2D — intentional
 
-`horizontal_unit_vector(obj)` (renamed from `direction_unit_vector`) returns a 2D `(e, n)` unit vector. It is used by `ray_polygon_distance()`, which is a 2D operation (ray-polygon in the horizontal plane). For the 3D view, rays are rendered using `(sin(az)*cos(el), cos(az)*cos(el), sin(el))` — this computation lives in `build_3d_instructions()` and does not go through `horizontal_unit_vector()`. Do not change `horizontal_unit_vector()` to 3D; doing so would break the 2D ray-polygon distance calculation.
+`horizontal_unit_vector(obj)` (renamed from `direction_unit_vector`) returns a 2D `(e, n)` unit vector. It is used by `ray_polygon_distance()`, which is a 2D operation (ray-polygon in the horizontal plane), and by the 2D render builders. For the 3D view, rays are rendered using `(sin(az)*cos(el), cos(az)*cos(el), sin(el))` — this computation will live in `build_3d_instructions()` (#62) and will not go through `horizontal_unit_vector()`. Do not change `horizontal_unit_vector()` to 3D; doing so would break the 2D ray-polygon distance calculation and the 2D builders.
 
 ### 13.11 `distance()` is now 3D — test impact
 

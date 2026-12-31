@@ -52,7 +52,7 @@ When adding a third-party dependency, verify it carries a license compatible wit
 
 ## Repository status
 
-The headless core is implemented: `models/`, `utils/`, `project.py`, `persistence/`, and in `services/` the `geometry`, `validation`, `commands`, `recompute` and `dep_graph` modules (`geometry` still lacks convex skull, and Solid measures for unequal layers and 3D hull Solids). Still empty stubs: `services/render.py`, `canvas/` and `ui/`. `services/slice.py` does not exist yet. The entry point is wired and runnable but only prints a placeholder (`geometry/__main__.py`).
+The headless core is implemented: `models/`, `utils/`, `project.py`, `persistence/`, and in `services/` the `geometry`, `validation`, `commands`, `recompute`, `dep_graph` and `render` modules (`geometry` still lacks convex skull, and Solid measures for unequal layers and 3D hull Solids; `render` has the 2D builders only). Still empty stubs: `canvas/` and `ui/`. `services/slice.py` does not exist yet. The entry point is wired and runnable but only prints a placeholder (`geometry/__main__.py`).
 
 The real entry point is `geometry/__main__.py` (declared in `pyproject.toml`). `main.py` at the repo root is a convenience shim for `python main.py` during development; keep all startup logic in `geometry/__main__.py`.
 
@@ -101,7 +101,7 @@ The gate has two independent stages, which are separate CI jobs that run in para
 6. `scripts/check_tables.py` — fails when a Markdown table row has more cells than its header. **Escape `|` inside table cells as `\|`, even in code spans:** GitHub hides the extra cells and mdformat deletes them, so fix these rows before applying mdformat.
 7. `mdformat --check` — Markdown formatting, same files, settings in `.mdformat.toml`. To apply it: `git ls-files -z '*.md' ':!.claude' ':!.github' | xargs -0 .venv/bin/mdformat`.
 8. `.venv/bin/pyright --pythonpath .venv/bin/python` — type check in `standard` mode. Pyright is the engine behind Pylance; both read `[tool.pyright]` in `pyproject.toml`. Do not exempt files or switch rules off there; suppress a deliberate error with a one-line `# pyright: ignore[<rule>]`.
-9. `.venv/bin/pytest --cov` — run tests and fail if coverage of `geometry/` drops below `fail_under` in `[tool.coverage.report]`. Plain `pytest` skips the coverage check.
+9. `.venv/bin/pytest --cov` — run tests and fail if coverage of `geometry/` drops below `fail_under` in `[tool.coverage.report]`. Plain `pytest` skips the coverage check. CI runs it under `xvfb-run -a`, a virtual X display, and `check.sh` does the same when `xvfb-run` is installed, using the real display otherwise. UI and canvas tests take the `tk_root` fixture from `tests/conftest.py`: without a display it skips the test, or fails it when `CI` is set. It also reports exceptions raised in Tk callbacks, which Tk only prints.
 
 A third CI job, `build-wheel`, builds the wheel, checks that it contains only `geometry/`, installs it and runs `geosketch`. It is deliberately not part of `check.sh`; it mirrors the build and smoke-test steps in `release.yml`, so change those two together.
 

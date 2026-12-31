@@ -26,7 +26,7 @@ ______________________________________________________________________
 
 **scipy for convex hull**: `scipy.spatial.ConvexHull` uses QHull (C library, O(n log n) expected). Critically, it returns vertex indices into the original point array, making it trivial to build the hull polygon from existing Point IDs without creating new point objects. `shapely.convex_hull` computes the same geometry but returns a new coordinate array that must then be matched back to existing Point objects — expensive and error-prone. Use `scipy` here.
 
-**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (all non-selected geometry) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. This reduces selection-highlight latency to \<5 ms.
+**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (the whole scene, without the selection highlight) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. This reduces selection-highlight latency to under 10 ms.
 
 **No numba**: JIT warm-up cost (~1 s for the first call per function) would hurt responsiveness on first use. Scene sizes never justify it. Use NumPy vectorization for any tight loops.
 
@@ -354,20 +354,22 @@ The full redraw path and the selection-highlight path are distinct:
 
 **Full redraw** (trigger: Refresh button, pan/zoom, project load, window resize, tab activation when stale):
 
-1. Clear the axes.
-2. Fetch `RenderInstruction` list from `services/render.py` (2D or slice builder).
-3. Draw all visible objects (respecting `visibility`, `alpha`, colors).
-4. Save the background buffer: `bg = canvas.copy_from_bbox(ax.bbox)`.
-5. Draw selection highlight if any.
-6. `canvas.draw()` — full flush to screen.
+1. Remove the old artists but keep the view limits: `ax.clear()` resets them, which would undo the pan or zoom that triggered the redraw. After a project load, or if the previous redraw drew no objects, fit the view to the scene instead, because UTM coordinates lie far outside the default limits.
+2. Fetch the `RenderInstruction` list from `services/render.py` (2D or slice builder), without a selection.
+3. Add an artist for each instruction. Hidden objects have none; `alpha` and colors are in the style.
+4. `canvas.draw()` — render the scene.
+5. Save the background buffer: `bg = canvas.copy_from_bbox(fig.bbox)`. The edges of `ax.bbox` are not whole pixels, so saving only that area leaves traces of an old highlight on the border.
+6. Add the highlight artists, if any, to the axes, draw them and `canvas.blit(fig.bbox)`. They stay on the axes, not `animated`, until the next selection change or full redraw.
 7. Clear stale indicator.
 
 **Selection-highlight update only** (trigger: selection changes):
 
 1. `canvas.restore_region(bg)` — restore saved background.
-2. Draw highlight artists for the newly selected object.
-3. `canvas.blit(ax.bbox)` — push just the highlight to screen.
-4. No geometry recompute, no redraw of other objects.
+2. Replace the previous highlight artists on the axes with those of `build_2d_highlight()` (2D tab) and draw them. Pass it the objects as they were at the last full redraw, so that on a stale canvas the highlight still matches the drawn scene.
+3. `canvas.blit(fig.bbox)` — push just the highlight to screen.
+4. No other object is recomputed or redrawn.
+
+The highlight artists must stay on the axes because TkAgg calls `draw_idle()` after its resize handlers. That draw would otherwise erase the highlight.
 
 This keeps selection latency under 10 ms regardless of scene complexity.
 
@@ -391,16 +393,16 @@ This keeps selection latency under 10 ms regardless of scene complexity.
 `render.py` translates model objects into `RenderInstruction` dataclasses. No matplotlib or tkinter imports — pure data transformation, fully testable without a display.
 
 ```python
-@dataclass
+@dataclass(frozen=True, eq=False)
 class RenderInstruction:
-    kind: str              # "point", "line", "polygon", "arc", "arrow"
-    coords: np.ndarray     # shape (N, 2) for 2D/slice; (N, 3) for 3D
-    style: dict            # matplotlib artist kwargs
+    kind: RenderKind        # "point", "line", "ray", "segment", "arrow", "polygon", "arc"
+    coords: np.ndarray      # float64, shape (N, 2), (easting, northing)
+    style: dict[str, Any]   # matplotlib artist kwargs
     obj_id: str
-    is_3d: bool = False    # True → coords is (N, 3); consumer uses Axes3D calls
+    highlight: bool = False
 ```
 
-Three builder functions: `build_2d_instructions(objects, points)`, `build_3d_instructions(objects, points)`, `build_slice_instructions(slice_geoms)`. The slice builder consumes output from `services/slice.py`.
+`build_2d_instructions(objects, points, selected_id)` describes the visible objects and then the selection highlight; `build_2d_highlight(objects, points, selected_id)` describes only the highlight, for blitting. `docs/implementation-design.md` §5.6 lists the kinds and what each object type becomes. A 3D builder (#62) and a slice builder (#63), which will consume the output of `services/slice.py`, are planned.
 
 `services/slice.py` handles the plane geometry: `SliceGeometry` dataclass, `point_on_plane()`, `segment_plane_intersection()`, `slice_objects()`. No matplotlib or tkinter imports.
 
@@ -619,9 +621,9 @@ ______________________________________________________________________
 
 ## Next Steps
 
-The package structure, entry point, CI gate, models, `project.py`, `persistence/`, and the geometry, validation, dependency-graph and command services are in place. Active work proceeds in this order:
+The package structure, entry point, CI gate, models, `project.py`, `persistence/`, the geometry, validation, dependency-graph and command services, and the 2D builders of `services/render.py` are in place. Active work proceeds in this order:
 
 1. Complete `services/geometry.py` — remaining: the convex skull (#111), and Solid measures for unequal layers and 3D hull Solids (#113).
-2. Implement `services/slice.py` and `services/render.py` with tests.
+2. Implement `services/slice.py` with tests, then the 3D and slice builders of `services/render.py` (#62, #63).
 3. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.
 4. Scaffold `ui/` main window, cards, and dialogs for all 10 object types per the wireframe.
