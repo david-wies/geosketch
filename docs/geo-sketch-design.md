@@ -26,7 +26,7 @@ ______________________________________________________________________
 
 **scipy for convex hull**: `scipy.spatial.ConvexHull` uses QHull (C library, O(n log n) expected). Critically, it returns vertex indices into the original point array, making it trivial to build the hull polygon from existing Point IDs without creating new point objects. `shapely.convex_hull` computes the same geometry but returns a new coordinate array that must then be matched back to existing Point objects — expensive and error-prone. Use `scipy` here.
 
-**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (the whole scene, without the selection highlight) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. This reduces selection-highlight latency to under 10 ms.
+**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (the whole scene, without the selection highlight) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. The target is under 10 ms (see "Render-on-demand with blitting" for what was measured).
 
 **No numba**: JIT warm-up cost (~1 s for the first call per function) would hurt responsiveness on first use. Scene sizes never justify it. Use NumPy vectorization for any tight loops.
 
@@ -73,19 +73,21 @@ geometry/               ← main package
 
   canvas/               ← matplotlib integration
     __init__.py
-    canvas_view.py      ← CanvasView base: 2D flat tab — FigureCanvasTkAgg, blit strategy, stale tracking
-    canvas_view_3d.py   ← CanvasView3D: 3D tab (Axes3D, full-redraw on selection — no blit)
-    canvas_view_slice.py ← CanvasViewSlice: Slice tab canvas — exposes apply_plane(SlicePlane); knows nothing about SliceControlsFrame
-    interaction.py      ← click-capture state machine (routes to active tab's CanvasView)
+    canvas_view.py      ← CanvasView: 2D flat tab — FigureCanvasTkAgg, toolbar, cursor read-out, blit strategy, stale tracking
+    viewport.py         ← extent arithmetic: clipping, fit, zoom, aspect (no matplotlib or tkinter)
+    canvas_view_3d.py   ← CanvasView3D: 3D tab (Axes3D, full-redraw on selection — no blit); not written yet
+    canvas_view_slice.py ← CanvasViewSlice: Slice tab canvas — exposes apply_plane(SlicePlane); knows nothing about SliceControlsFrame; not written yet
+    interaction.py      ← click-capture state machine (routes to active tab's CanvasView); not written yet
 
   ui/                   ← tkinter widgets; calls services, never calls geometry directly
     __init__.py
-    main_window.py      ← three-column layout, menu, toolbar, status bar
-    canvas_tabs.py      ← CanvasTabController (ttk.Notebook): owns 3 CanvasView instances + SliceControlsFrame; wires Apply button → CanvasViewSlice.apply_plane(); tab-switch stale logic
-    slice_controls.py   ← SliceControlsFrame: Z-level entry + slider + plane-mode radios + Apply
-    dialogs.py          ← create/edit dialogs for all 7 types, import dialogs
-    properties_panel.py ← right-panel selection details
-    cards.py            ← left-panel collapsible cards
+    main_window.py      ← three-column layout and zoom/fit shortcuts; menu, toolbar, status bar not written yet
+    side_panel.py       ← SidePanel: collapsible side column
+    canvas_tabs.py      ← CanvasTabController (ttk.Notebook): only EventBus subscriber for the views; 2D tab so far, later 3D and Slice tabs + SliceControlsFrame
+    slice_controls.py   ← SliceControlsFrame: Z-level entry + slider + plane-mode radios + Apply; not written yet
+    dialogs.py          ← create/edit dialogs for all 10 types, import dialogs; not written yet
+    properties_panel.py ← right-panel selection details; not written yet
+    cards.py            ← left-panel collapsible cards; not written yet
 
   persistence/          ← JSON serialization; no tkinter
     __init__.py
@@ -117,7 +119,7 @@ ______________________________________________________________________
 
 ```text
 ┌─────────────────────────────────────────┐
-│  ui/  +  canvas/                        │  calls services; never imports shapely/numpy directly
+│  ui/  +  canvas/                        │  calls services; never imports shapely; canvas/ may use numpy
 ├─────────────────────────────────────────┤
 │  project.py                             │  owns object store, selection, history
 ├─────────────────────────────────────────┤
@@ -139,7 +141,7 @@ ______________________________________________________________________
 ### Data flow
 
 1. **Object creation/update**: dialog validates inputs → calls command (`services/commands.py`) → command calls `services/geometry.py` + `services/validation.py` → mutates `project.py` object store → fires `object_created` / `object_modified` on event bus → `project.py` marks canvas stale
-2. **Selection**: canvas click or list click → `project.py.select(id)` → fires `selection_changed` → properties panel refreshes → canvas_view blits selection highlight (no full redraw)
+2. **Selection**: canvas click or list click → `project.py.select(id)` → fires `selection_changed` → properties panel refreshes (not written yet) → `CanvasTabController` calls `blit_selection()` on the view (no full redraw). Canvas and list clicks are not written yet
 3. **Canvas full refresh**: explicit user action or viewport change → `canvas_view` calls `services/render.py` to get `RenderInstruction` list → draws all visible objects → saves background buffer for blitting → clears stale indicator
 4. **Cascade delete**: command calls `dep_graph.dependents_of(id)` to collect full closure → confirmation dialog lists them → user confirms → single command removes all; undo restores all
 5. **Persistence**: `project.py` converts the project to and from a dict through `persistence/serializer.py`; the UI reads and writes the file, shows the warnings and sets the dirty flag again if a write fails
@@ -346,32 +348,35 @@ The center column hosts a `CanvasTabController` (`ui/canvas_tabs.py`, a `ttk.Not
 | 3D | `CanvasView3D` | `mpl_toolkits.mplot3d.Axes3D` | No — full redraw always |
 | Slice | `CanvasViewSlice` | `matplotlib.axes.Axes` | Yes — same blit path as 2D |
 
-`CanvasTabController` receives all event-bus events (`canvas_stale`, `project_loaded`, etc.) and marks all three tabs stale. It forwards selection events only to the active tab.
+`CanvasTabController` is the only EventBus subscriber for the views. A view takes no bus: the controller calls `mark_stale()` on `canvas_stale`, `blit_selection()` on `selection_changed` and `show_new_project()` on `project_loaded`, and `redraw_if_stale()` when a tab is activated. Only the 2D tab exists so far. With three tabs, the controller marks all of them stale and forwards selection to the active one.
 
 ### Render-on-demand with blitting (2D flat and Slice tabs)
 
-The full redraw path and the selection-highlight path are distinct:
+The full redraw path and the selection-highlight path are distinct. The 2D tab implements both; the Slice tab is to follow them.
 
-**Full redraw** (trigger: Refresh button, pan/zoom, project load, window resize, tab activation when stale):
+**Full redraw** (trigger: view creation, Refresh button, pan/zoom, fit, project load, window resize, tab activation when stale):
 
-1. Remove the old artists but keep the view limits: `ax.clear()` resets them, which would undo the pan or zoom that triggered the redraw. After a project load, or if the previous redraw drew no objects, fit the view to the scene instead, because UTM coordinates lie far outside the default limits.
-2. Fetch the `RenderInstruction` list from `services/render.py` (2D or slice builder), without a selection.
-3. Add an artist for each instruction. Hidden objects have none; `alpha` and colors are in the style.
-4. `canvas.draw()` — render the scene.
-5. Save the background buffer: `bg = canvas.copy_from_bbox(fig.bbox)`. The edges of `ax.bbox` are not whole pixels, so saving only that area leaves traces of an old highlight on the border.
-6. Add the highlight artists, if any, to the axes, draw them and `canvas.blit(fig.bbox)`. They stay on the axes, not `animated`, until the next selection change or full redraw.
-7. Clear stale indicator.
+1. Build the `RenderInstruction` lists for the scene and the highlight, and their artists, from `services/render.py`. If this fails, the old picture and the stale mark stay.
+2. Remove the old artists but keep the view: `ax.clear()` would reset the limits and undo the pan or zoom that triggered the redraw. After a project load, on a fit, or if the previous picture was empty, fit the view to the scene, because UTM coordinates lie far outside the default limits.
+3. Add an artist for each scene instruction. Hidden objects have none; `alpha` and colors are in the style.
+4. Set the axes limits from the view and the window shape, and cut lines and rays off just outside the axes.
+5. `canvas.draw()` — render the scene.
+6. Save the background buffer: `canvas.copy_from_bbox(fig.bbox)`. The edges of `ax.bbox` are not whole pixels, so saving only that area leaves traces of an old highlight on the border.
+7. Add the highlight artists, if any, to the axes, draw them and call `canvas.blit()`. They stay on the axes, not `animated`, until the next selection change or full redraw.
+8. Clear the stale indicator.
+
+A pan, zoom or resize discards the background buffer and waits until the view has been still for 150 ms before the full redraw. Until then matplotlib shows the old scene at the new position. A selection change in that window does the full redraw at once.
 
 **Selection-highlight update only** (trigger: selection changes):
 
-1. `canvas.restore_region(bg)` — restore saved background.
+1. `canvas.restore_region(bg)` — restore the saved background.
 2. Replace the previous highlight artists on the axes with those of `build_2d_highlight()` (2D tab) and draw them. Pass it the objects as they were at the last full redraw, so that on a stale canvas the highlight still matches the drawn scene.
-3. `canvas.blit(fig.bbox)` — push just the highlight to screen.
+3. `canvas.blit()` — push the figure to the screen. Without a box, Tk copies the pixels instead of blending them, which takes less time.
 4. No other object is recomputed or redrawn.
 
 The highlight artists must stay on the axes because TkAgg calls `draw_idle()` after its resize handlers. That draw would otherwise erase the highlight.
 
-This keeps selection latency under 10 ms regardless of scene complexity.
+The target is under 10 ms. The cost depends on the number of canvas pixels, not on the number of objects. Measured under `xvfb-run` with `scripts/benchmark_selection.py`: the target is met in a 1200x900 window, is just met at 1920x1030 (9 ms on an idle machine), and is missed at 2560x1390 (about 15 ms). Timings vary between runs.
 
 ### 3D tab rendering (`canvas/canvas_view_3d.py`)
 
@@ -407,6 +412,8 @@ class RenderInstruction:
 `services/slice.py` handles the plane geometry: `SliceGeometry` dataclass, `point_on_plane()`, `segment_plane_intersection()`, `slice_objects()`. No matplotlib or tkinter imports.
 
 ### Click interaction state machine (`canvas/interaction.py`)
+
+Not written yet (#21).
 
 ```text
 IDLE
@@ -534,7 +541,7 @@ ______________________________________________________________________
 
 ### Main window (`ui/main_window.py`)
 
-Three-column layout with PanedWindow or grid weights:
+Three columns in a `tk.PanedWindow` (`ttk.PanedWindow` has no minimum pane size). The side columns are `SidePanel` widgets (`ui/side_panel.py`) that collapse to 40 px. Of the diagram below, the columns and the 2D tab exist; the panel contents, the other tabs and the status bar do not:
 
 ```text
 ┌──────────────┬─────────────────────────┬──────────────┐
@@ -612,7 +619,7 @@ ______________________________________________________________________
 Separating geometry-to-instruction translation from instruction-to-matplotlib rendering makes the geometry engine testable without a display, allows swapping the rendering backend in the future, and keeps `services/` free of matplotlib imports.
 
 **Why a synchronous event bus rather than direct callbacks?**\
-Direct callbacks couple publishers to subscriber interfaces. With the bus, `project.py` fires `"canvas_stale"` without knowing that `canvas_view.py` or `status_bar` subscribes. This lets UI components be added, removed, or replaced without touching the model layer.
+Direct callbacks couple publishers to subscriber interfaces. With the bus, `project.py` fires `"canvas_stale"` without knowing that `CanvasTabController` or a status bar subscribes. This lets UI components be added, removed, or replaced without touching the model layer.
 
 **Why `dep_graph.py` as a separate module?**\
 Cascading delete and the recompute after a point move or a polygon vertex edit need the same reverse-reference traversal. Centralizing it avoids duplicating the graph walk in the delete command and the two geometry-editing commands, and makes it straightforward to unit-test the traversal independently.
@@ -621,9 +628,10 @@ ______________________________________________________________________
 
 ## Next Steps
 
-The package structure, entry point, CI gate, models, `project.py`, `persistence/`, the geometry, validation, dependency-graph and command services, and the 2D builders of `services/render.py` are in place. Active work proceeds in this order:
+The package structure, entry point, CI gate, models, `project.py`, `persistence/`, the geometry, validation, dependency-graph and command services, the 2D builders of `services/render.py`, the 2D canvas and the three-column window are in place. Active work proceeds in this order:
 
 1. Complete `services/geometry.py` — remaining: the convex skull (#111), and Solid measures for unequal layers and 3D hull Solids (#113).
 2. Implement `services/slice.py` with tests, then the 3D and slice builders of `services/render.py` (#62, #63).
-3. Implement `canvas/` (CanvasView 2D blit, CanvasView3D, CanvasViewSlice) and wire to services + event bus.
-4. Scaffold `ui/` main window, cards, and dialogs for all 10 object types per the wireframe.
+3. Add the menubar (#23), toolbar (#24), status bar (#25) and click capture (#21).
+4. Add cards, dialogs and the properties panel for all 10 object types per the wireframe.
+5. Implement CanvasView3D and CanvasViewSlice, and add their tabs (#62 to #65).

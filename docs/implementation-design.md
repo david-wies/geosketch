@@ -1608,61 +1608,88 @@ ______________________________________________________________________
 
 ### Layer rule
 
-`canvas/` may import from `services/`, `models/`, `utils/`, and `project.py`. **`canvas/` must not import from `ui/`**. Coordination between canvas views and UI controls is done exclusively through callbacks passed by `ui/canvas_tabs.py`.
+`canvas/` may import from `services/`, `models/`, `utils/`, and `project.py`. **`canvas/` must not import from `ui/`**. `ui/canvas_tabs.py` drives the views by method calls, and a view reports back only through callbacks passed to it. A view takes no `EventBus` and never subscribes.
 
 ### 8.1 `geometry/canvas/canvas_view.py`
 
-2D flat tab canvas. It draws the instructions of §5.6, creating the artist listed there for each `kind`, and extends `"line"` and `"ray"` to the viewport.
+Implemented (#20). The 2D flat tab canvas. It draws the instructions of §5.6, creating the artist listed there for each `kind`, and cuts `"line"` and `"ray"` off just outside the axes.
 
 ```python
 class CanvasView:
-    """2D flat matplotlib canvas with blit-based selection highlight.
+    def __init__(
+        self,
+        parent: tk.Misc,
+        project: Project,
+        on_cursor_move: Callable[[tuple[float, float] | None], None] | None = None,
+    ) -> None:
+        """Fill parent and do a first full redraw.
 
-    Parameters
-    ----------
-    parent : tk.Widget
-        The ttk.Frame inside the 2D tab.
-    project : Project
-    bus : EventBus
+        on_cursor_move receives (easting, northing) while the pointer is over
+        the axes, and None once when it leaves them.
+        """
 
-    Key attributes
-    --------------
-    fig : matplotlib.figure.Figure
-    ax : matplotlib.axes.Axes
-    canvas : FigureCanvasTkAgg
-    toolbar : NavigationToolbar2Tk
-    _bg_buffer : object | None
-        Saved background from copy_from_bbox for blit.
-    _stale : bool
-    """
+    # fig, ax, canvas: FigureCanvasTkAgg, toolbar: NavigationToolbar2Tk
 
-    def __init__(self, parent: tk.Widget, project: Project, bus: EventBus) -> None: ...
+    @property
+    def is_stale(self) -> bool: ...
 
     def mark_stale(self) -> None:
-        """Set _stale=True; does not redraw."""
+        """Pulse the Refresh button. Does not redraw."""
 
-    def redraw_if_stale(self) -> None:
-        """Full redraw if _stale. Called on tab activation."""
+    def redraw_if_stale(self) -> None: ...
 
     def full_redraw(self) -> None:
-        """Draw build_2d_instructions() without a selection, save the blit buffer,
-        then draw build_2d_highlight() on top. Keeps the current view limits,
-        but fits the view to the scene after a project load, or if the
-        previous redraw drew no objects.
+        """Draw the project and highlight project.selection. Keeps the view,
+        but fits it to the scene after a project load, or if the previous
+        picture was empty. If an object cannot be drawn, raises KeyError,
+        TypeError or ValueError and keeps the old picture.
         """
 
     def blit_selection(self, obj_id: str | None) -> None:
-        """Restore the buffer, draw only build_2d_highlight(), blit.
-
-        Uses the objects as they were at the last full_redraw(), so that on a
-        stale canvas the highlight still matches the drawn scene.
+        """Restore the saved pixels, draw the highlight, blit. Uses the objects
+        as they were at the last full redraw. If the saved pixels are out of
+        date (the view just changed), does a full redraw instead.
         """
 
-    def on_resize(self, event) -> None:
-        """Trigger full_redraw."""
+    def show_new_project(self) -> None:
+        """Mark stale, then redraw fitted to the new project."""
+
+    def zoom_in(self) -> None: ...
+    def zoom_out(self) -> None: ...
+    def fit_to_scene(self) -> None: ...
 
     def teardown(self) -> None:
-        """Unsubscribe all bus handlers. Called by CanvasTabController on destroy."""
+        """Cancel pending jobs and disconnect the matplotlib callbacks.
+        Also runs when the view's frame is destroyed. Safe to call again.
+        """
+```
+
+The toolbar has Home, Back, Forward, Pan, Zoom, Save and Refresh. A cursor read-out sits in the lower left corner of the canvas.
+
+A pan, zoom or window resize moves the old scene at once. The full redraw follows when the view has been still for 150 ms, so a drag does not redraw at every step.
+
+The view stores the rectangle that was asked for (by a fit, pan or zoom) apart from the axis limits, which are that rectangle widened to the shape of the window. Resizing the window back and forth therefore returns to the same view.
+
+#### `geometry/canvas/viewport.py`
+
+Implemented. Pure extent arithmetic on `(easting, northing)`, with no matplotlib or tkinter.
+
+```python
+class Extent(NamedTuple):  # east_min, north_min, east_max, north_max
+    ...
+
+EMPTY_SCENE_EXTENT = Extent(0.0, 0.0, 1000.0, 1000.0)
+MIN_SPAN: float = 1e-2
+MAX_SPAN: float = 1e9
+
+def clip_to_extent(
+    coords: np.ndarray, kind: Literal["line", "ray"], extent: Extent
+) -> np.ndarray | None: ...  # Liang-Barsky
+def scene_extent(instructions: Iterable[RenderInstruction]) -> Extent | None: ...
+def fit_extent(scene: Extent | None) -> Extent: ...  # 5 % margin; 100 m for a single point
+def zoom_extent(extent: Extent, scale: float) -> Extent: ...
+def limit_spans(extent: Extent) -> Extent: ...
+def expand_to_aspect(extent: Extent, ratio: float) -> Extent: ...  # ratio = height / width
 ```
 
 ### 8.2 `geometry/canvas/canvas_view_3d.py` (NEW)
@@ -1675,10 +1702,9 @@ class CanvasView3D:
     ----------
     parent : tk.Widget
     project : Project
-    bus : EventBus
     """
 
-    def __init__(self, parent: tk.Widget, project: Project, bus: EventBus) -> None: ...
+    def __init__(self, parent: tk.Widget, project: Project) -> None: ...
 
     def mark_stale(self) -> None: ...
 
@@ -1702,10 +1728,9 @@ class CanvasViewSlice:
     ----------
     parent : tk.Widget
     project : Project
-    bus : EventBus
     """
 
-    def __init__(self, parent: tk.Widget, project: Project, bus: EventBus) -> None: ...
+    def __init__(self, parent: tk.Widget, project: Project) -> None: ...
 
     def apply_plane(self, plane: SlicePlane) -> None:
         """Store plane and trigger full_redraw. Called by CanvasTabController
@@ -1775,40 +1800,47 @@ ______________________________________________________________________
 
 ### 9.1 `geometry/ui/main_window.py`
 
+Layout implemented (#22); menubar (#23), toolbar (#24), status bar (#25), left-panel cards and properties panel are not.
+
 ```python
 class MainWindow:
-    """Root tkinter window. Three-column layout with menubar and status bar.
-
-    Owns the Project, EventBus, CanvasTabController, PropertiesPanel,
-    LeftCards, and all top-level menus.
-
-    Parameters
-    ----------
-    root : tk.Tk
-    """
+    """Three-column window. Creates and owns the EventBus and the Project."""
 
     def __init__(self, root: tk.Tk) -> None: ...
 
-    def _build_menu(self) -> None:
-        """File, Edit (Undo/Redo/Delete/Options), View, Help."""
+    # root, bus, project, panes: tk.PanedWindow,
+    # left_panel: SidePanel, canvas_tabs: CanvasTabController, right_panel: SidePanel
 
-    def _build_toolbar(self) -> None:
-        """Open, Save, Undo, Redo, Refresh, Pan, Zoom, Options."""
-
-    def _build_status_bar(self) -> None:
-        """Project title | dirty indicator | cursor coords | stale indicator + Refresh link."""
-
-    def _on_undo(self) -> None: ...
-    def _on_redo(self) -> None: ...
-    def _on_delete(self) -> None: ...
-
-    def _update_cursor_coords(self, e: float, n: float, z: float | None = None) -> None:
-        """Update status bar cursor read-out. Called by CanvasTabController."""
+    def close(self) -> None:
+        """Tear down the canvas tabs and destroy the window. Safe to call again."""
 ```
 
-**Window icon**: `root.iconphoto(True, tk.PhotoImage(file="GeoSketch.png"))` at startup.
+The columns sit in a `tk.PanedWindow`, not a `ttk.PanedWindow`, because only the classic widget has a minimum pane size. The left panel starts 280 px wide and the right 320 px. The canvas column has a minimum of 400 px and takes the extra width on resize. The window opens at 1280x800 and has a minimum size of 1012x600.
 
-**Keyboard shortcuts** wired at the root window level:
+**Window icon**: `GeoSketch.png` from the repository root, shrunk by a whole factor to at most 128 px before `root.iconphoto()`, because the full-size image can exceed the X server's request limit. The wheel does not include the file yet; if it is absent, a warning is logged and the window has no icon of its own.
+
+#### `geometry/ui/side_panel.py`
+
+```python
+class SidePanel(ttk.Frame):
+    """Collapsible column that adds itself as the next pane of panes."""
+
+    def __init__(
+        self, panes: tk.PanedWindow, title: str, side: Literal["left", "right"], width: int
+    ) -> None: ...
+
+    # body: ttk.Frame (empty so far), button: ttk.Button (chevron)
+
+    @property
+    def collapsed(self) -> bool: ...
+    def toggle(self) -> None: ...
+    def collapse(self) -> None: ...
+    def expand(self) -> None: ...
+```
+
+A collapsed panel is 40 px wide (`COLLAPSED_WIDTH`). A sash drag leaves an expanded panel at least 200 px wide (`MIN_EXPANDED_WIDTH`). Dragging the sash of a collapsed panel outwards expands it.
+
+**Keyboard shortcuts** at the root window level. Only `Ctrl++` (also `Ctrl+=` and keypad `+`), `Ctrl+-` and `Ctrl+0` (both also on the keypad) are wired so far:
 
 | Shortcut | Action |
 | -- | -- |
@@ -1827,62 +1859,45 @@ class MainWindow:
 
 ### 9.2 `geometry/ui/canvas_tabs.py`
 
+The controller is the only `EventBus` subscriber for the views. It drives them by method calls.
+
+Implemented with the 2D tab only:
+
 ```python
 class CanvasTabController(ttk.Notebook):
-    """Owns and coordinates the three canvas tabs.
-
-    This class is the only place that wires SliceControlsFrame → CanvasViewSlice.
-    Neither of those two knows about the other.
-
-    Parameters
-    ----------
-    parent : tk.Widget
-    project : Project
-    bus : EventBus
-    on_cursor_move : Callable[[float, float, float | None], None]
-        Callback to update the status bar cursor read-out.
-    """
-
     def __init__(
         self,
-        parent: tk.Widget,
+        parent: tk.Misc,
         project: Project,
         bus: EventBus,
-        on_cursor_move: Callable[[float, float, float | None], None],
+        on_cursor_move: Callable[[tuple[float, float] | None], None] | None = None,
     ) -> None: ...
 
-    def _build_tabs(self) -> None:
-        """Create three tab frames.
-
-        Tab 1 (2D):    CanvasView inside a ttk.Frame.
-        Tab 2 (3D):    CanvasView3D inside a ttk.Frame.
-        Tab 3 (Slice): ttk.Frame containing SliceControlsFrame (top) +
-                       CanvasViewSlice (fill).
-                       Apply button callback:
-                           plane = slice_controls.build_plane()
-                           canvas_view_slice.apply_plane(plane)
-                       This is the ONLY wiring between SliceControlsFrame and
-                       CanvasViewSlice.
-        """
-
-    def switch_to_2d(self) -> None:  # F1
-    def switch_to_3d(self) -> None:  # F2
-    def switch_to_slice(self) -> None:  # F3
-
-    def _on_tab_changed(self, event) -> None:
-        """Activate the newly selected tab; call redraw_if_stale() on it."""
-
-    def _on_canvas_stale(self) -> None:
-        """Mark all three canvas views stale (via their mark_stale() methods).
-        Called when CANVAS_STALE event fires.
-        """
-
-    def _on_selection_changed(self, obj_id: str | None) -> None:
-        """Forward selection to the active tab's blit_selection() or full_redraw()."""
+    @property
+    def active_view(self) -> CanvasView: ...
 
     def teardown(self) -> None:
-        """Call teardown() on all three canvas views before window destroy."""
+        """Unsubscribe from the bus and tear down the views. Safe to call again."""
+
+    def destroy(self) -> None:
+        """teardown(), then destroy the widget."""
 ```
+
+| Trigger | Call on the view |
+| -- | -- |
+| `CANVAS_STALE` | `mark_stale()` |
+| `SELECTION_CHANGED` | `blit_selection(obj_id)` |
+| `PROJECT_LOADED` | `show_new_project()` |
+| Tab changed | `redraw_if_stale()` on the active view |
+
+`MainWindow` passes no `on_cursor_move` yet, because there is no status bar.
+
+Planned (#64):
+
+- Add the 3D tab (`CanvasView3D`) and the Slice tab (`SliceControlsFrame` above `CanvasViewSlice`), and `switch_to_2d/3d/slice()` for `F1`, `F2` and `F3`.
+- Mark all three views stale on `CANVAS_STALE`, and forward selection to the active tab only.
+- Wire the Apply button: `canvas_view_slice.apply_plane(slice_controls.build_plane())`. This is the only wiring between the two, which do not know each other.
+- The 3D tab's cursor read-out has a Z value, so the `on_cursor_move` type has to widen.
 
 ### 9.3 `geometry/ui/slice_controls.py`
 
@@ -2079,7 +2094,7 @@ Enforced rules:
 - `models/` imports only `utils/` and Python stdlib.
 - `utils/` imports only Python stdlib and `numpy`.
 
-**The canvas↛ui cycle prevention**: `SliceControlsFrame` knows nothing about `CanvasViewSlice`. The Apply button's `command=` callback is `lambda: canvas_view_slice.apply_plane(slice_controls.build_plane())`, set in `CanvasTabController._build_tabs()`. This is the only wiring point; it lives in `ui/canvas_tabs.py` which is in `ui/` and is allowed to import both.
+**The canvas↛ui cycle prevention**: `SliceControlsFrame` knows nothing about `CanvasViewSlice`. The Apply button's `command=` callback is `lambda: canvas_view_slice.apply_plane(slice_controls.build_plane())`, to be set in `CanvasTabController` with the Slice tab (#64). This is the only wiring point; it lives in `ui/canvas_tabs.py` which is in `ui/` and is allowed to import both.
 
 ______________________________________________________________________
 
@@ -2106,34 +2121,34 @@ Implement in this order; each phase depends only on phases before it.
 
 ### Phase 1 — Foundation (no deps)
 
-- [ ] `geometry/utils/constants.py` — add `EPS_ALTITUDE`, `EPS_VOLUME`
-- [ ] `geometry/utils/angles.py` — already complete; no changes
-- [ ] `geometry/utils/id_factory.py` — add `parse_id` and the 18-digit limit (§4.3)
-- [ ] `geometry/utils/events.py` — already complete; no changes
+- [x] `geometry/utils/constants.py` — add `EPS_ALTITUDE`, `EPS_VOLUME`
+- [x] `geometry/utils/angles.py` — already complete; no changes
+- [x] `geometry/utils/id_factory.py` — add `parse_id` and the 18-digit limit (§4.3)
+- [x] `geometry/utils/events.py` — already complete; no changes
 
 ### Phase 2 — Models
 
-- [ ] `geometry/models/common.py` — rename `DirectedObject` → `ElevatedObject` (no alias); add `elevation` field
-- [ ] `geometry/models/point.py` — add required `altitude: float` field (no constructor default; loader injects 0.0)
-- [ ] `geometry/models/line.py` — replace base class reference
-- [ ] `geometry/models/ray.py` — replace base class reference
-- [ ] `geometry/models/vector.py` — replace base class reference
-- [ ] `geometry/models/tangent.py` — replace base class; replace `circle_id` → `shape_id`+`shape_type`
-- [ ] `geometry/models/polygon.py` — no change
-- [ ] `geometry/models/circle.py` — no change
-- [ ] `geometry/models/ball.py` — NEW
-- [ ] `geometry/models/cylinder.py` — NEW
-- [ ] `geometry/models/solid.py` — NEW
-- [ ] `geometry/models/slice_plane.py` — NEW
-- [ ] `geometry/models/__init__.py` — update exports
+- [x] `geometry/models/common.py` — rename `DirectedObject` → `ElevatedObject` (no alias); add `elevation` field
+- [x] `geometry/models/point.py` — add required `altitude: float` field (no constructor default; loader injects 0.0)
+- [x] `geometry/models/line.py` — replace base class reference
+- [x] `geometry/models/ray.py` — replace base class reference
+- [x] `geometry/models/vector.py` — replace base class reference
+- [x] `geometry/models/tangent.py` — replace base class; replace `circle_id` → `shape_id`+`shape_type`
+- [x] `geometry/models/polygon.py` — no change
+- [x] `geometry/models/circle.py` — no change
+- [x] `geometry/models/ball.py` — NEW
+- [x] `geometry/models/cylinder.py` — NEW
+- [x] `geometry/models/solid.py` — NEW
+- [x] `geometry/models/slice_plane.py` — NEW
+- [x] `geometry/models/__init__.py` — update exports
 
 ### Phase 3 — Services (geometry engine)
 
-- [ ] `geometry/services/geometry.py` — update `distance()` to 3D; update `vector_endpoint()` to 3D with `el`; add `_xyz()`, `elevation()`, all new 3D functions (Ball, Cylinder, Solid, convex_hull_3d, measurements)
-- [ ] `geometry/services/validation.py` — full implementation (all 7 public validators)
-- [ ] `geometry/services/dep_graph.py` — full implementation
-- [ ] `geometry/services/commands.py` — full implementation
-- [ ] `geometry/services/recompute.py` — dependency-order recompute (§5.7)
+- [ ] `geometry/services/geometry.py` — update `distance()` to 3D; update `vector_endpoint()` to 3D with `el`; add `_xyz()`, `elevation()`, all new 3D functions (Ball, Cylinder, Solid, convex_hull_3d, measurements); convex skull (#111) and part of the Solid measures (#113) remain
+- [x] `geometry/services/validation.py` — full implementation (all 7 public validators)
+- [x] `geometry/services/dep_graph.py` — full implementation
+- [x] `geometry/services/commands.py` — full implementation
+- [x] `geometry/services/recompute.py` — dependency-order recompute (§5.7)
 - [ ] `geometry/services/slice.py` — NEW; full implementation
 - [ ] `geometry/services/render.py` — 2D builders done (#19); 3D builder (#62) and slice builder (#63) remain
 
@@ -2145,29 +2160,32 @@ Implement in this order; each phase depends only on phases before it.
 
 ### Phase 5 — Canvas
 
-- [ ] `geometry/canvas/canvas_view.py` — 2D flat blit canvas
+- [x] `geometry/canvas/canvas_view.py` — 2D flat blit canvas
+- [x] `geometry/canvas/viewport.py` — extent arithmetic
 - [ ] `geometry/canvas/canvas_view_3d.py` — NEW; 3D Axes3D canvas
 - [ ] `geometry/canvas/canvas_view_slice.py` — NEW; Slice blit canvas + `apply_plane()`
 - [ ] `geometry/canvas/interaction.py` — click-capture state machine
 
 ### Phase 6 — UI
 
-- [ ] `geometry/ui/canvas_tabs.py` — NEW; `CanvasTabController` wiring all three tabs
+- [ ] `geometry/ui/canvas_tabs.py` — NEW; `CanvasTabController` wiring all three tabs; the 2D tab is done, 3D and Slice remain (#64)
 - [ ] `geometry/ui/slice_controls.py` — NEW; `SliceControlsFrame`
-- [ ] `geometry/ui/main_window.py` — three-column layout, menus, keyboard shortcuts
+- [ ] `geometry/ui/main_window.py` — three-column layout, menus, keyboard shortcuts; layout and zoom/fit shortcuts are done, menus remain (#23)
+- [x] `geometry/ui/side_panel.py` — collapsible side column
 - [ ] `geometry/ui/cards.py` — `ReferencePointWidget`, collapsible cards, left panel
 - [ ] `geometry/ui/dialogs.py` — all 10 object forms + import dialogs + cascade-delete dialog
 - [ ] `geometry/ui/properties_panel.py` — auto-measurements per type
 
 ### Phase 7 — Tests (incrementally alongside each phase)
 
-- [ ] `tests/test_models.py` — dataclass construction, defensive copy, type guard
-- [ ] `tests/test_utils.py` — angle conversions, ID factory, event bus
-- [ ] `tests/test_geometry.py` — update for 3D `distance()`, 3D `vector_endpoint()`, new functions
-- [ ] `tests/test_validation.py` — all 7 validators
-- [ ] `tests/test_dep_graph.py` — register/unregister/transitive BFS
-- [ ] `tests/test_commands.py` — undo/redo for each command class
+- [x] `tests/test_models.py` — dataclass construction, defensive copy, type guard
+- [x] `tests/test_utils.py` — angle conversions, ID factory, event bus
+- [x] `tests/test_geometry.py` — update for 3D `distance()`, 3D `vector_endpoint()`, new functions
+- [x] `tests/test_validation.py` — all 7 validators
+- [x] `tests/test_dep_graph.py` — register/unregister/transitive BFS
+- [x] `tests/test_commands.py` — undo/redo for each command class
 - [ ] `tests/test_slice.py` — plane membership, segment intersection, project_to_plane_axes
+- [x] `tests/test_viewport.py`, `test_canvas_view.py`, `test_canvas_tabs.py`, `test_main_window.py`, `test_main.py` — canvas, window and entry point
 - [x] `tests/test_serializer.py` — round-trip all 10 types; unknown-key passthrough; altitude/elevation default-injection on load
 
 ______________________________________________________________________
@@ -2228,7 +2246,7 @@ The caps and both neighbouring bands must all use that same matched ring; otherw
 
 ### 13.9 EventBus listener retention
 
-The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. `CanvasTabController.teardown()` calls `teardown()` on all three canvas views; `MainWindow` calls `canvas_tabs.teardown()` on window close. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
+The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. Canvas views do not subscribe. `CanvasTabController.teardown()` unsubscribes and calls `teardown()` on its views (only the 2D view so far); `MainWindow.close()` calls `canvas_tabs.teardown()`. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
 
 ### 13.10 `horizontal_unit_vector()` is 2D — intentional
 

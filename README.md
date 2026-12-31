@@ -8,16 +8,17 @@ GeoSketch is designed to build geometric scenes from ten object types: **Points,
 
 ## Status
 
-In development, with no release and no user interface yet. Running the app prints a placeholder message.
+In development, with no release. Running the app opens the main window with a 2D canvas. The canvas is empty: you cannot yet create objects or open a project from the window.
 
-- **Working and tested:** the ten object models, the geometry and validation services, the dependency graph (cascading delete), the undoable commands, and project save and load as JSON.
-- **Not built yet:** the canvas and the UI.
+- **Working and tested:** the ten object models, the geometry and validation services, the dependency graph (cascading delete), the undoable commands, project save and load as JSON, the 2D canvas and the three-column window with collapsible side panels.
+- **Not built yet:** menus, toolbar, status bar, forms and dialogs, clicking on the canvas, and the 3D and Slice tabs.
 
 See [ROADMAP.md](ROADMAP.md) for the order of work.
 
 ## Requirements
 
-- Python 3.14+
+- Python 3.14+ with Tk support
+- A graphical display, to open the window
 - See `requirements.txt` for runtime dependencies (NumPy, matplotlib, shapely, scipy)
 
 ## Setup
@@ -30,11 +31,32 @@ pip install -r requirements-dev.txt
 
 ## Running
 
-```bash
+```sh
 python main.py
 # or
 python -m geometry
 ```
+
+The side panels are empty for now. Their chevron buttons collapse and expand them. These shortcuts work in the window:
+
+| Shortcut | Action |
+| -- | -- |
+| `Ctrl++` or `Ctrl+=` | Zoom in |
+| `Ctrl+-` | Zoom out |
+| `Ctrl+0` | Fit the view to the scene |
+
+To print the version without opening a window, install the package and run `geosketch`:
+
+```sh
+pip install .
+geosketch --version
+```
+
+Without installing the package, `python -m geometry --version` prints `GeoSketch vunknown`.
+
+The window icon is read from `GeoSketch.png` in the repository root. The wheel does not include it, so an installed copy logs a warning and runs without the icon.
+
+If the app stops with `geosketch: cannot open a window`, Tk found no display. Run it in a desktop session.
 
 ## Development
 
