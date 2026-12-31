@@ -1,0 +1,289 @@
+# Copyright 2026 David Wies
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests of the main window layout, with real widget geometry."""
+
+import logging
+import tkinter
+from collections.abc import Iterator
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from geometry.ui.main_window import MainWindow
+from geometry.ui.side_panel import COLLAPSED_WIDTH, MIN_EXPANDED_WIDTH, SidePanel
+from geometry.utils.events import EventBus, EventHandler
+
+
+class RecordingBus(EventBus):
+    """EventBus that keeps the live subscriptions visible."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.live: list[tuple[str, EventHandler]] = []
+
+    def subscribe(self, event: str, handler: EventHandler) -> None:
+        super().subscribe(event, handler)
+        self.live.append((event, handler))
+
+    def unsubscribe(self, event: str, handler: EventHandler) -> None:
+        super().unsubscribe(event, handler)
+        self.live.remove((event, handler))
+
+
+@pytest.fixture(name="window")
+def fixture_window(tk_root: tkinter.Tk, monkeypatch: pytest.MonkeyPatch) -> Iterator[MainWindow]:
+    monkeypatch.setattr("geometry.ui.main_window.EventBus", RecordingBus)
+    main_window = MainWindow(tk_root)
+    tk_root.deiconify()
+    tk_root.update()
+    yield main_window
+    main_window.close()
+
+
+def _widths(window: MainWindow) -> tuple[int, int, int]:
+    window.root.update()
+    return (
+        window.left_panel.winfo_width(),
+        window.canvas_tabs.winfo_width(),
+        window.right_panel.winfo_width(),
+    )
+
+
+def _resize(window: MainWindow, width: int) -> None:
+    window.root.geometry(f"{width}x800")
+    window.root.update()
+
+
+def _drag_sash(window: MainWindow, index: int, x: int) -> None:
+    window.panes.sash_place(index, x, 1)
+    window.root.update()
+    window.panes.event_generate("<ButtonRelease-1>")
+    window.root.update()
+
+
+def _view_subscriptions(window: MainWindow) -> list[str]:
+    assert isinstance(window.bus, RecordingBus)
+    view = window.canvas_tabs.active_view
+    return [e for e, h in window.bus.live if getattr(h, "__self__", None) is view]
+
+
+def test_title_size_and_initial_columns(window: MainWindow) -> None:
+    assert window.root.title() == "GeoSketch"
+    assert (window.root.winfo_width(), window.root.winfo_height()) == (1280, 800)
+    left, centre, right = _widths(window)
+    assert (left, right) == (280, 320)
+    assert centre > 600
+
+
+def test_resize_gives_the_width_to_the_centre(window: MainWindow) -> None:
+    _, centre, _ = _widths(window)
+    _resize(window, 1500)
+    assert _widths(window) == (280, centre + 220, 320)
+
+
+def test_minimum_size_keeps_both_panels_and_the_canvas(window: MainWindow) -> None:
+    min_width, _ = window.root.minsize()
+    _resize(window, min_width)
+    left, centre, right = _widths(window)
+    assert (left, right) == (280, 320)
+    assert centre >= 400
+
+
+@pytest.mark.parametrize("name", ["left_panel", "right_panel"])
+def test_collapse_and_expand_restores_width(window: MainWindow, name: str) -> None:
+    panel: SidePanel = getattr(window, name)
+    before = _widths(window)
+    panel.button.invoke()
+    window.root.update()
+    assert panel.collapsed
+    assert panel.winfo_width() == COLLAPSED_WIDTH
+    assert not panel.body.winfo_ismapped()
+    assert panel.button.winfo_ismapped()
+    assert panel.button.winfo_width() >= 32
+    assert panel.button.winfo_height() >= 32
+    assert _widths(window)[1] > before[1]
+
+    panel.button.invoke()
+    assert _widths(window) == before
+    assert panel.body.winfo_ismapped()
+
+
+def test_chevrons_mirror_and_flip(window: MainWindow) -> None:
+    left, right = window.left_panel, window.right_panel
+    assert (left.button.cget("text"), right.button.cget("text")) == ("‹", "›")
+    left.collapse()
+    right.collapse()
+    assert (left.button.cget("text"), right.button.cget("text")) == ("›", "‹")
+
+
+def test_repeated_collapse_and_expand_are_no_ops(window: MainWindow) -> None:
+    panel = window.left_panel
+    panel.expand()
+    panel.collapse()
+    window.root.update()
+    panel.collapse()
+    panel.expand()
+    assert _widths(window)[0] == 280
+
+
+def test_expand_restores_a_dragged_width(window: MainWindow) -> None:
+    _drag_sash(window, 0, 350)
+    dragged = _widths(window)[0]
+    assert dragged != 280
+    window.left_panel.collapse()
+    window.root.update()
+    window.left_panel.expand()
+    assert _widths(window)[0] == dragged
+
+
+def test_sash_drag_respects_minimum_panel_width(window: MainWindow) -> None:
+    _drag_sash(window, 0, 10)
+    assert _widths(window)[0] == MIN_EXPANDED_WIDTH
+    assert not window.left_panel.collapsed
+
+
+def test_dragging_a_collapsed_panel_expands_it(window: MainWindow) -> None:
+    window.left_panel.collapse()
+    window.root.update()
+    _drag_sash(window, 0, 360)
+    assert not window.left_panel.collapsed
+    assert window.left_panel.body.winfo_ismapped()
+    assert window.left_panel.button.cget("text") == "‹"
+    assert 350 <= _widths(window)[0] <= 360
+
+
+def test_short_drag_of_a_collapsed_panel_snaps_to_minimum(window: MainWindow) -> None:
+    window.right_panel.collapse()
+    window.root.update()
+    _drag_sash(window, 1, window.panes.sash_coord(1)[0] - 20)
+    assert not window.right_panel.collapsed
+    assert _widths(window)[2] == MIN_EXPANDED_WIDTH
+
+
+def test_click_on_the_sash_of_a_collapsed_panel_keeps_it_collapsed(window: MainWindow) -> None:
+    window.left_panel.collapse()
+    window.root.update()
+    window.panes.event_generate("<ButtonRelease-1>")
+    assert window.left_panel.collapsed
+
+
+@pytest.mark.parametrize("sequence", ["<Return>", "<KP_Enter>", "<space>"])
+def test_chevron_works_from_the_keyboard(window: MainWindow, sequence: str) -> None:
+    button = window.left_panel.button
+    button.focus_force()
+    window.root.update()
+    button.event_generate(sequence)
+    window.root.update()
+    assert window.left_panel.collapsed
+
+
+@pytest.mark.parametrize(
+    ("sequence", "method"),
+    [
+        ("<Control-plus>", "zoom_in"),
+        ("<Control-equal>", "zoom_in"),
+        ("<Control-KP_Add>", "zoom_in"),
+        ("<Control-minus>", "zoom_out"),
+        ("<Control-KP_Subtract>", "zoom_out"),
+        ("<Control-Key-0>", "fit_to_scene"),
+        ("<Control-KP_0>", "fit_to_scene"),
+    ],
+)
+def test_zoom_shortcuts(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, sequence: str, method: str
+) -> None:
+    spy = mock.Mock()
+    monkeypatch.setattr(window.canvas_tabs.active_view, method, spy)
+    # From the canvas, where matplotlib has key bindings of its own.
+    widget = window.canvas_tabs.active_view.canvas.get_tk_widget()
+    widget.focus_force()
+    window.root.update()
+    # Control with NumLock on, without which Tk reads keypad 0 as Insert.
+    widget.event_generate(sequence, state=0x14)
+    window.root.update()
+    spy.assert_called_once_with()
+
+
+def test_resize_redraws_a_stale_canvas(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The view waits for the window to hold still; with no delay, update() runs it.
+    monkeypatch.setattr("geometry.canvas.canvas_view._REDRAW_DELAY_MS", 0)
+    view = window.canvas_tabs.active_view
+    widget = view.canvas.get_tk_widget()
+    width = widget.winfo_width()
+    view.mark_stale()
+    _resize(window, 1400)
+    window.root.update()
+    assert widget.winfo_width() == width + 120
+    assert not view.is_stale
+
+
+def test_close_unsubscribes_and_destroys(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert len(_view_subscriptions(window)) == 3
+    view = window.canvas_tabs.active_view
+    teardown = mock.Mock(wraps=view.teardown)
+    monkeypatch.setattr(view, "teardown", teardown)
+    window.close()
+    window.close()
+    # The view's own <Destroy> binding calls it a second time.
+    teardown.assert_called_with()
+    assert view.canvas.is_closed
+    assert isinstance(window.bus, RecordingBus)
+    assert not [h for _, h in window.bus.live if getattr(h, "__self__", None) is view]
+    with pytest.raises(tkinter.TclError):
+        window.root.winfo_exists()
+
+
+def test_destroying_the_root_directly_unsubscribes(window: MainWindow) -> None:
+    view = window.canvas_tabs.active_view
+    window.root.destroy()
+    assert isinstance(window.bus, RecordingBus)
+    assert not [h for _, h in window.bus.live if getattr(h, "__self__", None) is view]
+    window.close()
+
+
+def test_window_manager_close_runs_close(window: MainWindow) -> None:
+    command = window.root.protocol("WM_DELETE_WINDOW")
+    window.root.tk.call(command)
+    with pytest.raises(tkinter.TclError):
+        window.root.winfo_exists()
+
+
+def test_icon_is_shrunk(tk_root: tkinter.Tk, monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = mock.Mock(wraps=tk_root.iconphoto)
+    monkeypatch.setattr(tk_root, "iconphoto", spy)
+    window = MainWindow(tk_root)
+    default, icon = spy.call_args.args
+    assert default is True
+    assert 64 <= max(icon.width(), icon.height()) <= 128
+    window.close()
+
+
+def test_missing_icon_only_warns(
+    tk_root: tkinter.Tk,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr("geometry.ui.main_window._ICON_PATH", tmp_path / "absent.png")
+    spy = mock.Mock()
+    monkeypatch.setattr(tk_root, "iconphoto", spy)
+    with caplog.at_level(logging.WARNING):
+        window = MainWindow(tk_root)
+    spy.assert_not_called()
+    assert "absent.png" in caplog.text
+    window.close()

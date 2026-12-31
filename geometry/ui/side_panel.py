@@ -1,0 +1,135 @@
+# Copyright 2026 David Wies
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Collapsible side column of the main window."""
+
+import tkinter as tk
+from tkinter import ttk
+from typing import Literal
+
+COLLAPSED_WIDTH = 40
+"""Width of a collapsed panel, in pixels."""
+
+MIN_EXPANDED_WIDTH = 200
+"""Smallest width a sash drag leaves an expanded panel, in pixels."""
+
+_BUTTON_SIZE = 32
+_PADDING = (COLLAPSED_WIDTH - _BUTTON_SIZE) // 2
+
+
+class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
+    """Collapsible pane with a header and an empty body.
+
+    The panel adds itself as the next pane of `panes`, so create the panels in
+    their left-to-right order. The pane never stretches: a window resize changes
+    its width only when the centre pane cannot shrink further.
+
+    Collapsed, the panel is `COLLAPSED_WIDTH` wide and shows only its chevron
+    button. Dragging the sash of a collapsed panel outwards expands it at the
+    dragged width, but not below `MIN_EXPANDED_WIDTH`.
+
+    Parameters
+    ----------
+    panes : tk.PanedWindow
+        The horizontal paned window that holds the panel.
+    title : str
+        Text of the header.
+    side : {"left", "right"}
+        Side of the window, which sets where the chevron sits and points.
+    width : int
+        Initial width in pixels.
+
+    Fields
+    ------
+    body : ttk.Frame
+        Container for the content of the panel.
+    button : ttk.Button
+        Chevron button that collapses and expands the panel.
+    """
+
+    def __init__(
+        self, panes: tk.PanedWindow, title: str, side: Literal["left", "right"], width: int
+    ) -> None:
+        super().__init__(panes)
+        self._panes = panes
+        self._expanded_width = width
+        self._collapsed = False
+        # The chevron sits next to the sash and points the way the edge will move.
+        self._chevrons = ("‹", "›") if side == "left" else ("›", "‹")
+        button_column, title_column = (1, 0) if side == "left" else (0, 1)
+
+        self.columnconfigure(title_column, weight=1)
+        self.rowconfigure(1, weight=1)
+
+        self._title = ttk.Label(self, text=title)
+        self._title.grid(row=0, column=title_column, sticky="w", padx=8)
+
+        # ttk sizes buttons in characters; the box fixes the hit area in pixels.
+        box = ttk.Frame(self, width=_BUTTON_SIZE, height=_BUTTON_SIZE)
+        box.grid(row=0, column=button_column, padx=_PADDING, pady=_PADDING)
+        box.pack_propagate(False)
+        self.button = ttk.Button(box, text=self._chevrons[0], command=self.toggle, takefocus=True)
+        self.button.pack(fill="both", expand=True)
+        for sequence in ("<Return>", "<KP_Enter>"):
+            self.button.bind(sequence, lambda _event: self.button.invoke())
+
+        self.body = ttk.Frame(self)
+        self.body.grid(row=1, column=0, columnspan=2, sticky="nsew")
+
+        panes.add(self, width=width, minsize=MIN_EXPANDED_WIDTH, stretch="never")
+        # A fast drag uses the middle button, which Tk also binds on the sash.
+        for sequence in ("<ButtonRelease-1>", "<ButtonRelease-2>"):
+            panes.bind(sequence, self._on_sash_release, add="+")
+
+    @property
+    def collapsed(self) -> bool:
+        """True while only the chevron is shown."""
+        return self._collapsed
+
+    def toggle(self) -> None:
+        """Collapse an expanded panel, or expand a collapsed one."""
+        if self._collapsed:
+            self.expand()
+        else:
+            self.collapse()
+
+    def collapse(self) -> None:
+        """Shrink the panel to its chevron, remembering the current width."""
+        if self._collapsed:
+            return
+        # Not yet laid out, the widget reports a width of 1.
+        if self.winfo_width() > COLLAPSED_WIDTH:
+            self._expanded_width = self.winfo_width()
+        self._collapsed = True
+        self._title.grid_remove()
+        self.body.grid_remove()
+        self.button.configure(text=self._chevrons[1])
+        self._panes.paneconfigure(self, width=COLLAPSED_WIDTH, minsize=COLLAPSED_WIDTH)
+
+    def expand(self) -> None:
+        """Restore the width the panel had before it was collapsed."""
+        if self._collapsed:
+            self._show(self._expanded_width)
+
+    def _show(self, width: int) -> None:
+        self._collapsed = False
+        self._title.grid()
+        self.body.grid()
+        self.button.configure(text=self._chevrons[0])
+        self._panes.paneconfigure(self, width=width, minsize=MIN_EXPANDED_WIDTH)
+
+    def _on_sash_release(self, _event: tk.Event[tk.Misc]) -> None:
+        # A drag resizes the pane without updating its -width option.
+        if self._collapsed and self.winfo_width() > COLLAPSED_WIDTH:
+            self._show(max(self.winfo_width(), MIN_EXPANDED_WIDTH))
