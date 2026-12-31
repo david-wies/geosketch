@@ -79,7 +79,7 @@ Inline comments follow the normal rule: only when the WHY is non-obvious.
 
 ## Environment + common commands
 
-The project has a Python 3.14 virtualenv at `.venv/` (gitignored). Dependencies are pinned in `requirements.txt` (runtime) and `requirements-dev.txt` (adds `ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, `pymarkdownlnt`, `mdformat`, `mdformat-gfm`, and `flake8`). Note that `flake8` is installed/available but is **not** one of the CI gate checks listed below. Activate it before running anything:
+The project has a Python 3.14 virtualenv at `.venv/` (gitignored). `requirements.txt` holds the runtime dependencies as ranges, and `requirements-dev.in` adds the development tools (`ruff`, `pytest`, `pylint`, `pyright`, `pytest-cov`, `yamllint`, `pymarkdownlnt`, `mdformat`, `mdformat-gfm`, and `flake8`) and `packaging`, which `scripts/check_venv.py` imports. `requirements-dev.txt` is the lock file compiled from both: exact versions of every package, installed by CI and the virtualenv. Never edit it by hand. Note that `flake8` is installed/available but is **not** one of the CI gate checks listed below. Activate it before running anything:
 
 ```bash
 source .venv/bin/activate          # or: .venv/bin/python <cmd>
@@ -87,9 +87,11 @@ source .venv/bin/activate          # or: .venv/bin/python <cmd>
 
 - **`./scripts/check.sh` — run the full CI gate locally. Run this before every commit/push.** It mirrors the `lint` and `test` jobs in `.github/workflows/ci.yml` step-for-step and in order; keep the two in lockstep. `./scripts/check.sh lint` and `./scripts/check.sh test` run one stage. `.github/workflows/release.yml` has no copy of the checks: it calls `ci.yml` as a reusable workflow and publishes only if every job passes.
 - `python3 -m venv .venv && .venv/bin/python -m pip install -r requirements-dev.txt` — recreate the venv from scratch (e.g. on a fresh clone). Use the **venv's own pip** (`.venv/bin/python -m pip`), not the system pip — system pip on Debian redirects `--prefix` installs to a `local/` subdirectory and skips entry-point script creation.
+- `.venv/bin/python -m pip install -r requirements-dev.txt` — bring the venv back in line with the lock file. Run it when `check.sh` reports a `[venv]` mismatch, for example after pulling a Dependabot merge. In a worktree whose `.venv` is a symlink, do not run it: replace the link with a separate venv instead (see "Parallel sessions"; `check_venv.py` prints the command).
+- `uvx --python 3.14 --from pip-tools pip-compile --strip-extras --output-file=requirements-dev.txt requirements-dev.in` — regenerate the lock file after editing `requirements-dev.in` or `requirements.txt`. Add `--upgrade` to move every package to the newest version its constraints allow. `tests/test_requirements_lock.py` fails if you forget. It uses pip-tools because Dependabot supports `pip-compile` files; no Dependabot PR has confirmed that here yet.
 - `.venv/bin/python spec/design/_generate_drawio.py` — regenerate `spec/design/geometry-app-ui-ux.drawio` from the Python source. Run this whenever you change the generator; never hand-edit the drawio XML.
 
-The gate has two independent stages, which are separate CI jobs that run in parallel: tests run whether or not lint passes. **`lint`** is checks 1–8 and **`test`** is check 9. All must pass, but a failed check does not stop the ones after it, so one run shows every failure. `scripts/check.sh` runs them in this exact order:
+The gate has two independent stages, which are separate CI jobs that run in parallel: tests run whether or not lint passes. **`lint`** is checks 1–8 and **`test`** is check 9. All must pass, but a failed check does not stop the ones after it, so one run shows every failure. Before either stage, `scripts/check.sh` runs `scripts/check_venv.py`, which fails if a package pinned in `requirements-dev.txt` is missing from the venv or has another version (extra packages and the Python version are not checked); CI has no such step because it installs that file from scratch. `scripts/check.sh` then runs the checks in this exact order:
 
 1. `.venv/bin/ruff check .` — lint. Rule families are listed in `[tool.ruff.lint]` in `pyproject.toml`.
 2. `.venv/bin/ruff format --check .` — formatting is verified, not applied. Run `.venv/bin/ruff format .` first to apply it.
@@ -191,7 +193,7 @@ Branch naming convention: `<type>/<kebab-description>` where type is one of `fea
    git worktree add .claude/worktrees/<short-description> -b <type>/<short-description> --no-track origin/main
    ```
 
-5. Share the main checkout's virtualenv: from the worktree root, run `ln -s ../../../.venv .venv`. Create a separate one (with the command in "Environment + common commands") only if the task changes the venv, such as adding, upgrading or removing a dependency. Never run `pip install` or recreate the venv through the symlink, because that changes it for every session.
+5. Share the main checkout's virtualenv: from the worktree root, run `ln -s ../../../.venv .venv`. Create a separate one (with the command in "Environment + common commands") only if the task changes the venv, such as adding, upgrading or removing a dependency, or if `check.sh` reports a `[venv]` mismatch. Never run `pip install` or recreate the venv through the symlink, because that changes it for every session.
 
 6. If you are already in a worktree of your own, stay there. After the PR merges, remove the worktree as described in the `merge-pr` skill.
 

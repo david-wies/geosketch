@@ -103,7 +103,8 @@ tests/                  ← pytest suite
 main.py                 ← thin shim for `python main.py` during development only
 pyproject.toml
 requirements.txt        ← numpy, matplotlib, shapely, scipy
-requirements-dev.txt    ← adds ruff, pytest, pytest-cov, flake8, pylint, pyright, yamllint, pymarkdownlnt, mdformat, mdformat-gfm
+requirements-dev.in     ← adds ruff, pytest, pytest-cov, flake8, pylint, pyright, yamllint, pymarkdownlnt, mdformat, mdformat-gfm, packaging
+requirements-dev.txt    ← lock file compiled from requirements-dev.in; CI and the virtualenv install it
 ```
 
 > **Entry-point note**: `pyproject.toml` declares `geosketch = "geometry.__main__:main"`, so the real entry point is `geometry/__main__.py`. The root `main.py` is a convenience shim (`from geometry.__main__ import main; main()`) for running with `python main.py` during development. Do not move startup logic into `main.py`.
@@ -585,7 +586,7 @@ shapely>=2.0
 scipy>=1.13
 ```
 
-`requirements-dev.txt` adds the development tools; see the file for the current versions.
+`requirements-dev.in` adds the development tools. `requirements-dev.txt` is compiled from it and pins the exact version of every package.
 
 ### Packaging
 
