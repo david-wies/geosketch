@@ -21,6 +21,7 @@ work from it. This module handles dicts only and never touches a file.
 """
 
 import math
+import re
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -143,6 +144,9 @@ class ProjectData:
 # ---------------------------------------------------------------------------
 
 
+_HEX_COLOR = re.compile("#[0-9A-Fa-f]{6}")
+
+
 def _wrong_type(where: str, expected: str, value: Any) -> ProjectFormatError:
     """Build the error for a value of the wrong JSON type."""
     return ProjectFormatError(f"{where} must be {expected}; got {type(value).__name__}")
@@ -152,6 +156,13 @@ def _decode_text(value: Any, where: str) -> str:
     if not isinstance(value, str):
         raise _wrong_type(where, "a string", value)
     return value
+
+
+def _decode_color(value: Any, where: str) -> str:
+    text = _decode_text(value, where)
+    if _HEX_COLOR.fullmatch(text) is None:
+        raise ProjectFormatError(f"{where} must be a color such as '#FF0000'")
+    return text
 
 
 def _decode_flag(value: Any, where: str) -> bool:
@@ -216,6 +227,7 @@ class _Codec(NamedTuple):
 
 
 _TEXT = _Codec(_decode_text, _unchanged)
+_COLOR = _Codec(_decode_color, _unchanged)
 _FLAG = _Codec(_decode_flag, _encode_flag)
 _NUMBER = _Codec(_decode_number, _encode_number)
 _ID_LIST = _Codec(_decode_id_list, list)
@@ -292,8 +304,8 @@ def _point_ref(name: str) -> _Field:
     return _Field(name, _TEXT, refs=("point",))
 
 
-_POINT_COLORS = (_Field("color", _TEXT),)
-_SHAPE_COLORS = (_Field("line_color", _TEXT), _Field("fill_color", _TEXT))
+_POINT_COLORS = (_Field("color", _COLOR),)
+_SHAPE_COLORS = (_Field("line_color", _COLOR), _Field("fill_color", _COLOR))
 _DISPLAY_MODES = (
     _Field("direction_mode", _DIRECTION_MODE),
     _Field("direction_units", _DIRECTION_UNITS),
