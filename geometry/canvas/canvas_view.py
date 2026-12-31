@@ -430,9 +430,13 @@ class CanvasView:
 
     def show_new_project(self) -> None:
         """Draw a project that has replaced the previous one, fitted to the view."""
+        if self.canvas.is_closed:
+            return
         self._fit_on_redraw = True
-        # Shows the user that the picture is wrong, should the redraw fail.
+        # Should the redraw fail, the stale mark shows it, and nothing of the old
+        # project can be highlighted: another project may use the same IDs.
         self.mark_stale()
+        self._replace_scene(_Picture({}, {}, []))
         self.full_redraw()
 
     def zoom_in(self) -> None:
@@ -576,6 +580,8 @@ class CanvasView:
         self._on_view_changed()
 
     def _on_view_changed(self) -> None:
+        if self.canvas.is_closed:
+            return
         self._background = None
         self._arrange()
         self._clip((*self._picture.scene, *self._highlight))

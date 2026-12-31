@@ -130,6 +130,8 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         self._panes.paneconfigure(self, width=width, minsize=MIN_EXPANDED_WIDTH)
 
     def _on_sash_release(self, _event: tk.Event[tk.Misc]) -> None:
+        # Tk applies the last step of a drag only when idle.
+        self._panes.update_idletasks()
         # A drag resizes the pane without updating its -width option.
         if self._collapsed and self.winfo_width() > COLLAPSED_WIDTH:
             self._show(max(self.winfo_width(), MIN_EXPANDED_WIDTH))

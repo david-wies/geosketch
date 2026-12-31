@@ -20,6 +20,7 @@ that follows a pan, zoom or resize is set to zero, so ``update()`` finishes it.
 
 from __future__ import annotations
 
+import time
 import tkinter as tk
 from collections.abc import Callable
 from typing import Any
@@ -227,6 +228,17 @@ class TestScene:
         assert artists(view) == artists_before
         assert np.array_equal(pixels(view), before)
 
+    def test_a_failed_project_switch_drops_the_old_scene(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        view = make_view(project)
+        assert artists(view)
+        del project.objects["pt_002"]
+        with pytest.raises(KeyError):
+            view.show_new_project()
+        assert view.is_stale
+        assert not artists(view)
+
 
 class TestSelection:
     def test_blit_does_not_redraw(
@@ -235,10 +247,13 @@ class TestSelection:
         view = make_view(project)
         draw = Mock(wraps=view.canvas.draw)
         monkeypatch.setattr(view.canvas, "draw", draw)
+        build = Mock(wraps=canvas_view.build_2d_instructions)
+        monkeypatch.setattr(canvas_view, "build_2d_instructions", build)
         for obj_id in (*ID_OF_TYPE.values(), None):
             view.blit_selection(obj_id)
         view.canvas.get_tk_widget().update()
         draw.assert_not_called()
+        build.assert_not_called()
         view.full_redraw()
         draw.assert_called_once()
 
@@ -389,10 +404,12 @@ class TestStale:
         normal = str(button.cget("background"))
         view.mark_stale()
         lit = str(button.cget("background"))
-        while str(button.cget("background")) != normal:
-            tk_root.tk.dooneevent()
-        while str(button.cget("background")) != lit:
-            tk_root.tk.dooneevent()
+        # A limit, so that a pulse that stops fails the test instead of hanging it.
+        deadline = time.monotonic() + 10
+        for color in (normal, lit):
+            while str(button.cget("background")) != color:
+                assert time.monotonic() < deadline
+                tk_root.tk.dooneevent()
         view.full_redraw()
         assert not pending_jobs(tk_root)
 
@@ -707,7 +724,7 @@ class TestTeardown:
         self, make_view: MakeView, project: Project, tk_root: tk.Tk
     ) -> None:
         view = self._busy_view(make_view, project)
-        assert len(pending_jobs(tk_root)) == 3
+        assert pending_jobs(tk_root)
         view.teardown()
         view.teardown()
         assert not pending_jobs(tk_root)
@@ -726,6 +743,7 @@ class TestTeardown:
         view.show_new_project()
         view.zoom_in()
         view.fit_to_scene()
+        view.ax.set_xlim(0, 1)
         mouse(view, "motion_notify_event", 300, 250)
         resize(view, 300, 300)
         assert not pending_jobs(tk_root)

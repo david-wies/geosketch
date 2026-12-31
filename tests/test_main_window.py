@@ -14,17 +14,22 @@
 
 """Tests of the main window layout, with real widget geometry."""
 
+import dataclasses
 import logging
 import tkinter
 from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 import pytest
 
+from geometry.models import Point
+from geometry.services.commands import CreateObjectCommand
 from geometry.ui.main_window import MainWindow
 from geometry.ui.side_panel import COLLAPSED_WIDTH, MIN_EXPANDED_WIDTH, SidePanel
 from geometry.utils.events import EventBus, EventHandler
+from tests.project_files import sample_document
 
 
 class RecordingBus(EventBus):
@@ -102,6 +107,17 @@ def test_minimum_size_keeps_both_panels_and_the_canvas(window: MainWindow) -> No
     assert centre >= 400
 
 
+def test_window_cannot_be_smaller_than_its_minimum(window: MainWindow) -> None:
+    window.root.geometry("100x100")
+    window.root.update()
+    assert (window.root.winfo_width(), window.root.winfo_height()) == (1012, 600)
+
+
+def test_a_drag_cannot_squeeze_the_canvas(window: MainWindow) -> None:
+    _drag_sash(window, 0, 5000)
+    assert _widths(window)[1] >= 400
+
+
 @pytest.mark.parametrize("name", ["left_panel", "right_panel"])
 def test_collapse_and_expand_restores_width(window: MainWindow, name: str) -> None:
     panel: SidePanel = getattr(window, name)
@@ -165,6 +181,15 @@ def test_dragging_a_collapsed_panel_expands_it(window: MainWindow) -> None:
     assert 350 <= _widths(window)[0] <= 360
 
 
+def test_release_before_tk_applied_the_drag(window: MainWindow) -> None:
+    window.left_panel.collapse()
+    window.root.update()
+    window.panes.sash_place(0, 360, 1)
+    window.panes.event_generate("<ButtonRelease-1>")
+    assert not window.left_panel.collapsed
+    assert 350 <= _widths(window)[0] <= 360
+
+
 def test_short_drag_of_a_collapsed_panel_snaps_to_minimum(window: MainWindow) -> None:
     window.right_panel.collapse()
     window.root.update()
@@ -215,6 +240,48 @@ def test_zoom_shortcuts(
     widget.event_generate(sequence, state=0x14)
     window.root.update()
     spy.assert_called_once_with()
+
+
+def test_zoom_shortcuts_change_the_view(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("geometry.canvas.canvas_view._REDRAW_DELAY_MS", 0)
+    view = window.canvas_tabs.active_view
+    widget = view.canvas.get_tk_widget()
+    widget.focus_force()
+    window.root.update()
+
+    def span_after(sequence: str) -> float:
+        widget.event_generate(sequence, state=0x14)
+        window.root.update()
+        low, high = view.ax.get_xlim()
+        return high - low
+
+    fitted = span_after("<Control-Key-0>")
+    assert span_after("<Control-plus>") == pytest.approx(fitted / 1.25)
+    assert span_after("<Control-minus>") == pytest.approx(fitted)
+    assert span_after("<Control-minus>") == pytest.approx(fitted * 1.25)
+    assert span_after("<Control-Key-0>") == pytest.approx(fitted)
+
+
+def test_project_changes_reach_the_canvas(window: MainWindow) -> None:
+    view = window.canvas_tabs.active_view
+    project = window.project
+    project.load(sample_document())
+    assert not view.is_stale
+    point = project.objects["pt_001"]
+    assert isinstance(point, Point)
+    east_min, east_max = view.ax.get_xlim()
+    assert east_min < point.easting < east_max
+
+    scene = np.asarray(view.canvas.buffer_rgba()).copy()
+    project.select("ci_001")
+    assert not np.array_equal(np.asarray(view.canvas.buffer_rgba()), scene)
+    assert not view.is_stale
+
+    added = dataclasses.replace(point, id=project.next_id("pt"))
+    project.execute(CreateObjectCommand(project.objects, project.dep_graph, project.bus, added))
+    assert view.is_stale
 
 
 def test_resize_redraws_a_stale_canvas(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
