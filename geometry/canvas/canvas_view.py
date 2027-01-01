@@ -327,11 +327,16 @@ class _Toolbar(NavigationToolbar2Tk):  # pylint: disable=too-many-ancestors
         )
         for button in self._buttons.values():
             button.pack_configure(ipadx=_BUTTON_PADDING, ipady=_BUTTON_PADDING)
-        self.refresh_button.pack(side=tk.LEFT, padx=6)
+        self.refresh_button.pack(side=tk.LEFT, padx=6, ipady=_BUTTON_PADDING)
         for button in (*self._buttons.values(), self.refresh_button):
             button.configure(highlightthickness=_FOCUS_OUTLINE)
             for sequence in ("<Return>", "<KP_Enter>"):
                 button.bind(sequence, _press)
+        # The two symbols of the Refresh button differ in width in some fonts.
+        self._refresh_width = 0
+        for text in (_STALE_TEXT, _REFRESH_TEXT):
+            self.refresh_button.configure(text=text)
+            self._refresh_width = max(self._refresh_width, self.refresh_button.winfo_reqwidth())
         # Matplotlib fixes the height at 50, which cuts the buttons off on a dense screen.
         border = self.winfo_pixels(self.cget("borderwidth"))
         button_height = max(
@@ -353,7 +358,7 @@ class _Toolbar(NavigationToolbar2Tk):  # pylint: disable=too-many-ancestors
             # Tk gives a pair only for different left and right padding.
             padding = int(str(info["padx"])) + int(str(info["ipadx"]))
             width += child.winfo_reqwidth() + 2 * padding
-        return width
+        return width + self._refresh_width - self.refresh_button.winfo_reqwidth()
 
     @property
     def is_stale(self) -> bool:

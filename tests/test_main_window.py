@@ -125,11 +125,20 @@ def fixture_set_dpi(tk_root: tkinter.Tk) -> Iterator[Callable[[int], None]]:
     other_root.destroy()
 
 
+@pytest.mark.parametrize("font", ["TkDefaultFont", "Helvetica 10", "Courier 12"])
 @pytest.mark.parametrize("dpi", [96, 144, 192])
 def test_every_control_fits_in_the_smallest_window(
-    tk_root: tkinter.Tk, set_dpi: Callable[[int], None], dpi: int
+    tk_root: tkinter.Tk,
+    set_dpi: Callable[[int], None],
+    monkeypatch: pytest.MonkeyPatch,
+    dpi: int,
+    font: str,
 ) -> None:
     set_dpi(dpi)
+    # As an X resource of the user does.
+    tk_root.option_add("*Button.font", font)
+    # In some fonts the stale symbol is wider than the normal one.
+    monkeypatch.setattr("geometry.canvas.canvas_view._STALE_TEXT", "●● Refresh")
     window = MainWindow(tk_root)
     tk_root.geometry("100x100")
     tk_root.deiconify()
