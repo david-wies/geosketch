@@ -1152,8 +1152,10 @@ class RenderInstruction:
 | `"ray"` | origin and a second point; the canvas extends it past the second | `Line2D` | `color`, `linewidth` |
 | `"segment"` | both ends; not extended | `Line2D` | `color`, `linewidth`, `linestyle` when dashed |
 | `"arrow"` | tail and tip | `FancyArrowPatch` | `color`, `linewidth`, `arrowstyle`, `mutation_scale`, `shrinkA`, `shrinkB` |
-| `"polygon"` | vertices | `patches.Polygon` | `edgecolor`, `facecolor`, `linewidth` |
-| `"arc"` | centre of a full circle | `patches.Circle` | `edgecolor`, `facecolor`, `linewidth`, `radius` |
+| `"polygon"` | vertices | `patches.Polygon` | `edgecolor`, `facecolor`, `linewidth`, `joinstyle` |
+| `"arc"` | centre of a full circle | `patches.Circle` | `edgecolor`, `facecolor`, `linewidth`, `joinstyle`, `radius` |
+
+`joinstyle` is always `"round"`. The canvas blits only the area around a highlight and relies on corners not reaching beyond the stroke width.
 
 #### 2D instructions per object type
 
@@ -1646,7 +1648,8 @@ class CanvasView:
         """
 
     def blit_selection(self, obj_id: str | None) -> None:
-        """Restore the saved pixels, draw the highlight, blit. Uses the objects
+        """Restore the saved pixels, draw the highlight, blit the area around
+        the old and the new highlight. Uses the objects
         as they were at the last full redraw. If the saved pixels are out of
         date (the view just changed), does a full redraw instead.
         """

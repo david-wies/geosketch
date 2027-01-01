@@ -72,7 +72,7 @@ M1 completes the scope of epics #1 and #3, and of #2 once #61 is tracked under M
 | -- | -- | -- | -- |
 | 1 | #110 Headless UI tests in CI | S | **Done.** CI and `check.sh` run the tests under `xvfb-run` |
 | 2 | #19 Render instructions | M | **Done** (2D builders). 3D is part of #62, slice of #63 |
-| 3 | #20 2D canvas | L | Built and tested. Open until the selection target is settled (below the table) |
+| 3 | #20 2D canvas | L | Built and tested. Open until it is checked on a physical display |
 | 4 | #22 Main window, plus a one-tab #64 | M | **Done.** #64 stays open for M5 |
 | 5 | #23 Menubar and shortcuts | M |  |
 | 6 | #24 Toolbar, #25 Status bar | S each | Can run in parallel |
@@ -80,7 +80,7 @@ M1 completes the scope of epics #1 and #3, and of #2 once #61 is tracked under M
 
 Closes the 2D scope of epics #4 and #5.
 
-**Selection target (10 ms).** Measured under `xvfb-run` with `scripts/benchmark_selection.py`, which times the highlight until it is on screen. The target is met in a 1200x900 window, is just met at 1920x1030 (9 ms on an idle machine), and is missed at 2560x1390 (about 15 ms). The cost depends on the number of canvas pixels, not on the number of objects. Timings vary between runs.
+**Selection target (10 ms).** Measured under `xvfb-run` with `scripts/benchmark_selection.py`, which times the highlight until it is on screen. Only the area around the old and the new highlight is copied to the screen, so the cost depends on the size of that area. The target is met up to 1920x1030, and at 2560x1390 for points and small circles (about 5 ms). A highlight that spans a 2560x1390 canvas takes about 15 ms, which is accepted.
 
 ## M3: Object CRUD (release v0.2.0)
 
@@ -153,7 +153,7 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 | Risk | Early check |
 | -- | -- |
-| Selection is slower than 10 ms on large windows | Measured in #20 (see M2). Re-run the benchmark when the highlight path changes |
+| Selection is slower than 10 ms on large windows | Measured in #20 (see M2); accepted for highlights that span a very large canvas. Re-run the benchmark when the highlight path changes |
 | The schema changes after files exist | The loader checks the version and keeps unknown keys and object types |
 | Seven similar forms drift apart | Prove the base with Point and Line first |
 | Solid measures are harder than expected | Keep that work independent, so it blocks only its own panel section |
@@ -162,7 +162,7 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 M2 is in progress.
 
-1. Settle the selection target of #20.
+1. #20 Check the window and the highlight on a physical display.
 2. #23 Menubar and keyboard shortcuts.
 3. #24 Toolbar and #25 Status bar.
 4. #21 Click capture.

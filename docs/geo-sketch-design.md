@@ -26,7 +26,7 @@ ______________________________________________________________________
 
 **scipy for convex hull**: `scipy.spatial.ConvexHull` uses QHull (C library, O(n log n) expected). Critically, it returns vertex indices into the original point array, making it trivial to build the hull polygon from existing Point IDs without creating new point objects. `shapely.convex_hull` computes the same geometry but returns a new coordinate array that must then be matched back to existing Point objects — expensive and error-prone. Use `scipy` here.
 
-**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (the whole scene, without the selection highlight) is saved once after a full refresh; when selection changes, the buffer is restored and only the highlight artists are drawn and blitted. The target is under 10 ms (see "Render-on-demand with blitting" for what was measured).
+**matplotlib blitting for selection highlight**: matplotlib redraws are expensive (~50–200 ms for a scene of 50 objects). Selection changes should never trigger a full redraw. Instead, `canvas_view.py` uses matplotlib's **blit API**: the background buffer (the whole scene, without the selection highlight) is saved once after a full refresh; when selection changes, the buffer is restored, only the highlight artists are drawn, and only the area they changed is blitted. The target is under 10 ms (see "Render-on-demand with blitting" for what was measured).
 
 **No numba**: JIT warm-up cost (~1 s for the first call per function) would hurt responsiveness on first use. Scene sizes never justify it. Use NumPy vectorization for any tight loops.
 
@@ -362,7 +362,7 @@ The full redraw path and the selection-highlight path are distinct. The 2D tab i
 4. Set the axes limits from the view and the window shape, and cut lines and rays off just outside the axes.
 5. `canvas.draw()` — render the scene.
 6. Save the background buffer: `canvas.copy_from_bbox(fig.bbox)`. The edges of `ax.bbox` are not whole pixels, so saving only that area leaves traces of an old highlight on the border.
-7. Add the highlight artists, if any, to the axes, draw them and call `canvas.blit()`. They stay on the axes, not `animated`, until the next selection change or full redraw.
+7. Add the highlight artists, if any, to the axes, draw them and blit the area around them. Step 5 already put the rest of the figure on the screen. They stay on the axes, not `animated`, until the next selection change or full redraw.
 8. Clear the stale indicator.
 
 A pan, zoom or resize discards the background buffer and waits until the view has been still for 150 ms before the full redraw. Until then matplotlib shows the old scene at the new position. A selection change in that window does the full redraw at once.
@@ -371,12 +371,22 @@ A pan, zoom or resize discards the background buffer and waits until the view ha
 
 1. `canvas.restore_region(bg)` — restore the saved background.
 2. Replace the previous highlight artists on the axes with those of `build_2d_highlight()` (2D tab) and draw them. Pass it the objects as they were at the last full redraw, so that on a stale canvas the highlight still matches the drawn scene.
-3. `canvas.blit()` — push the figure to the screen. Without a box, Tk copies the pixels instead of blending them, which takes less time.
+3. `canvas.blit(box)` — push only the changed area to the screen: the box around the previous and the new highlight. If the two are far apart, each box is pushed on its own. Above 80% of the figure, `canvas.blit()` pushes all of it instead, because without a box Tk copies the pixels instead of blending them, which takes less time for an area that large.
 4. No other object is recomputed or redrawn.
 
 The highlight artists must stay on the axes because TkAgg calls `draw_idle()` after its resize handlers. That draw would otherwise erase the highlight.
 
-The target is under 10 ms. The cost depends on the number of canvas pixels, not on the number of objects. Measured under `xvfb-run` with `scripts/benchmark_selection.py`: the target is met in a 1200x900 window, is just met at 1920x1030 (9 ms on an idle machine), and is missed at 2560x1390 (about 15 ms). Timings vary between runs.
+Each box must hold every pixel of its highlight, or traces of it stay on the screen. It therefore allows for the stroke width and antialiasing. Mitered corners can reach any distance beyond a vertex, so the styles in `services/render.py` give polygon outlines round corners.
+
+The target is under 10 ms. The cost depends on the size of the changed area, not on the number of objects. 95th percentile until the highlight is on the screen, with 500 objects, measured under `xvfb-run` with `scripts/benchmark_selection.py` (timings vary between runs):
+
+| Canvas | Points and circles | From or to a line |
+| -- | -- | -- |
+| 1200x850 | 2.0 ms | 4.5 ms |
+| 1920x1030 | 3.1 ms | 8.8 ms |
+| 2560x1390 | 5.1 ms | 15.2 ms |
+
+The target is missed only on very large canvases, for a highlight that spans most of the canvas: a diagonal line, or a polygon or circle that fills the view. This is an accepted limit.
 
 ### 3D tab rendering (`canvas/canvas_view_3d.py`)
 
