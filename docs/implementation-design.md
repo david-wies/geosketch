@@ -1303,7 +1303,7 @@ class Project:
 - `execute` raises `ValueError` for a command that is already applied. After a handler raised, the change is in place, so do not execute the command again.
 - `load` raises `ProjectFormatError` for a rejected document, and the open project is then unchanged. An exception from a handler arrives after the new project has been opened. `project.py` re-exports `ProjectFormatError`, so that `ui/` can catch it without importing `persistence/`.
 - `new` and `load` replace the store, metadata, graph and ID factory. Do not keep references to them across those calls, and do not execute a command built before one.
-- `save` writes no file. A caller whose write fails must set `is_dirty` back to `True`.
+- `save` writes no file. A caller whose write fails must restore the earlier value of `is_dirty`.
 
 `Project` does not import `tkinter` or `matplotlib`. It subscribes to no events itself — it fires them.
 
@@ -1605,6 +1605,27 @@ def load(raw: dict[str, Any]) -> ProjectData:
 }
 ```
 
+### 7.3 `geometry/persistence/files.py`
+
+Reads and writes the JSON text only; the serializer checks the content. It is imported as `geometry.persistence.files`, not re-exported by the package.
+
+```python
+def read_document(path: Path) -> dict[str, Any]:
+    """Return the JSON object in a UTF-8 file, with or without a BOM.
+
+    Raises ProjectFormatError if the file is not UTF-8 or not valid JSON, is
+    nested too deeply or holds no object, and OSError if it cannot be read.
+    """
+
+def write_document(path: Path, document: dict[str, Any]) -> None:
+    """Write a temporary file beside the target, then replace the target.
+
+    A failed write leaves an existing file as it was. Permission bits are kept,
+    a symbolic link stays a link, and a write-protected file raises
+    PermissionError. Anything but a regular file raises OSError. A non-finite number raises ValueError.
+    """
+```
+
 ______________________________________________________________________
 
 ## 8. Canvas Package (`geometry/canvas/`)
@@ -1624,18 +1645,28 @@ class CanvasView:
         parent: tk.Misc,
         project: Project,
         on_cursor_move: Callable[[tuple[float, float] | None], None] | None = None,
+        *,
+        on_stale_change: Callable[[bool], None] | None = None,
+        on_tool_change: Callable[[Literal["pan", "zoom"] | None], None] | None = None,
     ) -> None:
         """Fill parent and do a first full redraw.
 
         on_cursor_move receives the (easting, northing) under the pointer when
         the pointer moves and after every view change and redraw, and None when
         the pointer leaves the axes or the window is resized.
+
+        on_stale_change receives is_stale when it changes; a redraw reports only
+        its outcome. on_tool_change receives active_tool when it changes.
         """
 
     # fig, ax, canvas: FigureCanvasTkAgg, toolbar: NavigationToolbar2Tk
 
     @property
     def is_stale(self) -> bool: ...
+    @property
+    def active_tool(self) -> Literal["pan", "zoom"] | None: ...
+    @property
+    def grid_visible(self) -> bool: ...
     @property
     def min_width(self) -> int: ...  # shows every toolbar button
 
@@ -1660,6 +1691,11 @@ class CanvasView:
 
     def show_new_project(self) -> None:
         """Mark stale, then redraw fitted to the new project."""
+
+    def toggle_pan(self) -> None: ...  # as the toolbar's Pan button
+    def toggle_zoom_tool(self) -> None: ...  # as the toolbar's Zoom button
+    def set_grid_visible(self, visible: bool) -> None:
+        """Show or hide the grid and repaint the current picture at once."""
 
     def zoom_in(self) -> None: ...
     def zoom_out(self) -> None: ...
@@ -1803,23 +1839,27 @@ ______________________________________________________________________
 
 ### Layer rule
 
-`ui/` may import from `canvas/`, `services/`, `models/`, `utils/`, and `project.py`. `canvas/` must not import from `ui/`.
+`ui/` may import from `canvas/`, `services/`, `persistence/`, `models/`, `utils/`, and `project.py`. `canvas/` must not import from `ui/`.
 
 ### 9.1 `geometry/ui/main_window.py`
 
-Layout implemented (#22); menubar (#23), toolbar (#24), status bar (#25), left-panel cards and properties panel are not.
+Implemented (#22, #23, #24, #25). The left-panel cards and the properties panel are not.
 
 ```python
 class MainWindow:
-    """Three-column window. Creates and owns the EventBus and the Project."""
+    """Menubar, toolbar, three columns and status bar.
+
+    Creates and owns the EventBus and the Project. Closing the window through the
+    window manager asks about unsaved changes first.
+    """
 
     def __init__(self, root: tk.Tk) -> None: ...
 
-    # root, bus, project, panes: tk.PanedWindow,
-    # left_panel: SidePanel, canvas_tabs: CanvasTabController, right_panel: SidePanel
+    # root, bus, project, files, actions, menubar, toolbar, status_bar,
+    # panes: tk.PanedWindow, left_panel: SidePanel, canvas_tabs: CanvasTabController, right_panel: SidePanel
 
     def close(self) -> None:
-        """Destroy the window, which tears down the canvas tabs. Safe to call again."""
+        """Destroy the window without asking about unsaved changes. Safe to call again."""
 ```
 
 The columns sit in a `tk.PanedWindow`, not a `ttk.PanedWindow`, because only the classic widget has a minimum pane size. The left panel starts 280 px wide and the right 320 px. The canvas column has a minimum of 400 px and takes the extra width on resize. The window opens at 1280x800 and has a minimum size of 1012x600. On a dense screen both minimum widths grow, so that every toolbar button fits.
@@ -1847,22 +1887,81 @@ class SidePanel(ttk.Frame):
 
 A collapsed panel is 40 px wide (`COLLAPSED_WIDTH`). A sash drag leaves an expanded panel at least 200 px wide (`MIN_EXPANDED_WIDTH`). Dragging the sash of a collapsed panel outwards expands it. Expanding restores the initial width or the one last set by a drag.
 
-**Keyboard shortcuts** at the root window level. Only `Ctrl++` (also `Ctrl+=` and keypad `+`), `Ctrl+-` and `Ctrl+0` (both also on the keypad) are wired so far:
+`MainWindow` connects the parts: the view's `on_cursor_move` goes to the status bar, `on_stale_change` to the status bar and toolbar, and `on_tool_change` to the toolbar. The window title is `<file name> - GeoSketch`, or `GeoSketch` for a project without a file.
 
-| Shortcut | Action |
+#### `geometry/ui/actions.py`
+
+`AppActions(root, project, files, get_view, on_exit)` holds the user's actions as methods without arguments, so that the menu, toolbar and shortcuts share them: `undo`, `redo`, `delete_selection`, `deselect`, `refresh`, `fit_to_scene`, `zoom_in`, `zoom_out`, `toggle_grid`, `toggle_pan`, `toggle_zoom_tool`, `show_about`, `open_spec` and `exit`. `get_view` returns the view of the active tab.
+
+`delete_selection` asks in a message box that lists the selected object and its dependents (at most 15, then a count), with Cancel as the default, then runs `CascadeDeleteCommand`. The dialog of #38 replaces the box. `open_spec` opens `spec/MVP.md` from the checkout, or its page on GitHub for an installed copy.
+
+`exit` does nothing but ring the bell while a modal dialog is open.
+
+#### `geometry/ui/error_report.py`
+
+`show_unhandled_errors(root)` logs every error that leaves an event handler and shows it in a message box, because Tk only prints it. `geometry/__main__.py` calls it, not `MainWindow`, so that the tests keep their own error handler.
+
+#### `geometry/ui/project_files.py`
+
+```python
+class ProjectFiles:
+    def __init__(self, root: tk.Misc, project: Project, on_change: Callable[[], None]) -> None: ...
+
+    @property
+    def path(self) -> Path | None: ...
+
+    def confirm_discard(self) -> bool: ...  # False: the project must stay open
+    def new(self) -> None: ...
+    def close_project(self) -> None: ...  # same as new()
+    def open(self) -> None: ...
+    def save(self) -> bool: ...  # False: cancelled or failed
+    def save_as(self) -> bool: ...
+```
+
+`new`, `open` and exit offer to save unsaved changes first. A file that cannot be read, loaded or written is reported in a message box, and load warnings are shown after opening. A failed write leaves the path and the unsaved mark as they were.
+
+`on_change` is called when `path` or `is_dirty` may have changed without a bus event, because `Project.save` fires none. While `PROJECT_LOADED` is delivered, `path` is still that of the previous project; `on_change` follows when it is up to date.
+
+#### `geometry/ui/menubar.py`
+
+`Menubar(root, bus, actions, left_panel, right_panel)` attaches these menus to the window:
+
+| Menu | Items |
 | -- | -- |
-| `F1` | Switch to 2D tab |
-| `F2` | Switch to 3D tab |
-| `F3` | Switch to Slice tab |
-| `Ctrl+Z` | Undo |
-| `Ctrl+Y`, `Ctrl+Shift+Z` | Redo |
-| `Del` | Delete selection |
-| `F5` | Refresh active canvas tab |
-| `Ctrl+N/O/S` | New/Open/Save |
-| `Ctrl+Shift+S` | Save As |
-| `Ctrl+,` | Options |
-| `Ctrl++/-` | Zoom |
-| `Ctrl+0` | Fit to extent |
+| File | New, Open…, Save, Save As…, Close, Exit |
+| Edit | Undo, Redo, Delete, Options… |
+| View | Refresh canvas, Fit to extent, Toggle grid, Toggle left panel, Toggle right panel |
+| Help | About, Spec |
+
+Undo and Redo follow `HISTORY_CHANGED`, Delete follows `SELECTION_CHANGED`, and Options is disabled until its dialog exists (#44).
+
+**Keyboard shortcuts.** `bind_shortcuts(root, actions)` binds them to the main window, so they do not act through dialogs:
+
+| Shortcut | Action | While a text field has focus |
+| -- | -- | -- |
+| `Ctrl+N`, `Ctrl+O`, `Ctrl+S` | New, Open, Save | Active |
+| `Ctrl+Shift+S` | Save As | Active |
+| `F5` | Refresh canvas | Active |
+| `Ctrl++` (also `Ctrl+=`), `Ctrl+-` | Zoom in, zoom out | Active |
+| `Ctrl+0` | Fit to extent | Active |
+| `Ctrl+Z` | Undo | Left to the field |
+| `Ctrl+Y`, `Ctrl+Shift+Z` | Redo | Left to the field |
+| `Del` | Delete selection | Left to the field |
+| `Esc` | Deselect | Left to the field |
+
+Zoom and fit also work on the keypad, as does `Del`. `Ctrl+,` (Options) is not bound until #44, and `F1`, `F2` and `F3` (canvas tabs) are not bound until #64.
+
+#### `geometry/ui/toolbar.py`
+
+`AppToolbar(parent, bus, commands)` shows Open, Save, Undo, Redo, Refresh canvas, Pan, Zoom to rectangle and Options as icon buttons with tooltips. `commands` is a `ToolbarCommands` dataclass; `options=None` disables that button (#44). Undo and Redo follow `HISTORY_CHANGED`. The owner calls `show_stale(stale)`, which makes Refresh pulse with a badge, and `show_tool(tool)`, which shows Pan or Zoom as pressed.
+
+#### `geometry/ui/status_bar.py`
+
+`StatusBar(parent, project, bus, on_refresh)` shows the project title (cut off with an ellipsis, with the whole title in a tooltip), a dot for unsaved changes, the cursor position and, while the canvas is stale, a notice with a `Refresh` link. It reads the title and dirty flag on `CANVAS_STALE` and `PROJECT_LOADED`. The owner calls `refresh_project()` after a save, `show_cursor(position)` and `show_stale(stale)`.
+
+#### `geometry/ui/tooltip.py` and `geometry/ui/icons.py`
+
+`Tooltip(widget, text)` shows its text after 500 ms of hover or keyboard focus. `icon_png(name, size, color)` draws a toolbar icon with matplotlib as PNG data, so the wheel needs no image files.
 
 ### 9.2 `geometry/ui/canvas_tabs.py`
 
@@ -1878,6 +1977,9 @@ class CanvasTabController(ttk.Notebook):
         project: Project,
         bus: EventBus,
         on_cursor_move: Callable[[tuple[float, float] | None], None] | None = None,
+        *,
+        on_stale_change: Callable[[bool], None] | None = None,
+        on_tool_change: Callable[[Literal["pan", "zoom"] | None], None] | None = None,
     ) -> None: ...
 
     @property
@@ -1899,7 +2001,7 @@ class CanvasTabController(ttk.Notebook):
 | `PROJECT_LOADED` | `show_new_project()` |
 | Tab changed | `redraw_if_stale()` on the active view |
 
-`MainWindow` passes no `on_cursor_move` yet, because there is no status bar.
+The three callbacks are passed on to the 2D view (§8.1).
 
 Planned (#64):
 
@@ -2098,7 +2200,7 @@ Enforced rules:
 - `services/` imports only `models/` and `utils/`. Never `tkinter`, never `matplotlib`.
 - `persistence/` imports only `models/` and `utils/`.
 - `canvas/` imports `services/`, `models/`, `utils/`, `project.py`. Never `ui/`.
-- `ui/` imports `canvas/`, `services/`, `models/`, `utils/`, `project.py`.
+- `ui/` imports `canvas/`, `services/`, `persistence/`, `models/`, `utils/`, `project.py`.
 - `project.py` imports `services/`, `persistence/`, `models/`, `utils/`. Never `tkinter`, never `matplotlib`.
 - `models/` imports only `utils/` and Python stdlib.
 - `utils/` imports only Python stdlib and `numpy`.
@@ -2134,6 +2236,7 @@ Implement in this order; each phase depends only on phases before it.
 - [x] `geometry/utils/angles.py` — already complete; no changes
 - [x] `geometry/utils/id_factory.py` — add `parse_id` and the 18-digit limit (§4.3)
 - [x] `geometry/utils/events.py` — already complete; no changes
+- [x] `geometry/utils/version.py` — `APP_VERSION`
 
 ### Phase 2 — Models
 
@@ -2166,6 +2269,7 @@ Implement in this order; each phase depends only on phases before it.
 - [x] `geometry/project.py` — full implementation
 - [x] `geometry/persistence/schema.py` — version check + unknown-key extraction
 - [x] `geometry/persistence/serializer.py` — full round-trip for all 10 types
+- [x] `geometry/persistence/files.py` — read and atomically write the JSON file (§7.3)
 
 ### Phase 5 — Canvas
 
@@ -2179,7 +2283,12 @@ Implement in this order; each phase depends only on phases before it.
 
 - [ ] `geometry/ui/canvas_tabs.py` — NEW; `CanvasTabController` wiring all three tabs; the 2D tab is done, 3D and Slice remain (#64)
 - [ ] `geometry/ui/slice_controls.py` — NEW; `SliceControlsFrame`
-- [ ] `geometry/ui/main_window.py` — three-column layout, menus, keyboard shortcuts; layout and zoom/fit shortcuts are done, menus remain (#23)
+- [x] `geometry/ui/main_window.py` — three-column layout and wiring
+- [x] `geometry/ui/actions.py`, `project_files.py` — user actions and file commands
+- [x] `geometry/ui/menubar.py` — menus and keyboard shortcuts (#23); `Ctrl+,` waits for #44, `F1`–`F3` for #64
+- [x] `geometry/ui/toolbar.py`, `tooltip.py`, `icons.py` — toolbar (#24)
+- [x] `geometry/ui/status_bar.py` — status bar (#25)
+- [x] `geometry/ui/error_report.py` — message box for unhandled errors
 - [x] `geometry/ui/side_panel.py` — collapsible side column
 - [ ] `geometry/ui/cards.py` — `ReferencePointWidget`, collapsible cards, left panel
 - [ ] `geometry/ui/dialogs.py` — all 10 object forms + import dialogs + cascade-delete dialog
@@ -2195,6 +2304,7 @@ Implement in this order; each phase depends only on phases before it.
 - [x] `tests/test_commands.py` — undo/redo for each command class
 - [ ] `tests/test_slice.py` — plane membership, segment intersection, project_to_plane_axes
 - [x] `tests/test_viewport.py`, `test_canvas_view.py`, `test_canvas_tabs.py`, `test_main_window.py`, `test_main.py` — canvas, window and entry point
+- [x] `tests/test_actions.py`, `test_error_report.py`, `test_files.py`, `test_menubar.py`, `test_project_files_ui.py`, `test_status_bar.py`, `test_toolbar.py`, `test_tooltip.py` — actions, files and window parts
 - [x] `tests/test_serializer.py` — round-trip all 10 types; unknown-key passthrough; altitude/elevation default-injection on load
 
 ______________________________________________________________________
@@ -2255,7 +2365,7 @@ The caps and both neighbouring bands must all use that same matched ring; otherw
 
 ### 13.9 EventBus listener retention
 
-The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. Canvas views do not subscribe. `CanvasTabController.teardown()` unsubscribes and calls `teardown()` on its views (only the 2D view so far); `MainWindow.close()` destroys the window, and `CanvasTabController.destroy()` calls `teardown()`. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
+The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. Canvas views do not subscribe. `Menubar`, `AppToolbar` and `StatusBar` subscribe and unsubscribe in `destroy()`. `CanvasTabController.teardown()` unsubscribes and calls `teardown()` on its views (only the 2D view so far); `MainWindow.close()` destroys the window, and `CanvasTabController.destroy()` calls `teardown()`. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
 
 ### 13.10 `horizontal_unit_vector()` is 2D — intentional
 

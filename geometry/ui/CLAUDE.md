@@ -4,16 +4,25 @@ The UI design is fixed by `spec/design/geometry-app-ui-ux.md` (text spec) and `s
 
 ## Modules
 
-- `ui/main_window.py` (`MainWindow`): the root window, a `tk.PanedWindow` with three columns, and the zoom and fit shortcuts.
+- `ui/main_window.py` (`MainWindow`): the root window. Builds the menubar, toolbar, status bar and a `tk.PanedWindow` with three columns, and connects them.
 - `ui/side_panel.py` (`SidePanel`): a collapsible side column. Its `body` frame is empty until cards and the properties panel exist.
 - `ui/canvas_tabs.py` (`CanvasTabController`): the canvas tab host. Only the 2D tab exists.
+- `ui/actions.py` (`AppActions`): what the menus, toolbar and shortcuts do.
+- `ui/project_files.py` (`ProjectFiles`): New, Open, Save, Save As and Close with their dialogs, and the project's path. `persistence/files.py` reads and writes the file.
+- `ui/error_report.py` (`show_unhandled_errors`): shows errors that leave an event handler. `__main__.py` installs it.
+- `ui/menubar.py` (`Menubar`, `bind_shortcuts`), `ui/toolbar.py` (`AppToolbar`), `ui/status_bar.py` (`StatusBar`).
+- `ui/tooltip.py` (`Tooltip`) and `ui/icons.py` (toolbar icons, drawn with matplotlib).
 - `canvas/canvas_view.py` (`CanvasView`): the 2D view. `canvas/viewport.py` holds its extent arithmetic, without matplotlib or tkinter.
 
-Not built yet: menubar, toolbar, status bar, cards, dialogs, properties panel, slice controls, the 3D and Slice views and click capture. The rules below cover them too.
+Not built yet: cards, object and Options dialogs, properties panel, slice controls, the 3D and Slice views and click capture. The rules below cover them too. A delete is confirmed with a message box until #38.
 
 ## Rules
 
 - **`CanvasTabController` is the only EventBus subscriber for the views.** A view takes no bus and never subscribes; the controller drives it by method calls (`mark_stale`, `blit_selection`, `show_new_project`, `redraw_if_stale`, `teardown`). Keep this for the 3D and Slice views.
+- **A view reports through callbacks**: `on_cursor_move`, `on_stale_change` and `on_tool_change`. `MainWindow` connects them to the status bar and toolbar.
+- **A user action is a method of `AppActions`** (or of `ProjectFiles` for file commands), so that the menu, toolbar and shortcut share it. Do not put its logic in a widget.
+- **`Project.save` fires no event**: the caller must refresh what shows the title, path or dirty flag. `ProjectFiles` does this through `on_change`.
+- **While `PROJECT_LOADED` is delivered, `ProjectFiles.path` is still the old one**: read it in `on_change`, which follows.
 - **Three-column main window**: left = creation + tools + import/export + measurements (collapsible cards), center = **three-tab canvas** (2D / 3D / Slice), right = properties of current selection.
 - **Three-tab canvas**: `CanvasTabController` (`ui/canvas_tabs.py`, a `ttk.Notebook`) hosts `CanvasView` (2D flat), `CanvasView3D` (3D, no blit), and `CanvasViewSlice` (Slice, blit). Only the 2D tab exists. Each tab has its own `Figure` + `NavigationToolbar`. Only the active tab redraws; inactive tabs are marked stale and redraw on activation. Tab shortcuts: `F1` (2D), `F2` (3D), `F3` (Slice).
 - **Slice tab control strip** (`ui/slice_controls.py`): plane-mode radio (`Horizontal Z=c` / `Easting E=c` / `Northing N=c` / `Custom aE+bN+cZ=d`) + offset entry + slider + thickness entry + Apply button. The `SlicePlane` dataclass (`models/slice_plane.py`) is ephemeral — never persisted.

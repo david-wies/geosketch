@@ -81,7 +81,15 @@ geometry/               ← main package
 
   ui/                   ← tkinter widgets; calls services, never calls geometry directly
     __init__.py
-    main_window.py      ← three-column layout and zoom/fit shortcuts; menu, toolbar, status bar not written yet
+    main_window.py      ← MainWindow: builds the menubar, toolbar, columns and status bar and connects them
+    actions.py          ← AppActions: what the menus, toolbar and shortcuts do
+    project_files.py    ← ProjectFiles: New/Open/Save/Save As/Close, their dialogs, the project's path
+    error_report.py     ← shows errors that leave an event handler
+    menubar.py          ← File/Edit/View/Help menus and the keyboard shortcuts
+    toolbar.py          ← AppToolbar: icon buttons below the menubar
+    status_bar.py       ← StatusBar: title, unsaved-changes dot, cursor position, stale notice
+    tooltip.py          ← delayed tooltip for hover and keyboard focus
+    icons.py            ← toolbar icons drawn with matplotlib
     side_panel.py       ← SidePanel: collapsible side column
     canvas_tabs.py      ← CanvasTabController (ttk.Notebook): only EventBus subscriber for the views; 2D tab so far, later 3D and Slice tabs + SliceControlsFrame
     slice_controls.py   ← SliceControlsFrame: Z-level entry + slider + plane-mode radios + Apply; not written yet
@@ -93,6 +101,7 @@ geometry/               ← main package
     __init__.py
     serializer.py       ← ProjectData ↔ JSON dict
     schema.py           ← version checking, unknown-key split, load errors
+    files.py            ← reads and atomically writes the JSON file
 
   utils/                ← shared utilities; no geometry logic, no tkinter
     __init__.py
@@ -100,6 +109,7 @@ geometry/               ← main package
     angles.py           ← azimuth ↔ angle ↔ radians ↔ degrees conversions
     id_factory.py       ← per-type counter, ID generation, counter reseeding on load
     events.py           ← lightweight synchronous event bus
+    version.py          ← APP_VERSION of the installed package
 
 tests/                  ← pytest suite
 main.py                 ← thin shim for `python main.py` during development only
@@ -132,6 +142,7 @@ ______________________________________________________________________
 ```
 
 - `ui/` and `canvas/` may import from `services/`, `models/`, `utils/`, and `project.py`.
+- `ui/` may also import from `persistence/`, to read and write project files.
 - **`canvas/` must NOT import from `ui/`** — `ui/` already imports `canvas/`, so the reverse creates a cycle. Coordination between canvas views and UI controls is done via callbacks wired in `ui/canvas_tabs.py`.
 - `project.py` may import `services/`, `persistence/`, `models/` and `utils/`.
 - `services/` may import `models/` and `utils/` only.
@@ -143,8 +154,8 @@ ______________________________________________________________________
 1. **Object creation/update**: dialog validates inputs → calls command (`services/commands.py`) → command calls `services/geometry.py` + `services/validation.py` → mutates `project.py` object store → fires `object_created` / `object_modified` on event bus → `project.py` marks canvas stale
 2. **Selection**: canvas click or list click → `project.py.select(id)` → fires `selection_changed` → properties panel refreshes (not written yet) → `CanvasTabController` calls `blit_selection()` on the view (no full redraw). Canvas and list clicks are not written yet
 3. **Canvas full refresh**: explicit user action or viewport change → `canvas_view` calls `services/render.py` to get `RenderInstruction` list → draws all visible objects → saves background buffer for blitting → clears stale indicator
-4. **Cascade delete**: command calls `dep_graph.dependents_of(id)` to collect full closure → confirmation dialog lists them → user confirms → single command removes all; undo restores all
-5. **Persistence**: `project.py` converts the project to and from a dict through `persistence/serializer.py`; the UI reads and writes the file, shows the warnings and sets the dirty flag again if a write fails
+4. **Cascade delete**: the UI calls `dep_graph.dependents_of(id)` to collect the full closure → confirmation lists it (a message box until #38) → user confirms → single command removes all; undo restores all
+5. **Persistence**: `project.py` converts the project to and from a dict through `persistence/serializer.py`; `persistence/files.py` reads and writes the JSON file. `ui/project_files.py` runs both, shows errors and warnings, and keeps the dirty flag as it was if a write fails. `Project.save` fires no event, so the UI refreshes the title and status bar itself
 
 ______________________________________________________________________
 
@@ -559,7 +570,7 @@ ______________________________________________________________________
 
 ### Main window (`ui/main_window.py`)
 
-Three columns in a `tk.PanedWindow` (`ttk.PanedWindow` has no minimum pane size). The side columns are `SidePanel` widgets (`ui/side_panel.py`) that collapse to 40 px. Of the diagram below, the columns and the 2D tab exist; the panel contents, the other tabs and the status bar do not:
+Three columns in a `tk.PanedWindow` (`ttk.PanedWindow` has no minimum pane size). The side columns are `SidePanel` widgets (`ui/side_panel.py`) that collapse to 40 px. Of the diagram below, the columns, the 2D tab and the status bar exist; the panel contents and the other tabs do not. The menubar and the toolbar sit above the columns:
 
 ```text
 ┌──────────────┬─────────────────────────┬──────────────┐
@@ -573,7 +584,7 @@ Three columns in a `tk.PanedWindow` (`ttk.PanedWindow` has no minimum pane size)
 │  • Measure   │  SliceControlsFrame     │              │
 │              │  above the canvas       │              │
 └──────────────┴─────────────────────────┴──────────────┘
-│  Status bar: filename | dirty | cursor (E, N[, Z]) | stale  │
+│  Status bar: title | dirty | cursor (E, N[, Z]) | stale     │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -646,10 +657,10 @@ ______________________________________________________________________
 
 ## Next Steps
 
-The package structure, entry point, CI gate, models, `project.py`, `persistence/`, the geometry, validation, dependency-graph and command services, the 2D builders of `services/render.py`, the 2D canvas and the three-column window are in place. Active work proceeds in this order:
+The package structure, entry point, CI gate, models, `project.py`, `persistence/`, the geometry, validation, dependency-graph and command services, the 2D builders of `services/render.py`, the 2D canvas and the main window with its menubar, shortcuts, toolbar and status bar are in place. Active work proceeds in this order:
 
 1. Complete `services/geometry.py` — remaining: the convex skull (#111), and Solid measures for unequal layers and 3D hull Solids (#113).
 2. Implement `services/slice.py` with tests, then the 3D and slice builders of `services/render.py` (#62, #63).
-3. Add the menubar (#23), toolbar (#24), status bar (#25) and click capture (#21).
+3. Add click capture (#21).
 4. Add cards, dialogs and the properties panel for all 10 object types per the wireframe.
 5. Implement CanvasView3D and CanvasViewSlice, and add their tabs (#62 to #65).

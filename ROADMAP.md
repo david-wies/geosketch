@@ -1,13 +1,13 @@
 # GeoSketch Roadmap
 
-Snapshot: 2026-12-31, with #12, #17, #18, #19, #20, #22, #51, #73, #81, #108, #109 and #110 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
+Snapshot: 2027-01-01, with #12, #17, #18, #19, #20, #22, #23, #24, #25, #51, #73, #81, #108, #109 and #110 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
 
 ## Where the project stands
 
 - **Built and tested:** models (10 types), utils, the geometry, validation, dependency-graph and command services, the project coordinator and JSON persistence. All nine gate checks pass.
-- **First window:** the app opens a three-column window with a 2D canvas tab. It cannot yet create objects or open a project.
-- **Not started:** `services/slice.py`, the 3D and Slice tabs, menus, toolbar, status bar, click capture, forms and dialogs.
-- **GitHub:** 47 open issues (8 epics, 39 work items), 29 closed.
+- **Main window:** menubar with shortcuts, toolbar, status bar and a 2D canvas tab. It opens and saves project files. It cannot yet create or select objects.
+- **Not started:** `services/slice.py`, the 3D and Slice tabs, click capture, cards, forms, dialogs and the properties panel.
+- **GitHub:** 44 open issues (8 epics, 36 work items), 32 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
@@ -74,9 +74,9 @@ M1 completes the scope of epics #1 and #3, and of #2 once #61 is tracked under M
 | 2 | #19 Render instructions | M | **Done** (2D builders). 3D is part of #62, slice of #63 |
 | 3 | #20 2D canvas | L | **Done.** Selection target: see below the table |
 | 4 | #22 Main window, plus a one-tab #64 | M | **Done.** #64 stays open for M5 |
-| 5 | #23 Menubar and shortcuts | M |  |
-| 6 | #24 Toolbar, #25 Status bar | S each | Can run in parallel |
-| 7 | #21 Click capture | M | Needed by click modes in M3 |
+| 5 | #23 Menubar and shortcuts | M | **Done.** `Ctrl+,` comes with #44, `F1` to `F3` with #64 |
+| 6 | #24 Toolbar, #25 Status bar | S each | **Done** |
+| 7 | #21 Click capture | M | Needed to select by click, and by the click modes in M3 |
 
 Closes the 2D scope of epics #4 and #5.
 
@@ -90,7 +90,7 @@ Closes the 2D scope of epics #4 and #5.
 | -- | -- | -- | -- |
 | 1 | #26 Form base, #39 Left panel | M each | Build the Create card from a list of types so M5 only adds entries |
 | 2 | #28 Point form, #29 Line form | M, S | Proves the form pattern end to end before it is repeated |
-| 3 | #38 Delete dialog, #37 Properties panel | S, L | Completes create, edit and delete |
+| 3 | #38 Delete dialog, #37 Properties panel | S, L | Completes create, edit and delete. #38 replaces the message box that confirms a delete now |
 | 4 | #27 Reference-point widget | S | #28's relative mode needs it, so finish that part of #28 here |
 | 5 | #30 Polygon, #31 Ray, #32 Vector, #33 Circle | L, M, M, S | Independent of each other |
 | 5 | #34 Tangent | M | Circle only; Ball mode moves to M5 |
@@ -162,6 +162,6 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 M2 is in progress.
 
-1. #23 Menubar and keyboard shortcuts.
-2. #24 Toolbar and #25 Status bar.
-3. #21 Click capture.
+1. #21 Click capture, which completes M2.
+2. M3: #26 Form base.
+3. M3: #39 Left panel.
