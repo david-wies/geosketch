@@ -17,6 +17,7 @@ env/
 .coverage
 
 # Editor / OS
+.zed/
 .vscode/
 .idea/
 .DS_Store
