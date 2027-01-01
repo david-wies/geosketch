@@ -138,8 +138,8 @@ class Menubar(tk.Menu):  # pylint: disable=too-many-ancestors
         self.view.add_command(label="Toggle right panel", command=right_panel.toggle)
 
         self.help = self._add_menu("Help")
-        self.help.add_command(label="Spec", command=actions.open_spec)
         self.help.add_command(label="About", command=actions.show_about)
+        self.help.add_command(label="Spec", command=actions.open_spec)
 
         self._show_history(can_undo=False, can_redo=False)
         self._show_selection(None)

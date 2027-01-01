@@ -130,6 +130,20 @@ def test_hiding_the_focused_link_moves_the_focus(tk_root: tkinter.Tk) -> None:
     assert tk_root.focus_get() is after
 
 
+def test_notice_hides_while_a_tk_dialog_has_the_focus(tk_root: tkinter.Tk) -> None:
+    status, _project, _refresh = _build(tk_root)
+    status.show_stale(True)
+    # Like a message box, this widget is unknown to tkinter.
+    tk_root.tk.call("toplevel", ".__tk__messagebox")
+    tk_root.update()
+    tk_root.tk.call("focus", "-force", ".__tk__messagebox")
+    tk_root.update()
+    assert str(tk_root.tk.call("focus")) == ".__tk__messagebox"
+    status.show_stale(False)
+    tk_root.update()
+    assert not status.stale_frame.winfo_ismapped()
+
+
 def test_title_whitespace_is_collapsed(tk_root: tkinter.Tk) -> None:
     status, project, _on_refresh = _build(tk_root)
     project.metadata.title = "  North\n\tfield   survey \n"

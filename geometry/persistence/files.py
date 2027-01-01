@@ -65,11 +65,15 @@ def _existing_mode(target: Path) -> int | None:
     PermissionError
         If the file is write-protected. Replacing it would succeed all the same,
         because that only needs write access to the folder.
+    OSError
+        If it is not a regular file, such as a folder, a pipe or a device.
     """
     try:
         mode = target.stat().st_mode
     except FileNotFoundError:
         return None
+    if not stat.S_ISREG(mode):
+        raise OSError(errno.EINVAL, "not a regular file", str(target))
     if not os.access(target, os.W_OK):
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
     return stat.S_IMODE(mode)

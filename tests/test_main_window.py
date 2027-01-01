@@ -94,6 +94,14 @@ def _view_subscriptions(window: MainWindow) -> list[str]:
     return [e for e, h in window.bus.live if getattr(h, "__self__", None) is view]
 
 
+def _add_point(window: MainWindow) -> str:
+    """Add a copy of a point of the sample project and return its ID."""
+    project = window.project
+    point = dataclasses.replace(project.objects["pt_001"], id=project.next_id("pt"))
+    project.execute(CreateObjectCommand(project.objects, project.dep_graph, project.bus, point))
+    return point.id
+
+
 def test_title_size_and_initial_columns(window: MainWindow) -> None:
     assert window.root.title() == "GeoSketch"
     assert (window.root.winfo_width(), window.root.winfo_height()) == (1280, 800)
@@ -498,31 +506,27 @@ def test_undo_controls_agree_with_the_history(window: MainWindow) -> None:
     project = window.project
     project.load(sample_document())
     assert states() == (False, False, False, False)
-    point = dataclasses.replace(project.objects["pt_001"], id=project.next_id("pt"))
-    project.execute(CreateObjectCommand(project.objects, project.dep_graph, project.bus, point))
+    added = _add_point(window)
     assert states() == (True, True, False, False)
 
     window.root.focus_force()
     window.root.update()
     window.root.event_generate("<Control-z>")
     window.root.update()
-    assert point.id not in project.objects
+    assert added not in project.objects
     assert states() == (False, False, True, True)
     window.root.event_generate("<Control-y>")
     window.root.update()
-    assert point.id in project.objects
+    assert added in project.objects
 
 
 def test_stale_marks_appear_and_refresh_clears_them(window: MainWindow) -> None:
-    project = window.project
-    project.load(sample_document())
-    point = dataclasses.replace(project.objects["pt_001"], id=project.next_id("pt"))
+    window.project.load(sample_document())
     with (
         mock.patch.object(window.toolbar, "show_stale") as toolbar_mark,
         mock.patch.object(window.status_bar, "show_stale") as status_mark,
     ):
-        command = CreateObjectCommand(project.objects, project.dep_graph, project.bus, point)
-        project.execute(command)
+        _add_point(window)
         window.toolbar.buttons["refresh"].invoke()
     assert toolbar_mark.mock_calls == [mock.call(True), mock.call(False)]
     assert status_mark.mock_calls == toolbar_mark.mock_calls
@@ -552,16 +556,57 @@ def test_pan_button_drives_the_canvas_tool(window: MainWindow) -> None:
     assert pan.instate(["!selected"])
 
 
+def test_toolbar_undo_redo_and_zoom(window: MainWindow) -> None:
+    window.project.load(sample_document())
+    added = _add_point(window)
+    window.toolbar.buttons["undo"].invoke()
+    assert added not in window.project.objects
+    window.toolbar.buttons["redo"].invoke()
+    assert added in window.project.objects
+    window.toolbar.buttons["zoom"].invoke()
+    assert window.canvas_tabs.active_view.active_tool == "zoom"
+
+
+def test_status_bar_follows_the_canvas(window: MainWindow) -> None:
+    window.project.load(sample_document())
+    _add_point(window)
+    window.root.update()
+    status_bar, view = window.status_bar, window.canvas_tabs.active_view
+    assert status_bar.stale_frame.winfo_ismapped()
+    status_bar.refresh_link.invoke()
+    window.root.update()
+    assert not view.is_stale
+    assert not status_bar.stale_frame.winfo_ismapped()
+
+    widget = view.canvas.get_tk_widget()
+    widget.event_generate("<Motion>", x=widget.winfo_width() // 2, y=widget.winfo_height() // 2)
+    window.root.update()
+    assert str(status_bar.cursor_label.cget("text")).startswith("E ")
+
+
+def test_view_menu_toggles_the_named_panel(window: MainWindow) -> None:
+    left, right = window.left_panel, window.right_panel
+    window.menubar.view.invoke("Toggle left panel")
+    assert (left.collapsed, right.collapsed) == (True, False)
+    window.menubar.view.invoke("Toggle left panel")
+    window.menubar.view.invoke("Toggle right panel")
+    assert (left.collapsed, right.collapsed) == (False, True)
+
+
 def test_save_and_open_update_the_title(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     path = tmp_path / "survey.json"
     monkeypatch.setattr("tkinter.filedialog.asksaveasfilename", mock.Mock(return_value=str(path)))
     window.project.load(sample_document())
-    window.project.is_dirty = True
+    _add_point(window)
+    window.root.update()
+    assert window.status_bar.dirty_label.winfo_ismapped()
     window.toolbar.buttons["save"].invoke()
+    window.root.update()
     assert window.root.title() == "survey.json - GeoSketch"
     assert not window.project.is_dirty
+    assert not window.status_bar.dirty_label.winfo_ismapped()
     window.files.close_project()
     assert window.root.title() == "GeoSketch"
     assert not window.project.objects

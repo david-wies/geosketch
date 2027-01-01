@@ -182,13 +182,15 @@ class ProjectFiles:
 
     def _write(self, path: Path) -> bool:
         """Write the project to ``path`` and take that path over if it succeeds."""
+        was_dirty = self._project.is_dirty
         try:
             document = self._project.save()
         except ValueError as error:
             self._show_error("save", path, error)
             return False
-        # Project.save() has already marked the project as saved.
-        self._project.is_dirty = True
+        # Project.save() has already marked the project as saved. A project without
+        # changes stays so if the write fails: its own file is still up to date.
+        self._project.is_dirty = was_dirty
         try:
             write_document(path, document)
             self._path = path

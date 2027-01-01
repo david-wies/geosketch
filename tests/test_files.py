@@ -172,6 +172,13 @@ def test_write_protected_file_is_not_replaced(path: Path) -> None:
     assert path.read_text(encoding="utf-8") == "old"
 
 
+def test_only_regular_files_are_replaced(path: Path) -> None:
+    os.mkfifo(path)
+    with pytest.raises(OSError, match="not a regular file"):
+        write_document(path, {})
+    assert path.is_fifo()
+
+
 def test_written_file_loads(path: Path) -> None:
     data = serializer.load(sample_document())
     write_document(path, serializer.save(data))

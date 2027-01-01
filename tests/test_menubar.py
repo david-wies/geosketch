@@ -15,7 +15,8 @@
 """Tests of the menus and the keyboard shortcuts, with mocked actions."""
 
 import tkinter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from tkinter import ttk
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
@@ -88,7 +89,7 @@ def test_menus_list_the_items_of_the_spec(shell: Any) -> None:
         ("Toggle left panel", ""),
         ("Toggle right panel", ""),
     ]
-    assert _items(menubar.help) == [("Spec", ""), ("About", "")]
+    assert _items(menubar.help) == [("About", ""), ("Spec", "")]
 
 
 @pytest.mark.parametrize(
@@ -173,8 +174,14 @@ def test_each_shortcut_runs_only_its_action(
     assert shell.actions.mock_calls == [getattr(mock.call, called)()]
 
 
-def test_a_text_field_keeps_its_editing_keys(shell: Any) -> None:
-    entry = tkinter.Entry(shell.root)
+@pytest.mark.parametrize(
+    "field",
+    [tkinter.Entry, tkinter.Spinbox, tkinter.Text, ttk.Entry, ttk.Combobox, ttk.Spinbox],
+)
+def test_a_text_field_keeps_its_editing_keys(
+    shell: Any, field: Callable[[tkinter.Tk], tkinter.Widget]
+) -> None:
+    entry = field(shell.root)
     entry.pack()
     entry.focus_force()
     shell.root.update()

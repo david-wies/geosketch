@@ -176,6 +176,13 @@ class AppActions:
             )
 
     def exit(self) -> None:
-        """Close the application, after offering to save unsaved changes."""
+        """Close the application, after offering to save unsaved changes.
+
+        Only rings the bell while a modal dialog is open. The window manager can still
+        ask to close the window then, and the dialog would outlive its parent.
+        """
+        if self._root.tk.call("grab", "current", self._root):
+            self._root.bell()
+            return
         if self.files.confirm_discard():
             self._on_exit()

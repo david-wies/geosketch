@@ -18,6 +18,7 @@ import argparse
 import tkinter as tk
 from collections.abc import Sequence
 
+from geometry.ui.error_report import show_unhandled_errors
 from geometry.ui.main_window import MainWindow
 from geometry.utils.version import APP_VERSION
 
@@ -44,6 +45,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         root = tk.Tk()
     except tk.TclError as error:
         raise SystemExit(f"geosketch: cannot open a window: {error}") from error
+    show_unhandled_errors(root)
     MainWindow(root)
     root.mainloop()
 

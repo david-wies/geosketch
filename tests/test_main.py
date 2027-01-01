@@ -80,4 +80,5 @@ def test_no_arguments_opens_window_and_runs_mainloop(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("geometry.__main__.MainWindow", window)
     main([])
     window.assert_called_once_with(root)
+    assert not isinstance(root.report_callback_exception, mock.Mock)
     root.mainloop.assert_called_once_with()

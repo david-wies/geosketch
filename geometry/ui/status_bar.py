@@ -156,7 +156,8 @@ class StatusBar(ttk.Frame):  # pylint: disable=too-many-ancestors
         if stale:
             self.stale_frame.grid()
             return
-        if self.focus_get() is self.refresh_link:
+        # focus_get() fails while a message box or file dialog of Tk has the focus.
+        if str(self.tk.call("focus")) == str(self.refresh_link):
             # The focus would stay on a widget that cannot be seen.
             following = self.refresh_link.tk_focusNext()
             if following is not None:

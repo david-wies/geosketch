@@ -85,7 +85,7 @@ class Project:
         Bus on which changes are announced.
     is_dirty : bool
         True when there are unsaved changes. A caller that fails to write the
-        result of :meth:`save` must set it back to True.
+        result of :meth:`save` must restore the earlier value.
     """
 
     def __init__(self, bus: EventBus) -> None:

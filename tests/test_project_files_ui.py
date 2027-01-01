@@ -329,7 +329,7 @@ def test_failed_save_as_keeps_the_old_path(desk: Desk, sample: Path, tmp_path: P
     desk.open(sample)
     assert not desk.save_as(tmp_path / "gone" / "copy.json")
     assert desk.files.path == sample
-    assert desk.project.is_dirty
+    assert not desk.project.is_dirty
     assert "No such file" in desk.message.showerror.call_args.args[1]
 
 

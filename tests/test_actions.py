@@ -49,6 +49,9 @@ class Stage:
 
     def __init__(self, message: mock.Mock) -> None:
         self.root = mock.Mock(spec=tkinter.Tk)
+        # The answer of "grab current": no dialog is open.
+        self.root.tk = mock.Mock()
+        self.root.tk.call.return_value = ""
         self.project = Project(EventBus())
         self.files = mock.create_autospec(ProjectFiles, instance=True)
         self.view = mock.Mock()
@@ -219,3 +222,11 @@ def test_exit_only_if_the_project_may_be_discarded(stage: Stage, confirmed: bool
     stage.files.confirm_discard.return_value = confirmed
     stage.actions.exit()
     assert stage.on_exit.call_count == confirmed
+
+
+def test_exit_waits_for_an_open_dialog(stage: Stage) -> None:
+    stage.root.tk.call.return_value = ".__tk__messagebox"
+    stage.actions.exit()
+    stage.root.bell.assert_called_once_with()
+    stage.files.confirm_discard.assert_not_called()
+    stage.on_exit.assert_not_called()
