@@ -262,8 +262,10 @@ class _MapAxes(Axes):  # pylint: disable=too-many-ancestors
         so the view must hold them already. While the x or y key is held, only that
         direction zooms, and the other one keeps its view.
         """
-        if mode not in ("x", "y"):
-            self._set_view(Extent(*map(float, self.viewLim.extents)))
+        visible, view = Extent(*map(float, self.viewLim.extents)), self._get_view()
+        east = view if mode == "y" else visible
+        north = view if mode == "x" else visible
+        self._set_view(Extent(east.east_min, north.north_min, east.east_max, north.north_max))
         super()._set_view_from_bbox(bbox, direction, mode, twinx, twiny)  # pyright: ignore[reportAttributeAccessIssue]
 
 

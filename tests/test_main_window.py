@@ -254,21 +254,31 @@ def test_a_drag_of_the_other_sash_does_not_change_the_remembered_width(
     assert panel.winfo_width() == width
 
 
-@pytest.mark.parametrize(("name", "sash", "step"), [("left_panel", 1, -40), ("right_panel", 0, 40)])
-def test_a_quick_drag_of_the_other_sash_keeps_a_panel_collapsed(
-    window: MainWindow, name: str, sash: int, step: int
+@pytest.mark.parametrize("button", [1, 2])
+@pytest.mark.parametrize("collapsed", [None, 0, 1])
+@pytest.mark.parametrize("step", [-40, -4, 4, 40])
+@pytest.mark.parametrize("sash", [0, 1])
+def test_a_quick_drag_moves_only_its_own_panel(
+    window: MainWindow, sash: int, step: int, collapsed: int | None, button: int
 ) -> None:
-    panel: SidePanel = getattr(window, name)
-    panel.collapse()
+    panels = (window.left_panel, window.right_panel)
+    if collapsed is not None:
+        panels[collapsed].collapse()
     window.root.update()
+    expected = [panel.winfo_width() for panel in panels]
+    growth = step if sash == 0 else -step
+    if collapsed != sash:
+        expected[sash] += growth
+    elif growth > 0:
+        expected[sash] = MIN_EXPANDED_WIDTH
+
     x = window.panes.sash_coord(sash)[0] + 2
     # Nothing is idle between these events, as when the program is busy.
-    window.panes.event_generate("<ButtonPress-1>", x=x, y=300)
-    window.panes.event_generate("<B1-Motion>", x=x + step, y=300)
-    window.panes.event_generate("<ButtonRelease-1>", x=x + step, y=300)
+    window.panes.event_generate(f"<ButtonPress-{button}>", x=x, y=300)
+    window.panes.event_generate(f"<B{button}-Motion>", x=x + step, y=300)
+    window.panes.event_generate(f"<ButtonRelease-{button}>", x=x + step, y=300)
     window.root.update()
-    assert panel.collapsed
-    assert panel.winfo_width() == COLLAPSED_WIDTH
+    assert [panel.winfo_width() for panel in panels] == expected
 
 
 def test_collapse_before_the_first_layout_keeps_the_initial_width(tk_root: tkinter.Tk) -> None:

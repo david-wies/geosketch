@@ -915,22 +915,46 @@ class TestNavigation:
         assert east_min < corners[0, 0] and east_max > corners[1, 0]
         assert_round_circles(view)
 
+    @pytest.mark.parametrize("with_key", [False, True])
     @pytest.mark.parametrize(("size", "across"), [((1200, 400), 0), ((400, 1200), 1)])
     def test_a_zoom_rectangle_across_the_axes_stays_in_view(
-        self, make_view: MakeView, project: Project, size: tuple[int, int], across: int
+        self,
+        make_view: MakeView,
+        project: Project,
+        size: tuple[int, int],
+        across: int,
+        with_key: bool,
     ) -> None:
-        view = make_view(project, size=size)
         # The window is wider or higher than the picture, so more is visible than was asked for.
-        before = np.reshape(limits(view), (2, 2))[across]
-        low, high = view.ax.bbox.get_points()
+        view = make_view(project, size=size)
+        selected = np.reshape(limits(view), (2, 2))[across]
+        low, high = np.round(view.ax.bbox.get_points())
         start, end = low + (high - low) / 4, high - (high - low) / 4
         start[across], end[across] = low[across], high[across] + 30
         view.toolbar.zoom()
         drag(view, tuple(start), tuple(end))
-        mouse(view, "button_release_event", *end, button=MouseButton.LEFT)
-        view.canvas.get_tk_widget().update()
-        after = np.reshape(limits(view), (2, 2))[across]
-        assert after == pytest.approx(before, rel=1e-9)
+        key = "xy"[across] if with_key else None
+        mouse(view, "button_release_event", *end, button=MouseButton.LEFT, key=key)
+        for shape in (size, size[::-1]):
+            resize(view, *shape)
+            visible = np.reshape(limits(view), (2, 2))[across]
+            assert visible[0] <= selected[0] + 1e-6
+            assert visible[1] >= selected[1] - 1e-6
+
+    @pytest.mark.parametrize(("size", "key"), [((400, 1200), "x"), ((1200, 400), "y")])
+    def test_a_zoom_with_a_key_keeps_the_view_of_the_other_direction(
+        self, make_view: MakeView, project: Project, size: tuple[int, int], key: str
+    ) -> None:
+        view = make_view(project, size=size)
+        low, high = view.ax.bbox.get_points()
+        view.toolbar.zoom()
+        drag(view, tuple(low + 5), tuple(high - 5))
+        mouse(view, "button_release_event", *(high - 5), button=MouseButton.LEFT, key=key)
+        resize(view, *size[::-1])
+        kept = 1 if key == "x" else 0
+        zoomed = np.reshape(limits(view), (2, 2))[kept]
+        view.fit_to_scene()
+        assert zoomed == pytest.approx(np.reshape(limits(view), (2, 2))[kept], rel=1e-9)
 
     def test_resizing_back_and_forth_does_not_drift(
         self, make_view: MakeView, project: Project

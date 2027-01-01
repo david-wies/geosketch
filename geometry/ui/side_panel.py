@@ -101,9 +101,11 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         pane = len(panes.panes()) - 1
         self._sash = pane if side == "left" else pane - 1
         self._pressed_width: int | None = None
+        self._press_is_settled = True
         # Tk also drags the sash with the middle button.
         for button in (1, 2):
             panes.bind(f"<ButtonPress-{button}>", self._on_sash_press, add="+")
+            panes.bind(f"<B{button}-Motion>", self._on_sash_motion, add="+")
             panes.bind(f"<ButtonRelease-{button}>", self._on_sash_release, add="+")
 
     @property
@@ -145,6 +147,14 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         # Once the canvas cannot shrink, a drag of the other sash squeezes this panel.
         is_own_sash = self._panes.identify(event.x, event.y)[:1] == (self._sash,)
         self._pressed_width = self.winfo_width() if is_own_sash else None
+        self._press_is_settled = False
+
+    def _on_sash_motion(self, _event: tk.Event[tk.Misc]) -> None:
+        # Tk places the sash on a press too, but lays the panes out only when idle. A
+        # drag that starts before that gives both panels wrong widths.
+        if not self._press_is_settled:
+            self._panes.update_idletasks()
+            self._press_is_settled = True
 
     def _on_sash_release(self, _event: tk.Event[tk.Misc]) -> None:
         # Tk applies the last step of a drag only when idle.
@@ -154,7 +164,3 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         width = self.winfo_width()
         if self._pressed_width not in (None, width):
             self._show(max(width, MIN_EXPANDED_WIDTH))
-        elif self._collapsed:
-            # When the program is busy, a quick drag of the other sash makes Tk bring
-            # back the width this panel had before it was collapsed.
-            self._panes.paneconfigure(self, width=COLLAPSED_WIDTH)
