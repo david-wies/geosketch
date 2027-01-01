@@ -7,7 +7,7 @@ Snapshot: 2026-12-31, with #12, #17, #18, #19, #22, #51, #73, #81, #108, #109 an
 - **Built and tested:** models (10 types), utils, the geometry, validation, dependency-graph and command services, the project coordinator and JSON persistence. All nine gate checks pass.
 - **First window:** the app opens a three-column window with a 2D canvas tab. It cannot yet create objects or open a project.
 - **Not started:** `services/slice.py`, the 3D and Slice tabs, menus, toolbar, status bar, click capture, forms and dialogs.
-- **GitHub:** 48 open issues (8 epics, 40 work items), 28 closed.
+- **GitHub:** 47 open issues (8 epics, 39 work items), 29 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
@@ -72,7 +72,7 @@ M1 completes the scope of epics #1 and #3, and of #2 once #61 is tracked under M
 | -- | -- | -- | -- |
 | 1 | #110 Headless UI tests in CI | S | **Done.** CI and `check.sh` run the tests under `xvfb-run` |
 | 2 | #19 Render instructions | M | **Done** (2D builders). 3D is part of #62, slice of #63 |
-| 3 | #20 2D canvas | L | Built and tested. Open until it is checked on a physical display |
+| 3 | #20 2D canvas | L | **Done.** Selection target: see below the table |
 | 4 | #22 Main window, plus a one-tab #64 | M | **Done.** #64 stays open for M5 |
 | 5 | #23 Menubar and shortcuts | M |  |
 | 6 | #24 Toolbar, #25 Status bar | S each | Can run in parallel |
@@ -162,7 +162,6 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 M2 is in progress.
 
-1. #20 Check the window and the highlight on a physical display.
-2. #23 Menubar and keyboard shortcuts.
-3. #24 Toolbar and #25 Status bar.
-4. #21 Click capture.
+1. #23 Menubar and keyboard shortcuts.
+2. #24 Toolbar and #25 Status bar.
+3. #21 Click capture.
