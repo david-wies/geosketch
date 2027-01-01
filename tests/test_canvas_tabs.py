@@ -48,13 +48,26 @@ def test_has_only_the_2d_tab(tk_root: tkinter.Tk, view_class: mock.MagicMock) ->
     assert tabs.active_view is view_class.return_value
 
 
-def test_passes_cursor_callback_to_view(tk_root: tkinter.Tk, view_class: mock.MagicMock) -> None:
+def test_passes_callbacks_to_view(tk_root: tkinter.Tk, view_class: mock.MagicMock) -> None:
     bus = EventBus()
     project = Project(bus)
-    callback = mock.Mock()
-    CanvasTabController(tk_root, project, bus, on_cursor_move=callback)
+    callbacks = {
+        "on_cursor_move": mock.Mock(),
+        "on_stale_change": mock.Mock(),
+        "on_tool_change": mock.Mock(),
+    }
+    CanvasTabController(tk_root, project, bus, **callbacks)
     assert view_class.call_args.args[1] is project
-    assert view_class.call_args.kwargs == {"on_cursor_move": callback}
+    assert view_class.call_args.kwargs == callbacks
+
+
+def test_callbacks_are_optional(tk_root: tkinter.Tk, view_class: mock.MagicMock) -> None:
+    _build(tk_root, EventBus())
+    assert view_class.call_args.kwargs == {
+        "on_cursor_move": None,
+        "on_stale_change": None,
+        "on_tool_change": None,
+    }
 
 
 def test_forwards_bus_events(tk_root: tkinter.Tk, view_class: mock.MagicMock) -> None:

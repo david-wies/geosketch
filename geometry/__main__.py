@@ -17,14 +17,10 @@
 import argparse
 import tkinter as tk
 from collections.abc import Sequence
-from importlib.metadata import PackageNotFoundError, version
 
+from geometry.ui.error_report import show_unhandled_errors
 from geometry.ui.main_window import MainWindow
-
-try:
-    _VERSION = version("geosketch")
-except PackageNotFoundError:
-    _VERSION = "unknown"
+from geometry.utils.version import APP_VERSION
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -42,13 +38,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         cannot open a window.
     """
     parser = argparse.ArgumentParser(prog="geosketch", description="2D/3D UTM geometry sketcher.")
-    parser.add_argument("--version", action="version", version=f"GeoSketch v{_VERSION}")
+    parser.add_argument("--version", action="version", version=f"GeoSketch v{APP_VERSION}")
     parser.parse_args(argv)
 
     try:
         root = tk.Tk()
     except tk.TclError as error:
         raise SystemExit(f"geosketch: cannot open a window: {error}") from error
+    show_unhandled_errors(root)
     MainWindow(root)
     root.mainloop()
 

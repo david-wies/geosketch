@@ -21,8 +21,13 @@ from pathlib import Path
 from tkinter import ttk
 
 from geometry.project import Project
+from geometry.ui.actions import AppActions
 from geometry.ui.canvas_tabs import CanvasTabController
+from geometry.ui.menubar import Menubar, bind_shortcuts
+from geometry.ui.project_files import ProjectFiles
 from geometry.ui.side_panel import SidePanel
+from geometry.ui.status_bar import StatusBar
+from geometry.ui.toolbar import AppToolbar, ToolbarCommands
 from geometry.utils.events import EventBus
 
 _LOGGER = logging.getLogger(__name__)
@@ -55,7 +60,10 @@ def _load_icon(root: tk.Tk) -> tk.PhotoImage | None:
 
 
 class MainWindow:  # pylint: disable=too-few-public-methods
-    """Three-column main window: tools, canvas tabs and properties.
+    """The main window: menubar, toolbar, three columns and status bar.
+
+    The columns hold the tools, the canvas tabs and the properties. Closing the window
+    through the window manager asks about unsaved changes first.
 
     Parameters
     ----------
@@ -68,6 +76,16 @@ class MainWindow:  # pylint: disable=too-few-public-methods
         Bus on which the project announces its changes.
     project : Project
         The open project.
+    files : ProjectFiles
+        Opens and saves the project.
+    actions : AppActions
+        What the menus, the toolbar and the shortcuts do.
+    menubar : Menubar
+        File, Edit, View and Help.
+    toolbar : AppToolbar
+        Icon buttons below the menubar.
+    status_bar : StatusBar
+        Project title, unsaved changes, cursor position and stale canvas.
     panes : tk.PanedWindow
         Holds the three columns.
     left_panel : SidePanel
@@ -84,49 +102,75 @@ class MainWindow:  # pylint: disable=too-few-public-methods
         self.project = Project(self.bus)
         self._closed = False
 
-        root.title("GeoSketch")
         root.geometry("1280x800")
         self._icon = _load_icon(root)
 
         # The theme draws a thin dotted outline; the UI spec asks for a clear one of 2 pixels.
         ttk.Style(root).configure(".", focusthickness=2, focussolid=True, focuscolor="black")
 
+        self.files = ProjectFiles(root, self.project, self._on_file_changed)
+        self.actions = AppActions(
+            root, self.project, self.files, lambda: self.canvas_tabs.active_view, self.close
+        )
+        self.toolbar = AppToolbar(
+            root,
+            self.bus,
+            ToolbarCommands(
+                open=self.files.open,
+                save=self.files.save,
+                undo=self.actions.undo,
+                redo=self.actions.redo,
+                refresh=self.actions.refresh,
+                toggle_pan=self.actions.toggle_pan,
+                toggle_zoom_tool=self.actions.toggle_zoom_tool,
+                options=None,
+            ),
+        )
+        self.toolbar.pack(side="top", fill="x")
+        self.status_bar = StatusBar(root, self.project, self.bus, self.actions.refresh)
+        self.status_bar.pack(side="bottom", fill="x")
+
         # ttk.PanedWindow has no minimum pane size, hence the classic widget.
         self.panes = tk.PanedWindow(root, orient="horizontal", sashwidth=_SASH_WIDTH, borderwidth=0)
         self.panes.pack(fill="both", expand=True)
         self.left_panel = SidePanel(self.panes, "Tools", "left", _LEFT_WIDTH)
-        self.canvas_tabs = CanvasTabController(self.panes, self.project, self.bus)
+        self.canvas_tabs = CanvasTabController(
+            self.panes,
+            self.project,
+            self.bus,
+            on_cursor_move=self.status_bar.show_cursor,
+            on_stale_change=self._show_stale,
+            on_tool_change=self.toolbar.show_tool,
+        )
         # The toolbar above the canvas grows with the screen density.
         canvas_width = max(_CANVAS_MIN_WIDTH, self.canvas_tabs.min_width)
         self.panes.add(self.canvas_tabs, minsize=canvas_width, stretch="always")
         self.right_panel = SidePanel(self.panes, "Properties", "right", _RIGHT_WIDTH)
-        # Wide enough for both panels at their initial width plus the canvas.
-        root.minsize(_LEFT_WIDTH + canvas_width + _RIGHT_WIDTH + 2 * _SASH_WIDTH, 600)
+        # Wide enough for both panels at their initial width plus the canvas, and for the
+        # status bar, which would drop the unsaved-changes dot first.
+        columns_width = _LEFT_WIDTH + canvas_width + _RIGHT_WIDTH + 2 * _SASH_WIDTH
+        root.minsize(max(columns_width, self.status_bar.winfo_reqwidth()), 600)
 
-        for sequences, handler in (
-            (("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"), self._zoom_in),
-            (("<Control-minus>", "<Control-KP_Subtract>"), self._zoom_out),
-            (("<Control-Key-0>", "<Control-KP_0>"), self._fit_to_scene),
-        ):
-            for sequence in sequences:
-                root.bind(sequence, handler)
+        self.menubar = Menubar(root, self.bus, self.actions, self.left_panel, self.right_panel)
+        bind_shortcuts(root, self.actions)
+        self._on_file_changed()
 
         self.panes.bind("<Destroy>", self._on_destroy)
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.protocol("WM_DELETE_WINDOW", self.actions.exit)
 
     def close(self) -> None:
-        """Destroy the window, which tears down the canvas tabs. Safe to call again."""
+        """Destroy the window without asking about unsaved changes. Safe to call again."""
         if not self._closed:
             self.root.destroy()
 
     def _on_destroy(self, _event: tk.Event[tk.Misc]) -> None:
         self._closed = True
 
-    def _zoom_in(self, _event: tk.Event[tk.Misc]) -> None:
-        self.canvas_tabs.active_view.zoom_in()
+    def _show_stale(self, stale: bool) -> None:
+        self.toolbar.show_stale(stale)
+        self.status_bar.show_stale(stale)
 
-    def _zoom_out(self, _event: tk.Event[tk.Misc]) -> None:
-        self.canvas_tabs.active_view.zoom_out()
-
-    def _fit_to_scene(self, _event: tk.Event[tk.Misc]) -> None:
-        self.canvas_tabs.active_view.fit_to_scene()
+    def _on_file_changed(self) -> None:
+        path = self.files.path
+        self.root.title("GeoSketch" if path is None else f"{path.name} - GeoSketch")
+        self.status_bar.refresh_project()

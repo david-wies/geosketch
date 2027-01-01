@@ -8,10 +8,10 @@ GeoSketch is designed to build geometric scenes from ten object types: **Points,
 
 ## Status
 
-In development, with no release. Running the app opens the main window with a 2D canvas. The canvas is empty: you cannot yet create objects or open a project from the window.
+In development, with no release. Running the app opens the main window with a menubar, a toolbar, a 2D canvas and a status bar. You can open a saved project, view it and save it. You cannot yet create or select objects in the window.
 
-- **Working and tested:** the ten object models, the geometry and validation services, the dependency graph (cascading delete), the undoable commands, project save and load as JSON, the 2D canvas and the three-column window with collapsible side panels.
-- **Not built yet:** menus, toolbar, status bar, forms and dialogs, clicking on the canvas, and the 3D and Slice tabs.
+- **Working and tested:** the ten object models, the geometry and validation services, the dependency graph (cascading delete), the undoable commands, project save and load as JSON, the 2D canvas and the main window with its menus, shortcuts, toolbar, status bar and collapsible side panels.
+- **Not built yet:** object forms and dialogs, the Options dialog, clicking on the canvas, and the 3D and Slice tabs.
 
 See [ROADMAP.md](ROADMAP.md) for the order of work.
 
@@ -37,13 +37,24 @@ python main.py
 python -m geometry
 ```
 
-The side panels are empty for now. Their chevron buttons collapse and expand them. These shortcuts work in the window:
+The side panels are empty for now. Their chevron buttons collapse and expand them. To open a project, use **File → Open…**. These shortcuts work in the window:
 
 | Shortcut | Action |
 | -- | -- |
+| `Ctrl+N` | New project |
+| `Ctrl+O` | Open a project |
+| `Ctrl+S` | Save |
+| `Ctrl+Shift+S` | Save as |
+| `Ctrl+Z` | Undo |
+| `Ctrl+Y` or `Ctrl+Shift+Z` | Redo |
+| `Del` | Delete the selected object |
+| `Esc` | Deselect |
+| `F5` | Refresh the canvas |
 | `Ctrl++` or `Ctrl+=` | Zoom in |
 | `Ctrl+-` | Zoom out |
 | `Ctrl+0` | Fit the view to the scene |
+
+Undo, redo and delete have nothing to act on until the window can select and edit objects.
 
 To print the version without opening a window, install the package and run `geosketch`:
 

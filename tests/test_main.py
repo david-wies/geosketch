@@ -53,7 +53,7 @@ def test_no_display_exits_with_one_line() -> None:
 def test_version_in_process(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("geometry.__main__._VERSION", "9.8.7")
+    monkeypatch.setattr("geometry.__main__.APP_VERSION", "9.8.7")
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])
     assert exit_info.value.code == 0
@@ -80,4 +80,5 @@ def test_no_arguments_opens_window_and_runs_mainloop(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("geometry.__main__.MainWindow", window)
     main([])
     window.assert_called_once_with(root)
+    assert not isinstance(root.report_callback_exception, mock.Mock)
     root.mainloop.assert_called_once_with()

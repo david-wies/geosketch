@@ -30,7 +30,7 @@ import math
 import tkinter as tk
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from matplotlib.axes import Axes
@@ -65,6 +65,8 @@ from geometry.services.render import (
 __all__ = ["CanvasView"]
 
 _ZOOM_STEP = 1.25
+# The toolbar's names for its modes; any other mode means no tool.
+_TOOL_OF_MODE: dict[str, Literal["pan", "zoom"]] = {"pan/zoom": "pan", "zoom rect": "zoom"}
 _REDRAW_DELAY_MS = 150
 _PULSE_INTERVAL_MS = 700
 
@@ -297,7 +299,8 @@ class _Toolbar(NavigationToolbar2Tk):  # pylint: disable=too-many-ancestors
     """The matplotlib toolbar without the subplot tool, and with a Refresh button.
 
     The button pulses while the picture is stale, and its symbol changes too, so
-    that the state does not depend on seeing the colour.
+    that the state does not depend on seeing the colour. ``on_tool_change`` runs
+    after the Pan or Zoom tool was switched on or off.
 
     Fields
     ------
@@ -314,9 +317,14 @@ class _Toolbar(NavigationToolbar2Tk):  # pylint: disable=too-many-ancestors
     )
 
     def __init__(
-        self, canvas: FigureCanvasTkAgg, parent: tk.Misc, on_refresh: Callable[[], None]
+        self,
+        canvas: FigureCanvasTkAgg,
+        parent: tk.Misc,
+        on_refresh: Callable[[], None],
+        on_tool_change: Callable[[], None],
     ) -> None:
         super().__init__(canvas, parent, pack_toolbar=False)
+        self._on_tool_change = on_tool_change
         self.refresh_button = tk.Button(
             self,
             text=_REFRESH_TEXT,
@@ -386,6 +394,20 @@ class _Toolbar(NavigationToolbar2Tk):  # pylint: disable=too-many-ancestors
         color = _PULSE_COLOR if lit else self._normal_background
         self.refresh_button.configure(background=color)
         self._pulse_job = self.after(_PULSE_INTERVAL_MS, lambda: self._pulse(lit=not lit))
+
+    def pan(self, *args: Any) -> None:
+        """Switch the Pan tool on or off."""
+        mode = self.mode
+        super().pan(*args)
+        if self.mode != mode:
+            self._on_tool_change()
+
+    def zoom(self, *args: Any) -> None:
+        """Switch the Zoom tool on or off."""
+        mode = self.mode
+        super().zoom(*args)
+        if self.mode != mode:
+            self._on_tool_change()
 
     def set_message(self, s: str) -> None:
         """Ignore messages: the view has its own cursor read-out."""
@@ -477,7 +499,7 @@ class _Highlight:
     area: BboxBase | None
 
 
-class CanvasView:
+class CanvasView:  # pylint: disable=too-many-instance-attributes
     """A 2D map of the project with a navigation toolbar and a cursor read-out.
 
     The picture shows the project as it was at the last full redraw. A later
@@ -502,6 +524,12 @@ class CanvasView:
         Called with the ``(easting, northing)`` under the pointer when the pointer
         moves over the axes and after every view change and redraw, and with None
         when the pointer leaves the axes or the window is resized.
+    on_stale_change : Callable[[bool], None] | None, optional
+        Called with the new value of :attr:`is_stale` when it changes. A redraw
+        reports only its outcome: nothing if the view was fresh and stays fresh.
+    on_tool_change : Callable[[Literal["pan", "zoom"] | None], None] | None, optional
+        Called with the new :attr:`active_tool` when it changes, whether by a
+        toolbar button or by :meth:`toggle_pan` or :meth:`toggle_zoom_tool`.
 
     Fields
     ------
@@ -514,7 +542,12 @@ class CanvasView:
     toolbar : NavigationToolbar2Tk
         Home, Back, Forward, Pan, Zoom, Save and Refresh.
     is_stale : bool
-        True if the project has changed since the last full redraw. Read-only.
+        True if the project has changed since the last full redraw, or if that
+        redraw failed. Read-only.
+    active_tool : Literal["pan", "zoom"] | None
+        The navigation tool that the pointer drives. Read-only.
+    grid_visible : bool
+        Whether the grid is drawn. Change it with :meth:`set_grid_visible`.
     """
 
     def __init__(
@@ -522,8 +555,16 @@ class CanvasView:
         parent: tk.Misc,
         project: Project,
         on_cursor_move: Callable[[tuple[float, float] | None], None] | None = None,
+        *,
+        on_stale_change: Callable[[bool], None] | None = None,
+        on_tool_change: Callable[[Literal["pan", "zoom"] | None], None] | None = None,
     ) -> None:
         self._project = project
+        self._on_stale_change = on_stale_change
+        # The value of is_stale that on_stale_change knows.
+        self._reported_stale = False
+        self._on_tool_change = on_tool_change
+        self._grid_visible = True
         self._fit_on_redraw = True
         self._redraw_job: str | None = None
 
@@ -542,7 +583,12 @@ class CanvasView:
             _MapAxes(self.fig, self._arrange, lambda: self._view, self._set_view)
         )
         self.canvas = _Canvas(self.fig, master=self._frame)
-        self.toolbar = _Toolbar(self.canvas, self._frame, on_refresh=self.full_redraw)
+        self.toolbar = _Toolbar(
+            self.canvas,
+            self._frame,
+            on_refresh=self.full_redraw,
+            on_tool_change=self._report_tool,
+        )
         self.toolbar.pack(side=tk.TOP, fill=tk.X)
         widget = self.canvas.get_tk_widget()
         # No key works only on the canvas, and the focus would be invisible there.
@@ -564,8 +610,18 @@ class CanvasView:
 
     @property
     def is_stale(self) -> bool:
-        """Whether the project has changed since the last full redraw."""
+        """Whether the picture is out of date."""
         return self.toolbar.is_stale
+
+    @property
+    def active_tool(self) -> Literal["pan", "zoom"] | None:
+        """The navigation tool that the pointer drives, or None."""
+        return _TOOL_OF_MODE.get(self.toolbar.mode)
+
+    @property
+    def grid_visible(self) -> bool:
+        """Whether the grid is drawn."""
+        return self._grid_visible
 
     @property
     def min_width(self) -> int:
@@ -576,6 +632,7 @@ class CanvasView:
         """Show that the picture is out of date. Does not redraw."""
         if not self.canvas.is_closed:
             self.toolbar.show_stale()
+            self._report_stale()
 
     def redraw_if_stale(self) -> None:
         """Do a full redraw if the picture is out of date."""
@@ -591,8 +648,8 @@ class CanvasView:
         Raises
         ------
         KeyError, TypeError, ValueError
-            If an object cannot be drawn. The old picture stays, and so does the
-            stale mark. See :func:`~geometry.services.render.build_2d_instructions`.
+            If an object cannot be drawn. The old picture stays, and the view is
+            stale. See :func:`~geometry.services.render.build_2d_instructions`.
         """
         self._redraw(self._project.selection)
 
@@ -620,7 +677,8 @@ class CanvasView:
         self._fit_on_redraw = True
         # Should the redraw fail, the stale mark shows it, and nothing of the old
         # project can be highlighted: another project may use the same IDs.
-        self.mark_stale()
+        # Not reported yet: the redraw reports the outcome.
+        self.toolbar.show_stale()
         self._replace_scene(_Picture({}, {}, []))
         try:
             self.full_redraw()
@@ -628,6 +686,29 @@ class CanvasView:
             # Take the old project off the screen too.
             self.canvas.draw_idle()
             raise
+
+    def toggle_pan(self) -> None:
+        """Switch the Pan tool on or off, as its toolbar button does."""
+        if not self.canvas.is_closed:
+            self.toolbar.pan()
+
+    def toggle_zoom_tool(self) -> None:
+        """Switch the Zoom tool on or off, as its toolbar button does."""
+        if not self.canvas.is_closed:
+            self.toolbar.zoom()
+
+    def set_grid_visible(self, visible: bool) -> None:
+        """Show or hide the grid, and repaint the current picture at once.
+
+        The picture, its highlight, the view, the stale mark and any pending redraw
+        stay as they are.
+        """
+        if self.canvas.is_closed or visible == self._grid_visible:
+            return
+        self._grid_visible = visible
+        # The line style given in _style_axes is kept while the grid is hidden.
+        self.ax.grid(visible=visible)
+        self._draw_picture(_create_all(drawn.instruction for drawn in self._highlight.items))
 
     def zoom_in(self) -> None:
         """Magnify the view about its centre."""
@@ -685,24 +766,44 @@ class CanvasView:
         if self.canvas.is_closed:
             return
         self._cancel_redraw()
-        # All that can fail because of the project comes first, while the old
-        # picture is still untouched.
-        picture = _Picture.of(self._project)
-        highlight = picture.highlight(selected_id)
+        # Marked before anything can fail and cleared only on success. Listeners
+        # hear the outcome, not this step.
+        self.toolbar.show_stale()
+        try:
+            # All that can fail because of the project comes first, while the old
+            # picture is still untouched.
+            picture = _Picture.of(self._project)
+            highlight = picture.highlight(selected_id)
 
-        is_first_picture = self._fit_on_redraw or (bool(picture.scene) and not self._picture.scene)
-        # Stays if drawing fails.
-        self.mark_stale()
-        self._replace_scene(picture)
-        if fit or is_first_picture:
-            self._view = fit_extent(scene_extent(drawn.instruction for drawn in picture.scene))
-        if is_first_picture:
-            # The old positions belong to another scene.
-            self.toolbar.update()
-        self._fit_on_redraw = False
-        self._draw_picture(highlight)
-        self.toolbar.show_fresh()
-        self._readout.update()
+            is_first_picture = self._fit_on_redraw or (
+                bool(picture.scene) and not self._picture.scene
+            )
+            self._replace_scene(picture)
+            if fit or is_first_picture:
+                self._view = fit_extent(scene_extent(drawn.instruction for drawn in picture.scene))
+            if is_first_picture:
+                # The old positions belong to another scene.
+                self.toolbar.update()
+            self._fit_on_redraw = False
+            self._draw_picture(highlight)
+            self.toolbar.show_fresh()
+            self._readout.update()
+        finally:
+            self._report_stale()
+
+    def _report_stale(self) -> None:
+        """Tell ``on_stale_change`` if ``is_stale`` is not what it last heard."""
+        stale = self.is_stale
+        if self.canvas.is_closed or stale == self._reported_stale:
+            return
+        # Recorded first, in case the callback fails or changes the state again.
+        self._reported_stale = stale
+        if self._on_stale_change is not None:
+            self._on_stale_change(stale)
+
+    def _report_tool(self) -> None:
+        if self._on_tool_change is not None and not self.canvas.is_closed:
+            self._on_tool_change(self.active_tool)
 
     def _replace_scene(self, picture: _Picture) -> None:
         self._remove_highlight()
