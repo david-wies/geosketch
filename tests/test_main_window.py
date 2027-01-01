@@ -127,7 +127,7 @@ def fixture_set_dpi(tk_root: tkinter.Tk) -> Iterator[Callable[[int], None]]:
 
 
 @pytest.mark.parametrize("font", ["TkDefaultFont", "Helvetica 10", "Courier 12"])
-@pytest.mark.parametrize("dpi", [96, 144, 192])
+@pytest.mark.parametrize("dpi", [96, 144, 192, 288])
 def test_every_control_fits_in_the_smallest_window(
     tk_root: tkinter.Tk,
     set_dpi: Callable[[int], None],
@@ -156,6 +156,7 @@ def test_every_control_fits_in_the_smallest_window(
         assert button.winfo_height() >= max(32, button.winfo_reqheight())
     for panel in (window.left_panel, window.right_panel):
         assert panel.button.winfo_reqwidth() <= panel.button.winfo_width()
+        assert panel.button.winfo_reqheight() <= panel.button.winfo_height()
     assert (window.left_panel.winfo_width(), window.right_panel.winfo_width()) == (280, 320)
     # Nor can a drag of the sash cut a button off.
     _drag_sash(window, 0, 5000)

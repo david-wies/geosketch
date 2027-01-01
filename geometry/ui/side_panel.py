@@ -15,6 +15,7 @@
 """Collapsible side column of the main window."""
 
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 from typing import Literal
 
@@ -25,6 +26,7 @@ MIN_EXPANDED_WIDTH = 200
 """Smallest width a sash drag leaves an expanded panel, in pixels."""
 
 _BUTTON_SIZE = 32
+_CHEVRON_SIZE = 16
 _PADDING = (COLLAPSED_WIDTH - _BUTTON_SIZE) // 2
 
 
@@ -75,8 +77,11 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         self._title = ttk.Label(self, text=title)
         self._title.grid(row=0, column=title_column, sticky="w", padx=8)
 
-        # The normal padding grows with the screen density and would hide the chevron.
-        ttk.Style(self).configure("Chevron.TButton", padding=0)
+        # The button has a fixed size in pixels, but the normal padding and font grow with
+        # the screen density and would cut the chevron off. Tk drops a font without a reference.
+        self._chevron_font = tkfont.nametofont("TkDefaultFont", root=self).copy()
+        self._chevron_font.configure(size=-_CHEVRON_SIZE)
+        ttk.Style(self).configure("Chevron.TButton", padding=0, font=self._chevron_font)
         # ttk sizes buttons in characters; the box fixes the hit area in pixels.
         box = ttk.Frame(self, width=_BUTTON_SIZE, height=_BUTTON_SIZE)
         box.grid(row=0, column=button_column, padx=_PADDING, pady=_PADDING)
