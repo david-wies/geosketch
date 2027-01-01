@@ -15,10 +15,11 @@
 """Measure how long the canvas takes to show a selection change.
 
 Opens a real window with N objects (one Circle and one Line for every two Points)
-and selects them in random order. Two times are printed for each N, as median
-and 95th percentile: ``blit`` is ``CanvasView.blit_selection`` alone, and ``screen``
-adds Tk's own update and a round trip to the display server, after which the new
-picture is on the screen. The target for ``screen`` is below 10 ms.
+and selects them in random order. Two times are measured for each N: ``blit`` is
+``CanvasView.blit_selection`` alone, and ``screen`` adds Tk's own update and a round
+trip to the display server, after which the new picture is on the screen. The mean,
+standard deviation, median, 95th percentile and worst time are printed, in
+milliseconds. The target is a 95th percentile of ``screen`` below 10 ms.
 
 Both are given for all selection changes and for two parts of them. A Line crosses
 the whole canvas, and removing its highlight takes as long as drawing it, so
@@ -122,14 +123,17 @@ def measure(count: int, repeats: int, geometry: str) -> tuple[np.ndarray, np.nda
 
 
 def report(label: str, times: np.ndarray) -> None:
-    """Print the median and 95th percentile of the ``(blit, screen)`` rows."""
+    """Print statistics of the ``(blit, screen)`` rows, in milliseconds."""
     if len(times) == 0:
         return
     print(f"    {label} ({len(times)} changes)")
     for name, column in zip(("blit", "screen"), times.T, strict=True):
         median, p95 = np.percentile(column, [50, 95])
         verdict = "ok" if p95 < TARGET_MS else "TOO SLOW"
-        print(f"      {name:<7} median {median:6.2f} ms   p95 {p95:6.2f} ms   {verdict}")
+        print(
+            f"      {name:<7} mean {column.mean():6.2f}   std {column.std():5.2f}   "
+            f"median {median:6.2f}   p95 {p95:6.2f}   worst {column.max():6.2f}   {verdict}"
+        )
 
 
 def main() -> None:

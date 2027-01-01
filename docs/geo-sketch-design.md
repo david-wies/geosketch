@@ -378,15 +378,21 @@ The highlight artists must stay on the axes because TkAgg calls `draw_idle()` af
 
 Each box must hold every pixel of its highlight, or traces of it stay on the screen. It therefore allows for the stroke width and antialiasing. Mitered corners can reach any distance beyond a vertex, so the styles in `services/render.py` give polygon outlines round corners.
 
-The target is under 10 ms. The cost depends on the size of the changed area, not on the number of objects. 95th percentile until the highlight is on the screen, with 500 objects, measured under `xvfb-run` with `scripts/benchmark_selection.py` (timings vary between runs):
+The target is under 10 ms at the 95th percentile (p95). The cost depends on the size of the changed area, not on the number of objects. Milliseconds until the highlight is on the screen, for 2000 selection changes among 500 objects, measured under `xvfb-run` with `scripts/benchmark_selection.py` (timings vary between runs):
 
-| Canvas | Points and circles | From or to a line |
-| -- | -- | -- |
-| 1200x850 | 2.0 ms | 4.5 ms |
-| 1920x1030 | 3.1 ms | 8.8 ms |
-| 2560x1390 | 5.1 ms | 15.2 ms |
+| Canvas | Selection change | Mean | Std. dev. | Median | p95 | Worst |
+| -- | -- | -- | -- | -- | -- | -- |
+| 1200x850 | points and circles | 1.6 | 0.3 | 1.6 | 2.2 | 4.0 |
+| 1200x850 | from or to a line | 3.3 | 0.9 | 3.4 | 4.7 | 6.1 |
+| 1200x850 | all | 2.4 | 1.1 | 2.0 | 4.5 | 6.1 |
+| 1920x1030 | points and circles | 2.6 | 0.4 | 2.5 | 3.3 | 6.2 |
+| 1920x1030 | from or to a line | 6.1 | 1.9 | 6.0 | 9.1 | 13.8 |
+| 1920x1030 | all | 4.2 | 2.2 | 3.1 | 8.6 | 13.8 |
+| 2560x1390 | points and circles | 4.0 | 0.7 | 3.9 | 5.2 | 8.1 |
+| 2560x1390 | from or to a line | 10.7 | 3.5 | 10.8 | 15.8 | 20.4 |
+| 2560x1390 | all | 7.1 | 4.1 | 4.9 | 15.3 | 20.4 |
 
-The target is missed only on very large canvases, for a highlight that spans most of the canvas: a diagonal line, or a polygon or circle that fills the view. This is an accepted limit.
+At p95 the target is missed only on very large canvases, for a highlight that spans most of the canvas: a diagonal line, or a polygon or circle that fills the view. This is an accepted limit.
 
 ### 3D tab rendering (`canvas/canvas_view_3d.py`)
 
