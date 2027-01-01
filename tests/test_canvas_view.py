@@ -263,6 +263,7 @@ class TestScene:
     ) -> None:
         view = make_view(project)
         assert artists(view)
+        view.blit_selection("ci_001")
         before = screen(view)
         del project.objects["pt_002"]
         with pytest.raises(KeyError):
@@ -408,6 +409,17 @@ class TestSelection:
             tk_root.update()
         assert not view.is_stale
 
+    def test_deselecting_just_after_a_zoom_leaves_no_highlight(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        view = make_view(project)
+        view.blit_selection("ci_001")
+        view.zoom_in()
+        view.blit_selection(None)
+        deselected = pixels(view)
+        view.full_redraw()
+        assert np.array_equal(pixels(view), deselected)
+
     def test_a_selection_after_saving_at_another_dpi(
         self, make_view: MakeView, project: Project, tmp_path
     ) -> None:
@@ -510,17 +522,20 @@ class TestBlittedArea:
         assert all(max(call.args[0].size) < 50 for call in blit.call_args_list)
         assert_screen_is_current(view)
 
+    @pytest.mark.parametrize("step", ["ax.draw_artist", "canvas.blit"])
     def test_a_highlight_shown_after_a_failed_selection_is_erased(
-        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch, step: str
     ) -> None:
         view = make_view(project)
         view.blit_selection("pt_003")
+        owner, method = step.split(".")
         with monkeypatch.context() as patch:
-            patch.setattr(view.ax, "draw_artist", Mock(side_effect=ValueError))
+            patch.setattr(getattr(view, owner), method, Mock(side_effect=ValueError))
             with pytest.raises(ValueError):
                 view.blit_selection("ci_001")
-        view.canvas.draw_idle()
-        view.canvas.get_tk_widget().update()
+        if step == "ax.draw_artist":
+            view.canvas.draw_idle()
+            view.canvas.get_tk_widget().update()
         view.blit_selection(None)
         assert_screen_is_current(view)
 
@@ -602,16 +617,32 @@ class TestStale:
         assert not pending_jobs(tk_root)
 
     @pytest.mark.parametrize("sequence", ["<Return>", "<KP_Enter>"])
-    def test_refresh_works_from_the_keyboard(
+    def test_the_toolbar_works_from_the_keyboard(
         self, make_view: MakeView, project: Project, tk_root: tk.Tk, sequence: str
     ) -> None:
         view = make_view(project)
         tk_root.deiconify()
-        view.toolbar.refresh_button.focus_force()
         tk_root.update()
+        buttons = {
+            child.cget("text"): child
+            for child in view.toolbar.pack_slaves()
+            if isinstance(child, tk.Button | tk.Checkbutton)
+        }
+
+        def press(name: str) -> None:
+            buttons[name].focus_force()
+            tk_root.update()
+            buttons[name].event_generate(sequence)
+            tk_root.update()
+
+        fitted = limits(view)
+        view.zoom_in()
+        press("Home")
+        assert limits(view) == pytest.approx(fitted)
+        press("Pan")
+        assert view.toolbar.mode == "pan/zoom"
         view.mark_stale()
-        view.toolbar.refresh_button.event_generate(sequence)
-        tk_root.update()
+        press("↻ Refresh")
         assert not view.is_stale
 
     def test_the_button_pulses(
@@ -673,7 +704,8 @@ class TestFit:
         widget = view.canvas.get_tk_widget()
         mouse(view, "motion_notify_event", 300, 250)
         tk_root.update()
-        readout = next(child for child in widget.master.winfo_children() if _is_label(child))
+        siblings = widget.master.winfo_children()
+        readout = next(child for child in siblings if isinstance(child, tk.Label))
         for shown in (widget, view.toolbar.refresh_button, readout):
             assert shown.winfo_ismapped()
             assert shown.winfo_width() > 1
@@ -909,6 +941,18 @@ class TestNavigation:
             view.canvas.get_tk_widget().update()
         assert np.ptp(limits(view)[:2]) == pytest.approx(start)
 
+    def test_a_right_drag_makes_all_that_is_visible_the_view(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        view = make_view(project, size=(1200, 600))
+        view.toolbar.pan()
+        mouse(view, "button_press_event", 600, 300, button=MouseButton.RIGHT)
+        mouse(view, "motion_notify_event", 540, 240, buttons={MouseButton.RIGHT})
+        mouse(view, "button_release_event", 540, 240, button=MouseButton.RIGHT)
+        visible = np.ptp(limits(view)[2:])
+        resize(view, 1200, 400)
+        assert np.ptp(limits(view)[2:]) == pytest.approx(visible)
+
     @pytest.mark.parametrize("sizes", [[(300, 700)], [(1200, 300), (300, 700)]])
     def test_home_returns_to_the_view_and_not_to_its_old_shape(
         self, make_view: MakeView, project: Project, sizes: list[tuple[int, int]]
@@ -1005,6 +1049,25 @@ class TestCursor:
         moves.assert_called_with(None)
         assert _labels(view)[-1] == ""
 
+    def test_a_callback_that_fails_does_not_stop_the_view(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        moves = Mock()
+        view = make_view(project, on_cursor_move=moves)
+        mouse(view, "motion_notify_event", 300, 250)
+        moves.side_effect = RuntimeError
+        view.mark_stale()
+        with pytest.raises(RuntimeError):
+            view.full_redraw()
+        assert not view.is_stale
+        with pytest.raises(RuntimeError):
+            view.zoom_in()
+        zoomed = limits(view)
+        moves.side_effect = None
+        view.canvas.get_tk_widget().update()
+        assert limits(view) == zoomed
+        assert_screen_is_current(view)
+
     def test_toolbar_messages_are_not_shown(self, make_view: MakeView, project: Project) -> None:
         view = make_view(project)
         mouse(view, "motion_notify_event", 300, 250)
@@ -1086,10 +1149,6 @@ def _set_visibility(project: Project, obj_id: str, *, visible: bool) -> None:
 def _is_horizontal(line: Line2D) -> bool:
     rows = ends(line)
     return len(rows) == 2 and rows[0, 1] == pytest.approx(rows[1, 1], abs=0.01)
-
-
-def _is_label(widget: tk.Misc) -> bool:
-    return isinstance(widget, tk.Label)
 
 
 def _labels(view: CanvasView) -> list[str]:

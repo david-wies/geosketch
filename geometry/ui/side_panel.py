@@ -97,7 +97,10 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         self.body.grid(row=1, column=0, columnspan=2, sticky="nsew")
 
         panes.add(self, width=width, minsize=MIN_EXPANDED_WIDTH, stretch="never")
-        self._pressed_width = width
+        # A left panel has its own sash on its right, and a right panel on its left.
+        pane = len(panes.panes()) - 1
+        self._sash = pane if side == "left" else pane - 1
+        self._pressed_width: int | None = None
         # Tk also drags the sash with the middle button.
         for button in (1, 2):
             panes.bind(f"<ButtonPress-{button}>", self._on_sash_press, add="+")
@@ -138,14 +141,16 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         self.button.configure(text=self._chevrons[0])
         self._panes.paneconfigure(self, width=width, minsize=MIN_EXPANDED_WIDTH)
 
-    def _on_sash_press(self, _event: tk.Event[tk.Misc]) -> None:
-        self._pressed_width = self.winfo_width()
+    def _on_sash_press(self, event: tk.Event[tk.Misc]) -> None:
+        # Once the canvas cannot shrink, a drag of the other sash squeezes this panel.
+        is_own_sash = self._panes.identify(event.x, event.y)[:1] == (self._sash,)
+        self._pressed_width = self.winfo_width() if is_own_sash else None
 
     def _on_sash_release(self, _event: tk.Event[tk.Misc]) -> None:
         # Tk applies the last step of a drag only when idle.
         self._panes.update_idletasks()
-        # A narrow window squeezes the panel too, so only a drag sets the width that
-        # is remembered. It does not update the -width option of the pane.
+        # Only a drag sets the width that is remembered, and a click changes nothing.
+        # Tk does not update the -width option of the pane.
         width = self.winfo_width()
-        if width != self._pressed_width:
+        if self._pressed_width not in (None, width):
             self._show(max(width, MIN_EXPANDED_WIDTH))

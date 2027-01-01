@@ -72,8 +72,15 @@ def _resize(window: MainWindow, width: int) -> None:
     window.root.update()
 
 
+def _press_sash(window: MainWindow, index: int, button: int = 1) -> None:
+    x, _ = window.panes.sash_coord(index)
+    window.panes.event_generate(f"<ButtonPress-{button}>", x=x + 2, y=300)
+    # Tk settles the press when idle, which is before the pointer can move.
+    window.root.update()
+
+
 def _drag_sash(window: MainWindow, index: int, x: int, button: int = 1) -> None:
-    window.panes.event_generate(f"<ButtonPress-{button}>")
+    _press_sash(window, index, button)
     window.panes.sash_place(index, x, 1)
     window.root.update()
     window.panes.event_generate(f"<ButtonRelease-{button}>")
@@ -139,6 +146,10 @@ def test_every_control_fits_in_the_smallest_window(
         assert button.winfo_height() >= max(32, button.winfo_reqheight())
     for panel in (window.left_panel, window.right_panel):
         assert panel.button.winfo_reqwidth() <= panel.button.winfo_width()
+    assert (window.left_panel.winfo_width(), window.right_panel.winfo_width()) == (280, 320)
+    # Nor can a drag of the sash cut a button off.
+    _drag_sash(window, 0, 5000)
+    assert window.canvas_tabs.winfo_width() >= window.canvas_tabs.min_width
     window.close()
 
 
@@ -216,14 +227,31 @@ def test_expand_restores_the_chosen_width_after_a_squeeze(window: MainWindow) ->
     chosen = _widths(window)[0]
     _resize(window, window.root.minsize()[0])
     assert _widths(window)[0] < chosen
-    # A click on the sash, or a drag of the other one, chooses nothing.
-    window.panes.event_generate("<ButtonPress-1>")
+    # A click on the sash chooses nothing.
+    _press_sash(window, 0)
     window.panes.event_generate("<ButtonRelease-1>")
     window.left_panel.collapse()
     window.root.update()
     _resize(window, 1600)
     window.left_panel.expand()
     assert _widths(window)[0] == chosen
+
+
+@pytest.mark.parametrize(
+    ("sash", "x", "squeezed", "width"), [(0, 600, "right_panel", 320), (1, 100, "left_panel", 280)]
+)
+def test_a_drag_of_the_other_sash_does_not_change_the_remembered_width(
+    window: MainWindow, sash: int, x: int, squeezed: str, width: int
+) -> None:
+    panel: SidePanel = getattr(window, squeezed)
+    _drag_sash(window, sash, x)
+    assert panel.winfo_width() < width
+    panel.collapse()
+    window.root.update()
+    _resize(window, 1900)
+    panel.expand()
+    window.root.update()
+    assert panel.winfo_width() == width
 
 
 def test_collapse_before_the_first_layout_keeps_the_initial_width(tk_root: tkinter.Tk) -> None:
@@ -249,7 +277,7 @@ def test_dragging_a_collapsed_panel_expands_it(window: MainWindow, button: int) 
 def test_release_before_tk_applied_the_drag(window: MainWindow) -> None:
     window.left_panel.collapse()
     window.root.update()
-    window.panes.event_generate("<ButtonPress-1>")
+    _press_sash(window, 0)
     window.panes.sash_place(0, 360, 1)
     window.panes.event_generate("<ButtonRelease-1>")
     assert not window.left_panel.collapsed
@@ -267,7 +295,7 @@ def test_short_drag_of_a_collapsed_panel_snaps_to_minimum(window: MainWindow) ->
 def test_click_on_the_sash_of_a_collapsed_panel_keeps_it_collapsed(window: MainWindow) -> None:
     window.left_panel.collapse()
     window.root.update()
-    window.panes.event_generate("<ButtonPress-1>")
+    _press_sash(window, 0)
     window.panes.event_generate("<ButtonRelease-1>")
     assert window.left_panel.collapsed
 
@@ -398,32 +426,22 @@ def test_icon_is_shrunk(tk_root: tkinter.Tk, monkeypatch: pytest.MonkeyPatch) ->
     window.close()
 
 
-def test_damaged_icon_only_warns(
+@pytest.mark.parametrize("content", [None, b"not an image"])
+def test_missing_or_damaged_icon_only_warns(
     tk_root: tkinter.Tk,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     tmp_path: Path,
+    content: bytes | None,
 ) -> None:
-    icon = tmp_path / "damaged.png"
-    icon.write_bytes(b"not an image")
+    icon = tmp_path / "icon.png"
+    if content is not None:
+        icon.write_bytes(content)
     monkeypatch.setattr("geometry.ui.main_window._ICON_PATH", icon)
-    with caplog.at_level(logging.WARNING):
-        window = MainWindow(tk_root)
-    assert "damaged.png" in caplog.text
-    window.close()
-
-
-def test_missing_icon_only_warns(
-    tk_root: tkinter.Tk,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.setattr("geometry.ui.main_window._ICON_PATH", tmp_path / "absent.png")
     spy = mock.Mock()
     monkeypatch.setattr(tk_root, "iconphoto", spy)
     with caplog.at_level(logging.WARNING):
         window = MainWindow(tk_root)
     spy.assert_not_called()
-    assert "absent.png" in caplog.text
+    assert str(icon) in caplog.text
     window.close()

@@ -41,9 +41,6 @@ def _load_icon(root: tk.Tk) -> tk.PhotoImage | None:
 
     The caller must keep the returned image referenced.
     """
-    if not _ICON_PATH.is_file():
-        _LOGGER.warning("Window icon not found: %s", _ICON_PATH)
-        return None
     try:
         image = tk.PhotoImage(master=root, file=_ICON_PATH)
         # The full-size image can exceed the X server's request limit.

@@ -1627,8 +1627,9 @@ class CanvasView:
     ) -> None:
         """Fill parent and do a first full redraw.
 
-        on_cursor_move receives (easting, northing) while the pointer is over
-        the axes, and None once when it leaves them.
+        on_cursor_move receives the (easting, northing) under the pointer when
+        the pointer moves and after every view change and redraw, and None when
+        the pointer leaves the axes or the window is resized.
         """
 
     # fig, ax, canvas: FigureCanvasTkAgg, toolbar: NavigationToolbar2Tk
@@ -2254,7 +2255,7 @@ The caps and both neighbouring bands must all use that same matched ring; otherw
 
 ### 13.9 EventBus listener retention
 
-The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. Canvas views do not subscribe. `CanvasTabController.teardown()` unsubscribes and calls `teardown()` on its views (only the 2D view so far); `MainWindow.close()` calls `canvas_tabs.teardown()`. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
+The `EventBus` holds subscribers strongly (confirmed by implementation). UI components that subscribe in `__init__` must call `bus.unsubscribe(event, handler)` in their teardown path. Canvas views do not subscribe. `CanvasTabController.teardown()` unsubscribes and calls `teardown()` on its views (only the 2D view so far); `MainWindow.close()` destroys the window, and `CanvasTabController.destroy()` calls `teardown()`. Failure to unsubscribe causes dead-widget callbacks after tkinter destroys the widget, producing `TclError` on the next event fire.
 
 ### 13.10 `horizontal_unit_vector()` is 2D — intentional
 

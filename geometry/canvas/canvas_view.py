@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import math
 import tkinter as tk
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -182,12 +183,18 @@ def _follow(
     A pan moves the view and keeps its size, because the limits may be wider than the
     view. Anything else asks for the new limits.
     """
-    if new == old:
-        return view
-    if math.isclose(new[1] - new[0], old[1] - old[0], rel_tol=_SAME_SPAN):
-        offset = new[0] - old[0]
+    low, high = sorted(map(float, new))
+    if math.isclose(high - low, old[1] - old[0], rel_tol=_SAME_SPAN):
+        offset = low - old[0]
         return view[0] + offset, view[1] + offset
-    return new
+    return low, high
+
+
+def _press(event: tk.Event[tk.Misc]) -> str:
+    """Press the toolbar button that has the focus, in place of what Tk does."""
+    assert isinstance(event.widget, tk.Button | tk.Checkbutton)
+    event.widget.invoke()
+    return "break"
 
 
 class _MapAxes(Axes):  # pylint: disable=too-many-ancestors
@@ -222,12 +229,34 @@ class _MapAxes(Axes):  # pylint: disable=too-many-ancestors
     ) -> None:
         super().__init__(fig, (0.0, 0.0, 1.0, 1.0))
         self._arrange = arrange
+        # These two replace methods of Axes, which the toolbar history calls.
         self._get_view = get_view
         self._set_view = set_view
 
     def apply_aspect(self, position: Bbox | None = None) -> None:
         """Make the axes fit the window, with one scale for both directions."""
         self._arrange()
+
+    def drag_pan(self, button: Any, key: str | None, x: float, y: float) -> None:
+        """Pan or zoom during a drag, and report both new limits together."""
+        with self._one_change():
+            super().drag_pan(button, key, x, y)
+
+    def _set_view_from_bbox(self, *args: Any) -> None:
+        """Zoom to a rectangle, and report both new limits together."""
+        with self._one_change():
+            super()._set_view_from_bbox(*args)  # pyright: ignore[reportAttributeAccessIssue]
+
+    @contextmanager
+    def _one_change(self) -> Iterator[None]:
+        """Report the limits once, at the end.
+
+        Matplotlib reports each direction as soon as it is set. ``arrange`` would then
+        change the other one before matplotlib sets it.
+        """
+        with self.callbacks.blocked():
+            yield
+        self.callbacks.process("xlim_changed", self)
 
 
 class _Canvas(FigureCanvasTkAgg):
@@ -283,11 +312,12 @@ class _Toolbar(NavigationToolbar2Tk):  # pylint: disable=too-many-ancestors
             overrelief="groove",
             borderwidth=1,
         )
-        for sequence in ("<Return>", "<KP_Enter>"):
-            self.refresh_button.bind(sequence, lambda _event: self.refresh_button.invoke())
         for button in self._buttons.values():
             button.pack_configure(ipadx=_BUTTON_PADDING, ipady=_BUTTON_PADDING)
         self.refresh_button.pack(side=tk.LEFT, padx=6)
+        for button in (*self._buttons.values(), self.refresh_button):
+            for sequence in ("<Return>", "<KP_Enter>"):
+                button.bind(sequence, _press)
         # Matplotlib fixes the height at 50, which cuts the buttons off on a dense screen.
         border = self.winfo_pixels(self.cget("borderwidth"))
         button_height = max(
@@ -450,8 +480,9 @@ class CanvasView:
     project : Project
         The project to draw. It is only read.
     on_cursor_move : Callable[[tuple[float, float] | None], None] | None, optional
-        Called with ``(easting, northing)`` when the pointer moves over the axes,
-        and once with None when it leaves them.
+        Called with the ``(easting, northing)`` under the pointer when the pointer
+        moves over the axes and after every view change and redraw, and with None
+        when the pointer leaves the axes or the window is resized.
 
     Fields
     ------
@@ -651,8 +682,8 @@ class CanvasView:
             self.toolbar.update()
         self._fit_on_redraw = False
         self._draw_picture(highlight)
-        self._readout.update()
         self.toolbar.show_fresh()
+        self._readout.update()
 
     def _replace_scene(self, picture: _Picture) -> None:
         self._remove_highlight()
@@ -689,16 +720,17 @@ class CanvasView:
         """
         previous_area = self._highlight.area
         self._remove_highlight()
-        # Should drawing fail, TkAgg may still show the new artists on its next draw.
-        # The next call then removes them and copies the whole figure.
+        # Should anything here fail, TkAgg may still show the new artists on its next
+        # draw. The next call then removes them and copies the whole figure.
         self._highlight = _Highlight(highlight, self.fig.bbox)
         for drawn in highlight:
             self.ax.add_artist(drawn.artist)
         self._clip(highlight)
         for drawn in highlight:
             self.ax.draw_artist(drawn.artist)
-        self._highlight = _Highlight(highlight, self._area_of(highlight))
-        self._show_areas(previous_area, self._highlight.area)
+        area = self._area_of(highlight)
+        self._show_areas(previous_area, area)
+        self._highlight = _Highlight(highlight, area)
 
     def _area_of(self, items: Iterable[_Drawn]) -> Bbox | None:
         """Return a box around the visible pixels of ``items``, or None if there are none."""
@@ -756,16 +788,16 @@ class CanvasView:
 
     def _set_view(self, view: Extent) -> None:
         """Move to ``view`` at once, and do a full redraw when it stays there."""
-        self._view = limit_spans(view)
-        self._on_view_changed()
-
-    def _on_view_changed(self) -> None:
         if self.canvas.is_closed:
             return
+        self._view = limit_spans(view)
+        self._on_view_changed()
+        self._readout.update()
+
+    def _on_view_changed(self) -> None:
         self._background = None
         self._arrange()
         self._clip((*self._picture.scene, *self._highlight.items))
-        self._readout.update()
         self._cancel_redraw()
         self._redraw_job = self._frame.after(_REDRAW_DELAY_MS, self._finish_redraw)
 
@@ -789,26 +821,22 @@ class CanvasView:
     def _on_limits_changed(self, _axes: object) -> None:
         """Take over limits set by the toolbar.
 
-        The toolbar sets the easting and the northing limits one after the other, and
-        this runs after each. It changes the view only in the direction that was set:
-        the limits of the other one may be wider than the view.
+        A direction whose limits did not change keeps its view, because the limits may
+        be wider than the view.
         """
-        east, north = sorted(map(float, self.ax.get_xlim())), sorted(map(float, self.ax.get_ylim()))
-        view, limits = self._view, self._limits
+        view, old = self._view, self._limits
         east_min, east_max = _follow(
-            (view.east_min, view.east_max), (limits.east_min, limits.east_max), (east[0], east[1])
+            (view.east_min, view.east_max), (old.east_min, old.east_max), self.ax.get_xlim()
         )
         north_min, north_max = _follow(
-            (view.north_min, view.north_max),
-            (limits.north_min, limits.north_max),
-            (north[0], north[1]),
+            (view.north_min, view.north_max), (old.north_min, old.north_max), self.ax.get_ylim()
         )
         self._set_view(Extent(east_min, north_min, east_max, north_max))
 
     def _on_resize(self, _event: ResizeEvent) -> None:
+        self._on_view_changed()
         # Where the pointer is now in the resized canvas is not known.
         self._readout.follow(None)
-        self._on_view_changed()
 
     # -- Pointer --------------------------------------------------------------
 

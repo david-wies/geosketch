@@ -38,8 +38,7 @@ class CanvasTabController(ttk.Notebook):  # pylint: disable=too-many-ancestors
     bus : EventBus
         Bus on which the project announces its changes.
     on_cursor_move : Callable[[tuple[float, float] | None], None], optional
-        Receives the pointer's (easting, northing), or None when it leaves the
-        axes.
+        Passed to the 2D view; see :class:`~geometry.canvas.canvas_view.CanvasView`.
     """
 
     def __init__(
