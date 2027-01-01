@@ -1,6 +1,6 @@
 # GeoSketch Roadmap
 
-Snapshot: 2026-12-31, with #12, #17, #18, #19, #22, #51, #73, #81, #108, #109 and #110 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
+Snapshot: 2026-12-31, with #12, #17, #18, #19, #20, #22, #51, #73, #81, #108, #109 and #110 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
 
 ## Where the project stands
 
