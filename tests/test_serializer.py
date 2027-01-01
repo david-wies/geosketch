@@ -865,13 +865,25 @@ def test_load_value_that_is_not_a_finite_number_is_rejected(obj_id, key, value):
         ("pt_001", "alpha", -0.1),
         ("pt_001", "name", 3),
         ("pt_001", "color", 0),
+        ("pt_001", "color", "red"),
+        ("pt_001", "color", "#F00"),
+        ("pt_001", "color", "#FF0000\n"),
         ("ln_001", "line_color", []),
+        ("ln_001", "line_color", "red"),
+        ("ci_001", "fill_color", "none"),
         ("pt_001", "visibility", 1),
         ("pt_001", "visibility", "true"),
     ],
 )
 def test_load_invalid_top_level_value_is_rejected(obj_id, key, value):
     _assert_rejected(_with_value(obj_id, key, value), f"'{obj_id}'", key)
+
+
+@pytest.mark.parametrize("value", ["#abcdef", "#ABCDEF", "#09aF00"])
+def test_load_keeps_a_color_in_either_case(value):
+    loaded = load(_with_value("pt_001", "color", value)).objects["pt_001"]
+    assert isinstance(loaded, Point)
+    assert loaded.color == value
 
 
 @pytest.mark.parametrize(

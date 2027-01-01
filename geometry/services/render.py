@@ -304,7 +304,11 @@ def _stroke_style(obj: GeoObject, color: str) -> dict[str, Any]:
 
 
 def _surface_style(obj: Polygon | Circle | Ball | Cylinder | Solid) -> dict[str, Any]:
+    # A mitered corner, the default, may reach any distance beyond its vertex. The
+    # canvas must know how far a highlight reaches, and the highlight must cover
+    # the outline, so both have round corners.
     return {
+        "joinstyle": "round",
         "edgecolor": obj.line_color,
         "facecolor": obj.fill_color,
         "alpha": obj.alpha,

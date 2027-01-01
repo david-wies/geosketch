@@ -47,6 +47,7 @@ from geometry.models import (
     Tangent,
     Vector,
 )
+from geometry.models.common import is_hex_color
 from geometry.persistence.schema import (
     CURRENT_VERSION,
     ProjectFormatError,
@@ -154,6 +155,13 @@ def _decode_text(value: Any, where: str) -> str:
     return value
 
 
+def _decode_color(value: Any, where: str) -> str:
+    text = _decode_text(value, where)
+    if not is_hex_color(text):
+        raise ProjectFormatError(f"{where} must be a color such as '#FF0000'")
+    return text
+
+
 def _decode_flag(value: Any, where: str) -> bool:
     if not isinstance(value, bool):
         raise _wrong_type(where, "true or false", value)
@@ -216,6 +224,7 @@ class _Codec(NamedTuple):
 
 
 _TEXT = _Codec(_decode_text, _unchanged)
+_COLOR = _Codec(_decode_color, _unchanged)
 _FLAG = _Codec(_decode_flag, _encode_flag)
 _NUMBER = _Codec(_decode_number, _encode_number)
 _ID_LIST = _Codec(_decode_id_list, list)
@@ -292,8 +301,8 @@ def _point_ref(name: str) -> _Field:
     return _Field(name, _TEXT, refs=("point",))
 
 
-_POINT_COLORS = (_Field("color", _TEXT),)
-_SHAPE_COLORS = (_Field("line_color", _TEXT), _Field("fill_color", _TEXT))
+_POINT_COLORS = (_Field("color", _COLOR),)
+_SHAPE_COLORS = (_Field("line_color", _COLOR), _Field("fill_color", _COLOR))
 _DISPLAY_MODES = (
     _Field("direction_mode", _DIRECTION_MODE),
     _Field("direction_units", _DIRECTION_UNITS),

@@ -14,6 +14,7 @@
 
 import enum
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -56,6 +57,14 @@ def normalize_bearing(rad: float) -> float:
     reduced = rad % (2 * math.pi)
     # A tiny negative input rounds up to exactly 2π, which is outside the range.
     return 0.0 if reduced >= 2 * math.pi else reduced
+
+
+_HEX_COLOR = re.compile("#[0-9A-Fa-f]{6}")
+
+
+def is_hex_color(value: object) -> bool:
+    """Return whether ``value`` is a ``#RRGGBB`` string, the only color format allowed."""
+    return isinstance(value, str) and _HEX_COLOR.fullmatch(value) is not None
 
 
 @dataclass

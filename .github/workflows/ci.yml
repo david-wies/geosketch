@@ -145,4 +145,5 @@ jobs:
           /tmp/smoke/bin/pip install dist/*.whl
           cd /tmp  # so the checkout cannot stand in for the installed package
           /tmp/smoke/bin/python -c "import geometry.models, geometry.services.geometry; print('import OK')"
-          /tmp/smoke/bin/geosketch
+          # Without --version it opens a window, and the runner has no display.
+          /tmp/smoke/bin/geosketch --version

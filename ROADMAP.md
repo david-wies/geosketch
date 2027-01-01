@@ -1,13 +1,13 @@
 # GeoSketch Roadmap
 
-Snapshot: 2026-12-30, with #12, #17, #18, #19, #51, #73, #81, #108, #109 and #110 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
+Snapshot: 2026-12-31, with #12, #17, #18, #19, #20, #22, #51, #73, #81, #108, #109 and #110 done. Scope comes from `spec/MVP.md`; work items are GitHub issues. Sizes (S/M/L) are relative effort, not dates.
 
 ## Where the project stands
 
 - **Built and tested:** models (10 types), utils, the geometry, validation, dependency-graph and command services, the project coordinator and JSON persistence. All nine gate checks pass.
-- **2D drawing instructions** (`services/render.py`) are built and tested; nothing draws them yet.
-- **Not started:** `services/slice.py`, `canvas/` and `ui/`. The app only prints a placeholder.
-- **GitHub:** 49 open issues (8 epics, 41 work items), 27 closed.
+- **First window:** the app opens a three-column window with a 2D canvas tab. It cannot yet create objects or open a project.
+- **Not started:** `services/slice.py`, the 3D and Slice tabs, menus, toolbar, status bar, click capture, forms and dialogs.
+- **GitHub:** 47 open issues (8 epics, 39 work items), 29 closed.
 - **No release exists** yet.
 
 The engine is ahead of the product. The priority is therefore the shortest path to a window a user can work in, not more geometry.
@@ -72,13 +72,15 @@ M1 completes the scope of epics #1 and #3, and of #2 once #61 is tracked under M
 | -- | -- | -- | -- |
 | 1 | #110 Headless UI tests in CI | S | **Done.** CI and `check.sh` run the tests under `xvfb-run` |
 | 2 | #19 Render instructions | M | **Done** (2D builders). 3D is part of #62, slice of #63 |
-| 3 | #20 2D canvas | L | Riskiest item in M2: measure the 10 ms selection target early |
-| 4 | #22 Main window, plus a one-tab #64 | M | First runnable app |
+| 3 | #20 2D canvas | L | **Done.** Selection target: see below the table |
+| 4 | #22 Main window, plus a one-tab #64 | M | **Done.** #64 stays open for M5 |
 | 5 | #23 Menubar and shortcuts | M |  |
 | 6 | #24 Toolbar, #25 Status bar | S each | Can run in parallel |
 | 7 | #21 Click capture | M | Needed by click modes in M3 |
 
 Closes the 2D scope of epics #4 and #5.
+
+**Selection target (10 ms).** Measured under `xvfb-run` with `scripts/benchmark_selection.py`, which times the highlight until it is on screen. Only the area around the old and the new highlight is copied to the screen, so the cost depends on the size of that area and of the canvas. At the 95th percentile the target is met up to 1920x1030, and at 2560x1390 for points and small circles (about 5 ms). A highlight that spans a 2560x1390 canvas takes about 15 ms, which is accepted. `docs/geo-sketch-design.md` has the full table.
 
 ## M3: Object CRUD (release v0.2.0)
 
@@ -151,7 +153,7 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 | Risk | Early check |
 | -- | -- |
-| Selection is slower than 10 ms on large scenes | Benchmark #20 in M2, before M3 builds on it |
+| Selection is slower than 10 ms on large windows | Measured in #20 (see M2); accepted for highlights that span a very large canvas. Re-run the benchmark when the highlight path changes |
 | The schema changes after files exist | The loader checks the version and keeps unknown keys and object types |
 | Seven similar forms drift apart | Prove the base with Point and Line first |
 | Solid measures are harder than expected | Keep that work independent, so it blocks only its own panel section |
@@ -160,5 +162,6 @@ Decision 3 changes the UI spec, so update that spec if it is accepted.
 
 M2 is in progress.
 
-1. #20 2D canvas, with the 10 ms selection benchmark.
-2. #22 Main window, plus the one-tab part of #64.
+1. #23 Menubar and keyboard shortcuts.
+2. #24 Toolbar and #25 Status bar.
+3. #21 Click capture.

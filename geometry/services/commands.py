@@ -79,6 +79,7 @@ from numbers import Real
 from typing import Any, Protocol, runtime_checkable
 
 from geometry.models import GeoObject
+from geometry.models.common import is_hex_color
 from geometry.models.point import Point
 from geometry.models.polygon import Polygon
 from geometry.services import validation
@@ -347,8 +348,8 @@ REFERENCE_FIELDS = frozenset(
 )
 
 
-#: Editable fields whose value types the models do not check.
-_TEXT_FIELDS = frozenset({"name", "color", "line_color", "fill_color"})
+#: Editable fields whose values the models do not check.
+_COLOR_FIELDS = frozenset({"color", "line_color", "fill_color"})
 _NUMBER_FIELDS = frozenset(
     {
         "alpha",
@@ -364,17 +365,19 @@ _NUMBER_FIELDS = frozenset(
 
 
 def _require_field_types(changes: Mapping[str, Any], obj_id: str) -> None:
-    """Reject a new value whose type the models would accept but a file cannot hold.
+    """Reject a new value that the models would accept but a file cannot hold.
 
     Raises
     ------
     ValueError
-        If a name or color is not a string, ``visibility`` is not a ``bool``, or a
-        numeric field is not a real number.
+        If a name is not a string, a color is not ``#RRGGBB``, ``visibility`` is not
+        a ``bool``, or a numeric field is not a real number.
     """
     for key, value in changes.items():
-        if key in _TEXT_FIELDS:
+        if key == "name":
             valid, label = isinstance(value, str), "a string"
+        elif key in _COLOR_FIELDS:
+            valid, label = is_hex_color(value), "a color such as '#FF0000'"
         elif key in _NUMBER_FIELDS:
             valid, label = _is_real_number(value), "a real number"
         elif key == "visibility":
@@ -986,9 +989,9 @@ class ModifyObjectCommand:
     does not touch, so they must go through the create/delete or
     :class:`ModifyPolygonVerticesCommand` paths.
 
-    The constructor also makes the type checks that the models leave out: names and
-    colors must be strings, ``visibility`` must be a ``bool``, and numeric fields must
-    be real numbers, which are stored as ``float``. Any other value that the model
+    The constructor also makes the checks that the models leave out: names must be
+    strings, colors ``#RRGGBB`` strings, ``visibility`` a ``bool``, and numeric fields
+    real numbers, which are stored as ``float``. Any other value that the model
     rejects raises the model's own exception.
 
     Direction convention caveat

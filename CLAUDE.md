@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This document describes a moving target. The repo will grow source code, a package manifest, a test suite, and a git remote over time. **When you make a change that invalidates anything here, update this file in the same turn** — do not leave future Claude instances reading stale guidance. In particular, revise the sections below as soon as the relevant condition flips:
 
 - **Domain model** — when the spec in `spec/MVP.md` changes, reconcile the eight-point list here (especially ID prefixes, angle conventions, and the vector endpoint formula).
-- **UI architecture** (`geometry/ui/CLAUDE.md`) — once real widgets exist, replace the "when implementation begins" framing with pointers to the actual modules.
+- **UI architecture** (`geometry/ui/CLAUDE.md`) — keep its module pointers current, and mark what is not built yet.
 
 If you're unsure whether a change warrants a CLAUDE.md edit, err toward updating: a small stale line is worse than a small redundant one.
 
@@ -52,7 +52,7 @@ When adding a third-party dependency, verify it carries a license compatible wit
 
 ## Repository status
 
-The headless core is implemented: `models/`, `utils/`, `project.py`, `persistence/`, and in `services/` the `geometry`, `validation`, `commands`, `recompute`, `dep_graph` and `render` modules (`geometry` still lacks convex skull, and Solid measures for unequal layers and 3D hull Solids; `render` has the 2D builders only). Still empty stubs: `canvas/` and `ui/`. `services/slice.py` does not exist yet. The entry point is wired and runnable but only prints a placeholder (`geometry/__main__.py`).
+The headless core is implemented: `models/`, `utils/`, `project.py`, `persistence/`, and in `services/` the `geometry`, `validation`, `commands`, `recompute`, `dep_graph` and `render` modules (`geometry` still lacks convex skull, and Solid measures for unequal layers and 3D hull Solids; `render` has the 2D builders only). The first window exists: `canvas/canvas_view.py` and `canvas/viewport.py`, and `ui/main_window.py`, `ui/canvas_tabs.py` (2D tab only) and `ui/side_panel.py` (empty body). Still missing: `services/slice.py`, the 3D and Slice tabs, click capture, menubar, toolbar, status bar, cards, dialogs and the properties panel. The entry point (`geometry/__main__.py`) opens the main window; `--version` prints the version without one.
 
 The real entry point is `geometry/__main__.py` (declared in `pyproject.toml`). `main.py` at the repo root is a convenience shim for `python main.py` during development; keep all startup logic in `geometry/__main__.py`.
 
@@ -103,7 +103,7 @@ The gate has two independent stages, which are separate CI jobs that run in para
 8. `.venv/bin/pyright --pythonpath .venv/bin/python` — type check in `standard` mode. Pyright is the engine behind Pylance; both read `[tool.pyright]` in `pyproject.toml`. Do not exempt files or switch rules off there; suppress a deliberate error with a one-line `# pyright: ignore[<rule>]`.
 9. `.venv/bin/pytest --cov` — run tests and fail if coverage of `geometry/` drops below `fail_under` in `[tool.coverage.report]`. Plain `pytest` skips the coverage check. CI runs it under `xvfb-run -a`, a virtual X display, and `check.sh` does the same when `xvfb-run` is installed, using the real display otherwise. UI and canvas tests take the `tk_root` fixture from `tests/conftest.py`: without a display it skips the test, or fails it when `CI` is set. It also reports exceptions raised in Tk callbacks, which Tk only prints.
 
-A third CI job, `build-wheel`, builds the wheel, checks that it contains only `geometry/`, installs it and runs `geosketch`. It is deliberately not part of `check.sh`; it mirrors the build and smoke-test steps in `release.yml`, so change those two together.
+A third CI job, `build-wheel`, builds the wheel, checks that it contains only `geometry/`, installs it and runs `geosketch --version` (CI has no display). It is deliberately not part of `check.sh`; it mirrors the build and smoke-test steps in `release.yml`, so change those two together.
 
 `lint`, `test` and `build-wheel` are required checks in the branch protection of `main`, matched by job name. Renaming a job blocks every PR until the protection rule changes too, so ask the user before doing it.
 
