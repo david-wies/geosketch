@@ -2357,6 +2357,8 @@ def test_reference_fields_set_matches_expected():
     [
         ("pt_001", "name", None),
         ("pt_001", "color", 5),
+        ("pt_001", "color", "red"),
+        ("ln_001", "line_color", "#F00"),
         ("ln_001", "line_color", None),
         ("ci_001", "fill_color", 5),
         ("ci_001", "radius", True),

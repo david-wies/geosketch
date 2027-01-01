@@ -79,6 +79,13 @@ def fixture_project() -> Project:
     return project
 
 
+def project_of(*objects: GeoObject) -> Project:
+    """A project that holds ``objects``."""
+    project = Project(EventBus())
+    project.objects.update({obj.id: obj for obj in objects})
+    return project
+
+
 def context(project: Project) -> tuple[dict[str, GeoObject], DependencyGraph, EventBus]:
     """The first arguments of every command."""
     return project.objects, project.dep_graph, project.bus
@@ -256,11 +263,27 @@ class TestScene:
     ) -> None:
         view = make_view(project)
         assert artists(view)
+        before = screen(view)
         del project.objects["pt_002"]
         with pytest.raises(KeyError):
             view.show_new_project()
         assert view.is_stale
         assert not artists(view)
+        view.canvas.get_tk_widget().update()
+        assert not np.array_equal(screen(view), before)
+        assert_screen_is_current(view)
+
+    def test_a_redraw_that_fails_while_drawing_leaves_the_stale_mark(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        with monkeypatch.context() as patch:
+            patch.setattr(view.canvas, "draw", Mock(side_effect=OverflowError))
+            with pytest.raises(OverflowError):
+                view.full_redraw()
+        assert view.is_stale
+        view.redraw_if_stale()
+        assert not view.is_stale
 
 
 class TestSelection:
@@ -369,6 +392,22 @@ class TestSelection:
         view.full_redraw()
         assert np.array_equal(pixels(view), blitted)
 
+    def test_a_selection_just_after_a_zoom_keeps_the_picture_and_the_pending_redraw(
+        self, make_view: MakeView, project: Project, tk_root: tk.Tk
+    ) -> None:
+        view = make_view(project)
+        move_point(project, "pt_002", 123520.0, 4567950.0)
+        view.mark_stale()
+        view.zoom_in()
+        scene = artists(view)
+        view.blit_selection("ci_001")
+        assert view.is_stale
+        assert artists(view)[: len(view.ax.lines)] == scene[: len(view.ax.lines)]
+        assert_screen_is_current(view)
+        for _ in range(3):
+            tk_root.update()
+        assert not view.is_stale
+
     def test_a_selection_after_saving_at_another_dpi(
         self, make_view: MakeView, project: Project, tmp_path
     ) -> None:
@@ -383,7 +422,6 @@ class TestSelection:
 
 def _sharp_scene() -> Project:
     """Polygons with sharp corners and arrows in many directions."""
-    project = Project(EventBus())
     objects: list[GeoObject] = [pt("pt_hub", 500.0, 500.0)]
     for index, degrees in enumerate((6, 20, 28, 29, 30, 45, 60)):
         # The sharp corner points east, north, west or south.
@@ -410,8 +448,7 @@ def _sharp_scene() -> Project:
                 **direction,
             )
         )
-    project.objects.update({obj.id: obj for obj in objects})
-    return project
+    return project_of(*objects)
 
 
 class TestBlittedArea:
@@ -465,10 +502,7 @@ class TestBlittedArea:
     def test_distant_highlights_are_copied_separately(
         self, make_view: MakeView, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        project = Project(EventBus())
-        corners = [pt("pt_a", 0.0, 0.0), pt("pt_b", 580.0, 420.0)]
-        project.objects.update({obj.id: obj for obj in corners})
-        view = make_view(project)
+        view = make_view(project_of(pt("pt_a", 0.0, 0.0), pt("pt_b", 580.0, 420.0)))
         view.blit_selection("pt_a")
         blit = record_blits(view, monkeypatch)
         view.blit_selection("pt_b")
@@ -521,14 +555,13 @@ class TestBlittedArea:
         # The line runs from corner to corner of the axes, which are well over half of
         # the figure even in this small window.
         monkeypatch.setattr(canvas_view, "_MAX_AREA_FRACTION", 0.5)
-        diagonal = [
-            pt("pt_a", 0.0, 0.0),
-            pt("pt_b", 580.0, 420.0),
-            line_through("ln_001", "pt_a", "pt_b"),
-        ]
-        project = Project(EventBus())
-        project.objects.update({obj.id: obj for obj in diagonal})
-        view = make_view(project)
+        view = make_view(
+            project_of(
+                pt("pt_a", 0.0, 0.0),
+                pt("pt_b", 580.0, 420.0),
+                line_through("ln_001", "pt_a", "pt_b"),
+            )
+        )
         blit = record_blits(view, monkeypatch)
         for obj_id in ("ln_001", None):
             view.blit_selection(obj_id)
@@ -567,6 +600,19 @@ class TestStale:
         assert not np.array_equal(pixels(view), before)
         assert (button.cget("text"), str(button.cget("background"))) == look
         assert not pending_jobs(tk_root)
+
+    @pytest.mark.parametrize("sequence", ["<Return>", "<KP_Enter>"])
+    def test_refresh_works_from_the_keyboard(
+        self, make_view: MakeView, project: Project, tk_root: tk.Tk, sequence: str
+    ) -> None:
+        view = make_view(project)
+        tk_root.deiconify()
+        view.toolbar.refresh_button.focus_force()
+        tk_root.update()
+        view.mark_stale()
+        view.toolbar.refresh_button.event_generate(sequence)
+        tk_root.update()
+        assert not view.is_stale
 
     def test_the_button_pulses(
         self,
@@ -625,7 +671,12 @@ class TestFit:
         for _ in range(3):
             tk_root.update()
         widget = view.canvas.get_tk_widget()
-        assert widget.winfo_ismapped()
+        mouse(view, "motion_notify_event", 300, 250)
+        tk_root.update()
+        readout = next(child for child in widget.master.winfo_children() if _is_label(child))
+        for shown in (widget, view.toolbar.refresh_button, readout):
+            assert shown.winfo_ismapped()
+            assert shown.winfo_width() > 1
         assert view.fig.bbox.size == pytest.approx((widget.winfo_width(), widget.winfo_height()))
         fitted = limits(view)
         view.fit_to_scene()
@@ -694,14 +745,13 @@ class TestFit:
             assert limits(view) == pytest.approx(fitted)
         assert not view.is_stale
 
-    def test_a_new_project_that_cannot_be_drawn_is_marked_stale(
+    def test_an_empty_new_project_is_fitted_too(
         self, make_view: MakeView, project: Project
     ) -> None:
         view = make_view(project)
-        del project.objects["pt_002"]
-        with pytest.raises(KeyError):
-            view.show_new_project()
-        assert view.is_stale
+        project.new()
+        view.show_new_project()
+        assert limits(view) == pytest.approx(limits(make_view(Project(EventBus()))))
 
 
 class TestNavigation:
@@ -775,11 +825,41 @@ class TestNavigation:
         self, make_view: MakeView, project: Project
     ) -> None:
         view = make_view(project)
-        ray = next(line for line in view.ax.lines if _is_horizontal(line))
+        view.blit_selection("ry_001")
+        rays = [line for line in view.ax.lines if _is_horizontal(line)]
+        # The ray and its highlight.
+        assert len(rays) == 2
         view.toolbar.pan()
         drag(view, (600, 250), (100, 250))
-        assert ray in view.ax.lines
-        assert ends(ray)[1, 0] >= view.ax.get_xlim()[1]
+        for ray in rays:
+            assert ray in view.ax.lines
+            assert ends(ray)[1, 0] >= view.ax.get_xlim()[1]
+
+    def test_the_redraw_waits_until_the_view_is_still(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        monkeypatch.undo()
+        frame = view.toolbar.master
+        after = Mock(wraps=frame.after)
+        monkeypatch.setattr(frame, "after", after)
+        build = Mock(wraps=canvas_view.build_2d_instructions)
+        monkeypatch.setattr(canvas_view, "build_2d_instructions", build)
+        view.zoom_in()
+        view.canvas.get_tk_widget().update_idletasks()
+        assert [call.args[0] for call in after.call_args_list] == [150]
+        build.assert_not_called()
+
+    def test_a_zoom_shows_the_old_scene_at_once(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        monkeypatch.setattr(canvas_view, "_REDRAW_DELAY_MS", 60_000)
+        before = screen(view)
+        view.zoom_in()
+        view.canvas.get_tk_widget().update()
+        assert not np.array_equal(screen(view), before)
+        assert_screen_is_current(view)
 
     def test_a_ray_outside_the_view_comes_back(self, make_view: MakeView, project: Project) -> None:
         view = make_view(project)
@@ -815,6 +895,32 @@ class TestNavigation:
         resize(view, 700, 500)
         view.canvas.get_tk_widget().update()
         assert limits(view) == pytest.approx(start, rel=1e-15)
+
+    def test_panning_between_resizes_does_not_zoom_out(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        view = make_view(project)
+        start = np.ptp(limits(view)[:2])
+        view.toolbar.pan()
+        for size in [(400, 700), (700, 500)] * 4:
+            resize(view, *size)
+            drag(view, (200, 250), (205, 248))
+            mouse(view, "button_release_event", 205, 248, button=MouseButton.LEFT)
+            view.canvas.get_tk_widget().update()
+        assert np.ptp(limits(view)[:2]) == pytest.approx(start)
+
+    @pytest.mark.parametrize("sizes", [[(300, 700)], [(1200, 300), (300, 700)]])
+    def test_home_returns_to_the_view_and_not_to_its_old_shape(
+        self, make_view: MakeView, project: Project, sizes: list[tuple[int, int]]
+    ) -> None:
+        view = make_view(project)
+        view.zoom_in()
+        view.toolbar.home()
+        for size in sizes:
+            resize(view, *size)
+        returned = limits(view)
+        view.fit_to_scene()
+        assert returned == pytest.approx(limits(view), rel=1e-12)
 
     def test_a_resize_redraws_and_keeps_the_selection(
         self, make_view: MakeView, project: Project, tk_root: tk.Tk
@@ -861,9 +967,11 @@ class TestCursor:
         view = make_view(project, on_cursor_move=moves)
         draw = Mock(wraps=view.canvas.draw)
         view.canvas.draw = draw
-        mouse(view, "motion_notify_event", *view.ax.transData.transform((123460.5, 4567900.25)))
-        assert _labels(view)[-1] == "E 123460.50, N 4567900.25"
-        assert moves.call_args.args[0] == pytest.approx((123460.5, 4567900.25))
+        mouse(view, "motion_notify_event", 300, 250)
+        east, north = view.ax.transData.inverted().transform((300, 250))
+        assert 123400 < east < 123550 and 4567800 < north < 4568000
+        assert _labels(view)[-1] == f"E {east:.2f}, N {north:.2f}"
+        assert moves.call_args.args[0] == pytest.approx((east, north))
 
         mouse(view, "motion_notify_event", 1, 1)
         mouse(view, "motion_notify_event", 2, 1)
@@ -871,6 +979,36 @@ class TestCursor:
         assert [call.args[0] for call in moves.call_args_list].count(None) == 1
         view.canvas.get_tk_widget().update()
         draw.assert_not_called()
+
+    def test_the_position_follows_a_view_that_moves_under_the_pointer(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        moves = Mock()
+        view = make_view(project, on_cursor_move=moves)
+
+        def position() -> tuple[float, float]:
+            return moves.call_args.args[0]
+
+        mouse(view, "motion_notify_event", 300, 250)
+        for move in (view.zoom_in, view.fit_to_scene, view.toolbar.back):
+            before = position()
+            move()
+            assert position() != pytest.approx(before, rel=1e-12)
+            assert view.ax.transData.transform(position()) == pytest.approx((300, 250))
+
+        # A pan keeps the same place under the pointer.
+        grabbed = position()
+        view.toolbar.pan()
+        drag(view, (300, 250), (350, 300))
+        assert position() == pytest.approx(grabbed, rel=1e-12)
+        resize(view, 400, 400)
+        moves.assert_called_with(None)
+        assert _labels(view)[-1] == ""
+
+    def test_toolbar_messages_are_not_shown(self, make_view: MakeView, project: Project) -> None:
+        view = make_view(project)
+        mouse(view, "motion_notify_event", 300, 250)
+        assert view.toolbar.message.get() == ""
 
     def test_leaving_the_window_clears_the_position(
         self, make_view: MakeView, project: Project
@@ -948,6 +1086,10 @@ def _set_visibility(project: Project, obj_id: str, *, visible: bool) -> None:
 def _is_horizontal(line: Line2D) -> bool:
     rows = ends(line)
     return len(rows) == 2 and rows[0, 1] == pytest.approx(rows[1, 1], abs=0.01)
+
+
+def _is_label(widget: tk.Misc) -> bool:
+    return isinstance(widget, tk.Label)
 
 
 def _labels(view: CanvasView) -> list[str]:

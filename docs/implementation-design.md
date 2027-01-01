@@ -1483,7 +1483,8 @@ def load(raw: dict[str, Any]) -> ProjectData:
     5. For a known type, rebuild the model. An absent or null altitude or
        elevation becomes 0.0; an absent or null parent_ids means an ordinary
        point; an absent endpoint_id means null. Every other known key is
-       required, and a value of the wrong JSON type is rejected. A Tangent with circle_id and neither shape_id nor
+       required, and a value of the wrong JSON type or a color that is not
+       #RRGGBB is rejected. A Tangent with circle_id and neither shape_id nor
        shape_type is read as a tangent to that Circle.
     6. Check references: each referenced ID exists and has the right type, no
        known object refers to one of unknown type, and there is no cycle.
@@ -1634,6 +1635,8 @@ class CanvasView:
 
     @property
     def is_stale(self) -> bool: ...
+    @property
+    def min_width(self) -> int: ...  # shows every toolbar button
 
     def mark_stale(self) -> None:
         """Pulse the Refresh button. Does not redraw."""
@@ -1649,9 +1652,9 @@ class CanvasView:
 
     def blit_selection(self, obj_id: str | None) -> None:
         """Restore the saved pixels, draw the highlight, blit the area around
-        the old and the new highlight. Uses the objects
-        as they were at the last full redraw. If the saved pixels are out of
-        date (the view just changed), does a full redraw instead.
+        the old and the new highlight. Uses the objects as they were at the
+        last full redraw. If the saved pixels are out of date (the view just
+        changed), draws the same picture in the new view first.
         """
 
     def show_new_project(self) -> None:
@@ -1667,11 +1670,11 @@ class CanvasView:
         """
 ```
 
-The toolbar has Home, Back, Forward, Pan, Zoom, Save and Refresh. A cursor read-out sits in the lower left corner of the canvas.
+The toolbar has Home, Back, Forward, Pan, Zoom, Save and Refresh. A cursor read-out sits in the lower left corner of the canvas. It also changes when the view moves under a pointer that stands still.
 
 A pan, zoom or window resize moves the old scene at once. The full redraw follows when the view has been still for 150 ms, so a drag does not redraw at every step.
 
-The view stores the rectangle that was asked for (by a fit, pan or zoom) apart from the axis limits, which are that rectangle widened to the shape of the window. Resizing the window back and forth therefore returns to the same view.
+The view stores the rectangle that was asked for (by a fit, pan or zoom) apart from the axis limits, which are that rectangle widened to the shape of the window. Resizing the window back and forth therefore returns to the same view. The toolbar history holds these rectangles too, and a pan moves the rectangle without changing its size.
 
 #### `geometry/canvas/viewport.py`
 
@@ -1815,12 +1818,12 @@ class MainWindow:
     # left_panel: SidePanel, canvas_tabs: CanvasTabController, right_panel: SidePanel
 
     def close(self) -> None:
-        """Tear down the canvas tabs and destroy the window. Safe to call again."""
+        """Destroy the window, which tears down the canvas tabs. Safe to call again."""
 ```
 
-The columns sit in a `tk.PanedWindow`, not a `ttk.PanedWindow`, because only the classic widget has a minimum pane size. The left panel starts 280 px wide and the right 320 px. The canvas column has a minimum of 400 px and takes the extra width on resize. The window opens at 1280x800 and has a minimum size of 1012x600.
+The columns sit in a `tk.PanedWindow`, not a `ttk.PanedWindow`, because only the classic widget has a minimum pane size. The left panel starts 280 px wide and the right 320 px. The canvas column has a minimum of 400 px and takes the extra width on resize. The window opens at 1280x800 and has a minimum size of 1012x600. On a dense screen both minimum widths grow, so that every toolbar button fits.
 
-**Window icon**: `GeoSketch.png` from the repository root, shrunk by a whole factor to at most 128 px before `root.iconphoto()`, because the full-size image can exceed the X server's request limit. The wheel does not include the file yet; if it is absent, a warning is logged and the window has no icon of its own.
+**Window icon**: `GeoSketch.png` from the repository root, shrunk by a whole factor to at most 128 px before `root.iconphoto()`, because the full-size image can exceed the X server's request limit. The wheel does not include the file yet; if it is absent or damaged, a warning is logged and the window has no icon of its own.
 
 #### `geometry/ui/side_panel.py`
 
@@ -1841,7 +1844,7 @@ class SidePanel(ttk.Frame):
     def expand(self) -> None: ...
 ```
 
-A collapsed panel is 40 px wide (`COLLAPSED_WIDTH`). A sash drag leaves an expanded panel at least 200 px wide (`MIN_EXPANDED_WIDTH`). Dragging the sash of a collapsed panel outwards expands it.
+A collapsed panel is 40 px wide (`COLLAPSED_WIDTH`). A sash drag leaves an expanded panel at least 200 px wide (`MIN_EXPANDED_WIDTH`). Dragging the sash of a collapsed panel outwards expands it. Expanding restores the initial width or the one last set by a drag.
 
 **Keyboard shortcuts** at the root window level. Only `Ctrl++` (also `Ctrl+=` and keypad `+`), `Ctrl+-` and `Ctrl+0` (both also on the keypad) are wired so far:
 
@@ -1878,6 +1881,8 @@ class CanvasTabController(ttk.Notebook):
 
     @property
     def active_view(self) -> CanvasView: ...
+    @property
+    def min_width(self) -> int: ...  # of the view and the notebook border
 
     def teardown(self) -> None:
         """Unsubscribe from the bus and tear down the views. Safe to call again."""

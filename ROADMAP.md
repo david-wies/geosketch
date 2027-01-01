@@ -80,7 +80,7 @@ M1 completes the scope of epics #1 and #3, and of #2 once #61 is tracked under M
 
 Closes the 2D scope of epics #4 and #5.
 
-**Selection target (10 ms).** Measured under `xvfb-run` with `scripts/benchmark_selection.py`, which times the highlight until it is on screen. Only the area around the old and the new highlight is copied to the screen, so the cost depends on the size of that area. At the 95th percentile the target is met up to 1920x1030, and at 2560x1390 for points and small circles (about 5 ms). A highlight that spans a 2560x1390 canvas takes about 15 ms, which is accepted. `docs/geo-sketch-design.md` has the full table.
+**Selection target (10 ms).** Measured under `xvfb-run` with `scripts/benchmark_selection.py`, which times the highlight until it is on screen. Only the area around the old and the new highlight is copied to the screen, so the cost depends on the size of that area and of the canvas. At the 95th percentile the target is met up to 1920x1030, and at 2560x1390 for points and small circles (about 5 ms). A highlight that spans a 2560x1390 canvas takes about 15 ms, which is accepted. `docs/geo-sketch-design.md` has the full table.
 
 ## M3: Object CRUD (release v0.2.0)
 

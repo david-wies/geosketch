@@ -356,7 +356,7 @@ The full redraw path and the selection-highlight path are distinct. The 2D tab i
 
 **Full redraw** (trigger: view creation, Refresh button, pan/zoom, fit, project load, window resize, tab activation when stale):
 
-1. Build the `RenderInstruction` lists for the scene and the highlight, and their artists, from `services/render.py`. If this fails, the old picture and the stale mark stay.
+1. Build the `RenderInstruction` lists for the scene and the highlight, and their artists, from `services/render.py`. If this fails, the old picture and the stale mark stay. If a later step fails, the picture is marked stale.
 2. Remove the old artists but keep the view: `ax.clear()` would reset the limits and undo the pan or zoom that triggered the redraw. After a project load, on a fit, or if the previous picture was empty, fit the view to the scene, because UTM coordinates lie far outside the default limits.
 3. Add an artist for each scene instruction. Hidden objects have none; `alpha` and colors are in the style.
 4. Set the axes limits from the view and the window shape, and cut lines and rays off just outside the axes.
@@ -365,7 +365,7 @@ The full redraw path and the selection-highlight path are distinct. The 2D tab i
 7. Add the highlight artists, if any, to the axes, draw them and blit the area around them. Step 5 already put the rest of the figure on the screen. They stay on the axes, not `animated`, until the next selection change or full redraw.
 8. Clear the stale indicator.
 
-A pan, zoom or resize discards the background buffer and waits until the view has been still for 150 ms before the full redraw. Until then matplotlib shows the old scene at the new position. A selection change in that window does the full redraw at once.
+A pan, zoom or resize discards the background buffer and waits until the view has been still for 150 ms before the full redraw. Until then matplotlib shows the old scene at the new position. A selection change in that window does steps 4 to 7 at once with the old scene, and the full redraw still follows.
 
 **Selection-highlight update only** (trigger: selection changes):
 
@@ -378,7 +378,7 @@ The highlight artists must stay on the axes because TkAgg calls `draw_idle()` af
 
 Each box must hold every pixel of its highlight, or traces of it stay on the screen. It therefore allows for the stroke width and antialiasing. Mitered corners can reach any distance beyond a vertex, so the styles in `services/render.py` give polygon outlines round corners.
 
-The target is under 10 ms at the 95th percentile (p95). The cost depends on the size of the changed area, not on the number of objects. Milliseconds until the highlight is on the screen, for 2000 selection changes among 500 objects, measured under `xvfb-run` with `scripts/benchmark_selection.py` (timings vary between runs):
+The target is under 10 ms at the 95th percentile (p95). The cost depends on the size of the canvas and of the changed area, not on the number of objects. Milliseconds until the highlight is on the screen, for 2000 selection changes among 500 objects, measured under `xvfb-run` with `python -m scripts.benchmark_selection 500 --repeats 2000 --geometry SIZE`, where `SIZE` is `1200x900`, `1920x1080` and `2560x1440` (timings vary between runs):
 
 | Canvas | Selection change | Mean | Std. dev. | Median | p95 | Worst of 100 |
 | -- | -- | -- | -- | -- | -- | -- |

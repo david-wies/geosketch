@@ -71,6 +71,13 @@ class CanvasTabController(ttk.Notebook):  # pylint: disable=too-many-ancestors
         """The view of the selected tab."""
         return self._view_2d
 
+    @property
+    def min_width(self) -> int:
+        """The width in pixels that the widest view needs, with the notebook's border."""
+        self.update_idletasks()
+        border = self.winfo_reqwidth() - self.nametowidget(self.tabs()[0]).winfo_reqwidth()
+        return self._view_2d.min_width + border
+
     def teardown(self) -> None:
         """Unsubscribe from the bus and tear down the views. Safe to call again."""
         if self._torn_down:

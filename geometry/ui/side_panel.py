@@ -75,11 +75,20 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         self._title = ttk.Label(self, text=title)
         self._title.grid(row=0, column=title_column, sticky="w", padx=8)
 
+        # The normal padding grows with the screen density and would hide the chevron.
+        ttk.Style(self).configure("Chevron.TButton", padding=0)
         # ttk sizes buttons in characters; the box fixes the hit area in pixels.
         box = ttk.Frame(self, width=_BUTTON_SIZE, height=_BUTTON_SIZE)
         box.grid(row=0, column=button_column, padx=_PADDING, pady=_PADDING)
         box.pack_propagate(False)
-        self.button = ttk.Button(box, text=self._chevrons[0], command=self.toggle, takefocus=True)
+        self.button = ttk.Button(
+            box,
+            text=self._chevrons[0],
+            command=self.toggle,
+            style="Chevron.TButton",
+            width=1,
+            takefocus=True,
+        )
         self.button.pack(fill="both", expand=True)
         for sequence in ("<Return>", "<KP_Enter>"):
             self.button.bind(sequence, lambda _event: self.button.invoke())
@@ -88,9 +97,11 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         self.body.grid(row=1, column=0, columnspan=2, sticky="nsew")
 
         panes.add(self, width=width, minsize=MIN_EXPANDED_WIDTH, stretch="never")
-        # A fast drag uses the middle button, which Tk also binds on the sash.
-        for sequence in ("<ButtonRelease-1>", "<ButtonRelease-2>"):
-            panes.bind(sequence, self._on_sash_release, add="+")
+        self._pressed_width = width
+        # Tk also drags the sash with the middle button.
+        for button in (1, 2):
+            panes.bind(f"<ButtonPress-{button}>", self._on_sash_press, add="+")
+            panes.bind(f"<ButtonRelease-{button}>", self._on_sash_release, add="+")
 
     @property
     def collapsed(self) -> bool:
@@ -105,12 +116,9 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
             self.collapse()
 
     def collapse(self) -> None:
-        """Shrink the panel to its chevron, remembering the current width."""
+        """Shrink the panel to its chevron."""
         if self._collapsed:
             return
-        # Not yet laid out, the widget reports a width of 1.
-        if self.winfo_width() > COLLAPSED_WIDTH:
-            self._expanded_width = self.winfo_width()
         self._collapsed = True
         self._title.grid_remove()
         self.body.grid_remove()
@@ -118,20 +126,26 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         self._panes.paneconfigure(self, width=COLLAPSED_WIDTH, minsize=COLLAPSED_WIDTH)
 
     def expand(self) -> None:
-        """Restore the width the panel had before it was collapsed."""
+        """Restore the width that the panel started with or was last dragged to."""
         if self._collapsed:
             self._show(self._expanded_width)
 
     def _show(self, width: int) -> None:
+        self._expanded_width = width
         self._collapsed = False
         self._title.grid()
         self.body.grid()
         self.button.configure(text=self._chevrons[0])
         self._panes.paneconfigure(self, width=width, minsize=MIN_EXPANDED_WIDTH)
 
+    def _on_sash_press(self, _event: tk.Event[tk.Misc]) -> None:
+        self._pressed_width = self.winfo_width()
+
     def _on_sash_release(self, _event: tk.Event[tk.Misc]) -> None:
         # Tk applies the last step of a drag only when idle.
         self._panes.update_idletasks()
-        # A drag resizes the pane without updating its -width option.
-        if self._collapsed and self.winfo_width() > COLLAPSED_WIDTH:
-            self._show(max(self.winfo_width(), MIN_EXPANDED_WIDTH))
+        # A narrow window squeezes the panel too, so only a drag sets the width that
+        # is remembered. It does not update the -width option of the pane.
+        width = self.winfo_width()
+        if width != self._pressed_width:
+            self._show(max(width, MIN_EXPANDED_WIDTH))

@@ -50,11 +50,20 @@ def test_no_display_exits_with_one_line() -> None:
     assert lines[0].startswith("geosketch: cannot open a window:")
 
 
-def test_version_in_process(capsys: pytest.CaptureFixture[str]) -> None:
+def test_version_in_process(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("geometry.__main__._VERSION", "9.8.7")
     with pytest.raises(SystemExit) as exit_info:
         main(["--version"])
     assert exit_info.value.code == 0
-    assert capsys.readouterr().out.startswith("GeoSketch v")
+    assert capsys.readouterr().out == "GeoSketch v9.8.7\n"
+
+
+def test_usage_names_the_command(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert capsys.readouterr().out.startswith("usage: geosketch ")
 
 
 def test_tcl_error_becomes_exit_message(monkeypatch: pytest.MonkeyPatch) -> None:

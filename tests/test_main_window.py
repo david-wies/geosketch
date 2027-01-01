@@ -17,7 +17,7 @@
 import dataclasses
 import logging
 import tkinter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -72,10 +72,11 @@ def _resize(window: MainWindow, width: int) -> None:
     window.root.update()
 
 
-def _drag_sash(window: MainWindow, index: int, x: int) -> None:
+def _drag_sash(window: MainWindow, index: int, x: int, button: int = 1) -> None:
+    window.panes.event_generate(f"<ButtonPress-{button}>")
     window.panes.sash_place(index, x, 1)
     window.root.update()
-    window.panes.event_generate("<ButtonRelease-1>")
+    window.panes.event_generate(f"<ButtonRelease-{button}>")
     window.root.update()
 
 
@@ -105,6 +106,40 @@ def test_minimum_size_keeps_both_panels_and_the_canvas(window: MainWindow) -> No
     left, centre, right = _widths(window)
     assert (left, right) == (280, 320)
     assert centre >= 400
+
+
+@pytest.fixture(name="set_dpi")
+def fixture_set_dpi(tk_root: tkinter.Tk) -> Iterator[Callable[[int], None]]:
+    """Return a function that sets the screen density, which all Tk roots share."""
+    scaling = tk_root.tk.call("tk", "scaling")
+    yield lambda dpi: tk_root.tk.call("tk", "scaling", dpi / 72)
+    other_root = tkinter.Tk()
+    other_root.tk.call("tk", "scaling", scaling)
+    other_root.destroy()
+
+
+@pytest.mark.parametrize("dpi", [96, 144, 192])
+def test_every_control_fits_in_the_smallest_window(
+    tk_root: tkinter.Tk, set_dpi: Callable[[int], None], dpi: int
+) -> None:
+    set_dpi(dpi)
+    window = MainWindow(tk_root)
+    tk_root.geometry("100x100")
+    tk_root.deiconify()
+    tk_root.update()
+    toolbar = window.canvas_tabs.active_view.toolbar
+    toolbar.show_stale()
+    tk_root.update()
+    kinds = (tkinter.Button, tkinter.Checkbutton)
+    buttons = [child for child in toolbar.pack_slaves() if isinstance(child, kinds)]
+    assert len(buttons) == 7
+    for button in buttons:
+        assert button.winfo_ismapped()
+        assert button.winfo_width() >= max(32, button.winfo_reqwidth())
+        assert button.winfo_height() >= max(32, button.winfo_reqheight())
+    for panel in (window.left_panel, window.right_panel):
+        assert panel.button.winfo_reqwidth() <= panel.button.winfo_width()
+    window.close()
 
 
 def test_window_cannot_be_smaller_than_its_minimum(window: MainWindow) -> None:
@@ -139,6 +174,10 @@ def test_collapse_and_expand_restores_width(window: MainWindow, name: str) -> No
 
 def test_chevrons_mirror_and_flip(window: MainWindow) -> None:
     left, right = window.left_panel, window.right_panel
+    # Each sits on the side of the panel that faces the canvas.
+    for panel, is_right_half in ((left, True), (right, False)):
+        place = panel.button.winfo_rootx() - panel.winfo_rootx()
+        assert (place > panel.winfo_width() / 2) is is_right_half
     assert (left.button.cget("text"), right.button.cget("text")) == ("‹", "›")
     left.collapse()
     right.collapse()
@@ -171,10 +210,36 @@ def test_sash_drag_respects_minimum_panel_width(window: MainWindow) -> None:
     assert not window.left_panel.collapsed
 
 
-def test_dragging_a_collapsed_panel_expands_it(window: MainWindow) -> None:
+def test_expand_restores_the_chosen_width_after_a_squeeze(window: MainWindow) -> None:
+    _resize(window, 1600)
+    _drag_sash(window, 0, 600)
+    chosen = _widths(window)[0]
+    _resize(window, window.root.minsize()[0])
+    assert _widths(window)[0] < chosen
+    # A click on the sash, or a drag of the other one, chooses nothing.
+    window.panes.event_generate("<ButtonPress-1>")
+    window.panes.event_generate("<ButtonRelease-1>")
     window.left_panel.collapse()
     window.root.update()
-    _drag_sash(window, 0, 360)
+    _resize(window, 1600)
+    window.left_panel.expand()
+    assert _widths(window)[0] == chosen
+
+
+def test_collapse_before_the_first_layout_keeps_the_initial_width(tk_root: tkinter.Tk) -> None:
+    window = MainWindow(tk_root)
+    window.left_panel.collapse()
+    window.left_panel.expand()
+    tk_root.deiconify()
+    assert _widths(window)[0] == 280
+    window.close()
+
+
+@pytest.mark.parametrize("button", [1, 2])
+def test_dragging_a_collapsed_panel_expands_it(window: MainWindow, button: int) -> None:
+    window.left_panel.collapse()
+    window.root.update()
+    _drag_sash(window, 0, 360, button)
     assert not window.left_panel.collapsed
     assert window.left_panel.body.winfo_ismapped()
     assert window.left_panel.button.cget("text") == "‹"
@@ -184,6 +249,7 @@ def test_dragging_a_collapsed_panel_expands_it(window: MainWindow) -> None:
 def test_release_before_tk_applied_the_drag(window: MainWindow) -> None:
     window.left_panel.collapse()
     window.root.update()
+    window.panes.event_generate("<ButtonPress-1>")
     window.panes.sash_place(0, 360, 1)
     window.panes.event_generate("<ButtonRelease-1>")
     assert not window.left_panel.collapsed
@@ -201,6 +267,7 @@ def test_short_drag_of_a_collapsed_panel_snaps_to_minimum(window: MainWindow) ->
 def test_click_on_the_sash_of_a_collapsed_panel_keeps_it_collapsed(window: MainWindow) -> None:
     window.left_panel.collapse()
     window.root.update()
+    window.panes.event_generate("<ButtonPress-1>")
     window.panes.event_generate("<ButtonRelease-1>")
     assert window.left_panel.collapsed
 
@@ -297,29 +364,20 @@ def test_resize_redraws_a_stale_canvas(window: MainWindow, monkeypatch: pytest.M
     assert not view.is_stale
 
 
-def test_close_unsubscribes_and_destroys(
-    window: MainWindow, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_close_unsubscribes_and_destroys(window: MainWindow) -> None:
     assert len(_view_subscriptions(window)) == 3
     view = window.canvas_tabs.active_view
-    teardown = mock.Mock(wraps=view.teardown)
-    monkeypatch.setattr(view, "teardown", teardown)
     window.close()
     window.close()
-    # The view's own <Destroy> binding calls it a second time.
-    teardown.assert_called_with()
     assert view.canvas.is_closed
-    assert isinstance(window.bus, RecordingBus)
-    assert not [h for _, h in window.bus.live if getattr(h, "__self__", None) is view]
+    assert not _view_subscriptions(window)
     with pytest.raises(tkinter.TclError):
         window.root.winfo_exists()
 
 
 def test_destroying_the_root_directly_unsubscribes(window: MainWindow) -> None:
-    view = window.canvas_tabs.active_view
     window.root.destroy()
-    assert isinstance(window.bus, RecordingBus)
-    assert not [h for _, h in window.bus.live if getattr(h, "__self__", None) is view]
+    assert not _view_subscriptions(window)
     window.close()
 
 
@@ -337,6 +395,21 @@ def test_icon_is_shrunk(tk_root: tkinter.Tk, monkeypatch: pytest.MonkeyPatch) ->
     default, icon = spy.call_args.args
     assert default is True
     assert 64 <= max(icon.width(), icon.height()) <= 128
+    window.close()
+
+
+def test_damaged_icon_only_warns(
+    tk_root: tkinter.Tk,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    icon = tmp_path / "damaged.png"
+    icon.write_bytes(b"not an image")
+    monkeypatch.setattr("geometry.ui.main_window._ICON_PATH", icon)
+    with caplog.at_level(logging.WARNING):
+        window = MainWindow(tk_root)
+    assert "damaged.png" in caplog.text
     window.close()
 
 

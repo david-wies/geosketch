@@ -18,12 +18,13 @@ Opens a real window with N objects (one Circle and one Line for every two Points
 and selects them in random order. Two times are measured for each N: ``blit`` is
 ``CanvasView.blit_selection`` alone, and ``screen`` adds Tk's own update and a round
 trip to the display server, after which the new picture is on the screen. The mean,
-standard deviation, median, 95th percentile and worst time are printed, in
+standard deviation, median, 95th percentile, worst and longest time are printed, in
 milliseconds. The target is a 95th percentile of ``screen`` below 10 ms.
 
 ``worst`` is the typical worst of about 100 changes: the changes are split into
 groups of that size, and the median of the groups' worst times is printed. A rare
-interruption by another program therefore does not count.
+interruption by another program therefore does not count. It does count for ``max``,
+the longest time of all.
 
 Both are given for all selection changes and for two parts of them. A Line crosses
 the whole canvas, and removing its highlight takes as long as drawing it, so
@@ -144,7 +145,7 @@ def report(label: str, times: np.ndarray) -> None:
         print(
             f"      {name:<7} mean {column.mean():6.2f}   std {column.std():5.2f}   "
             f"median {median:6.2f}   p95 {p95:6.2f}   "
-            f"worst {typical_worst(column):6.2f}   {verdict}"
+            f"worst {typical_worst(column):6.2f}   max {column.max():6.2f}   {verdict}"
         )
 
 

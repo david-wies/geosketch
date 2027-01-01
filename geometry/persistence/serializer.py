@@ -21,7 +21,6 @@ work from it. This module handles dicts only and never touches a file.
 """
 
 import math
-import re
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -48,6 +47,7 @@ from geometry.models import (
     Tangent,
     Vector,
 )
+from geometry.models.common import is_hex_color
 from geometry.persistence.schema import (
     CURRENT_VERSION,
     ProjectFormatError,
@@ -144,9 +144,6 @@ class ProjectData:
 # ---------------------------------------------------------------------------
 
 
-_HEX_COLOR = re.compile("#[0-9A-Fa-f]{6}")
-
-
 def _wrong_type(where: str, expected: str, value: Any) -> ProjectFormatError:
     """Build the error for a value of the wrong JSON type."""
     return ProjectFormatError(f"{where} must be {expected}; got {type(value).__name__}")
@@ -160,7 +157,7 @@ def _decode_text(value: Any, where: str) -> str:
 
 def _decode_color(value: Any, where: str) -> str:
     text = _decode_text(value, where)
-    if _HEX_COLOR.fullmatch(text) is None:
+    if not is_hex_color(text):
         raise ProjectFormatError(f"{where} must be a color such as '#FF0000'")
     return text
 

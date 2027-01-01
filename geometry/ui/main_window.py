@@ -37,18 +37,22 @@ _SASH_WIDTH = 6
 
 
 def _load_icon(root: tk.Tk) -> tk.PhotoImage | None:
-    """Set the window icon and return it, or None if the image file is absent.
+    """Set the window icon and return it, or None if the image cannot be loaded.
 
     The caller must keep the returned image referenced.
     """
     if not _ICON_PATH.is_file():
         _LOGGER.warning("Window icon not found: %s", _ICON_PATH)
         return None
-    image = tk.PhotoImage(master=root, file=_ICON_PATH)
-    # The full-size image can exceed the X server's request limit.
-    factor = math.ceil(max(image.width(), image.height()) / _ICON_SIZE)
-    icon = image.subsample(factor)
-    root.iconphoto(True, icon)
+    try:
+        image = tk.PhotoImage(master=root, file=_ICON_PATH)
+        # The full-size image can exceed the X server's request limit.
+        factor = math.ceil(max(image.width(), image.height()) / _ICON_SIZE)
+        icon = image.subsample(factor)
+        root.iconphoto(True, icon)
+    except tk.TclError as error:
+        _LOGGER.warning("Cannot load the window icon %s: %s", _ICON_PATH, error)
+        return None
     return icon
 
 
@@ -84,8 +88,6 @@ class MainWindow:  # pylint: disable=too-few-public-methods
 
         root.title("GeoSketch")
         root.geometry("1280x800")
-        # Wide enough for both panels at their initial width plus the canvas.
-        root.minsize(_LEFT_WIDTH + _CANVAS_MIN_WIDTH + _RIGHT_WIDTH + 2 * _SASH_WIDTH, 600)
         self._icon = _load_icon(root)
 
         # ttk.PanedWindow has no minimum pane size, hence the classic widget.
@@ -93,8 +95,12 @@ class MainWindow:  # pylint: disable=too-few-public-methods
         self.panes.pack(fill="both", expand=True)
         self.left_panel = SidePanel(self.panes, "Tools", "left", _LEFT_WIDTH)
         self.canvas_tabs = CanvasTabController(self.panes, self.project, self.bus)
-        self.panes.add(self.canvas_tabs, minsize=_CANVAS_MIN_WIDTH, stretch="always")
+        # The toolbar above the canvas grows with the screen density.
+        canvas_width = max(_CANVAS_MIN_WIDTH, self.canvas_tabs.min_width)
+        self.panes.add(self.canvas_tabs, minsize=canvas_width, stretch="always")
         self.right_panel = SidePanel(self.panes, "Properties", "right", _RIGHT_WIDTH)
+        # Wide enough for both panels at their initial width plus the canvas.
+        root.minsize(_LEFT_WIDTH + canvas_width + _RIGHT_WIDTH + 2 * _SASH_WIDTH, 600)
 
         for sequences, handler in (
             (("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"), self._zoom_in),
@@ -108,11 +114,9 @@ class MainWindow:  # pylint: disable=too-few-public-methods
         root.protocol("WM_DELETE_WINDOW", self.close)
 
     def close(self) -> None:
-        """Tear down the canvas tabs and destroy the window. Safe to call again."""
-        if self._closed:
-            return
-        self.canvas_tabs.teardown()
-        self.root.destroy()
+        """Destroy the window, which tears down the canvas tabs. Safe to call again."""
+        if not self._closed:
+            self.root.destroy()
 
     def _on_destroy(self, _event: tk.Event[tk.Misc]) -> None:
         self._closed = True
