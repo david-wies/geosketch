@@ -29,6 +29,7 @@ from geometry.models import Point
 from geometry.services.commands import CreateObjectCommand
 from geometry.ui.main_window import MainWindow
 from geometry.ui.side_panel import COLLAPSED_WIDTH, MIN_EXPANDED_WIDTH, SidePanel
+from geometry.ui.status_bar import StatusBar
 from geometry.utils.events import EventBus, EventHandler
 from tests.project_files import sample_document
 
@@ -178,6 +179,13 @@ def test_ttk_controls_have_a_solid_focus_outline(window: MainWindow) -> None:
         assert style.lookup(name, "focusthickness") == 2
         assert style.lookup(name, "focuscolor") == "black"
         assert style.lookup(name, "focussolid")
+
+
+def test_minimum_size_leaves_room_for_the_status_bar(tk_root: tkinter.Tk) -> None:
+    with mock.patch.object(StatusBar, "winfo_reqwidth", return_value=1400):
+        window = MainWindow(tk_root)
+    assert tk_root.minsize()[0] == 1400
+    window.close()
 
 
 def test_window_cannot_be_smaller_than_its_minimum(window: MainWindow) -> None:

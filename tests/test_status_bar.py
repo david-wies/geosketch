@@ -15,6 +15,7 @@
 """Tests of the status bar."""
 
 import tkinter
+import tkinter.font as tkfont
 from tkinter import ttk
 from unittest import mock
 
@@ -152,9 +153,13 @@ def test_title_whitespace_is_collapsed(tk_root: tkinter.Tk) -> None:
     assert status.title_tooltip.text == ""
 
 
-@pytest.mark.parametrize("width", [1012, 500])
-def test_long_title_is_cut_off(tk_root: tkinter.Tk, width: int) -> None:
-    status, project, _on_refresh = _build(tk_root, width)
+@pytest.mark.parametrize("font_size", [9, 14])
+def test_long_title_is_cut_off(tk_root: tkinter.Tk, font_size: int) -> None:
+    tkfont.nametofont("TkDefaultFont", root=tk_root).configure(size=font_size)
+    status, project, _on_refresh = _build(tk_root)
+    # The narrowest the main window lets it get.
+    tk_root.geometry(f"{status.winfo_reqwidth()}x200")
+    tk_root.update()
     before = _layout(status), status.winfo_reqwidth()
     project.metadata.title = "Very long project title " * 40
     project.is_dirty = True

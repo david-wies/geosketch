@@ -146,8 +146,10 @@ class MainWindow:  # pylint: disable=too-few-public-methods
         canvas_width = max(_CANVAS_MIN_WIDTH, self.canvas_tabs.min_width)
         self.panes.add(self.canvas_tabs, minsize=canvas_width, stretch="always")
         self.right_panel = SidePanel(self.panes, "Properties", "right", _RIGHT_WIDTH)
-        # Wide enough for both panels at their initial width plus the canvas.
-        root.minsize(_LEFT_WIDTH + canvas_width + _RIGHT_WIDTH + 2 * _SASH_WIDTH, 600)
+        # Wide enough for both panels at their initial width plus the canvas, and for the
+        # status bar, which would drop the unsaved-changes dot first.
+        columns_width = _LEFT_WIDTH + canvas_width + _RIGHT_WIDTH + 2 * _SASH_WIDTH
+        root.minsize(max(columns_width, self.status_bar.winfo_reqwidth()), 600)
 
         self.menubar = Menubar(root, self.bus, self.actions, self.left_panel, self.right_panel)
         bind_shortcuts(root, self.actions)
