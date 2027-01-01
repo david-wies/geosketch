@@ -17,6 +17,7 @@
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
+from typing import Literal
 
 from geometry.canvas.canvas_view import CanvasView
 from geometry.project import Project
@@ -39,6 +40,10 @@ class CanvasTabController(ttk.Notebook):  # pylint: disable=too-many-ancestors
         Bus on which the project announces its changes.
     on_cursor_move : Callable[[tuple[float, float] | None], None], optional
         Passed to the 2D view; see :class:`~geometry.canvas.canvas_view.CanvasView`.
+    on_stale_change : Callable[[bool], None], optional
+        Passed to the 2D view, as ``on_cursor_move``.
+    on_tool_change : Callable[[Literal["pan", "zoom"] | None], None], optional
+        Passed to the 2D view, as ``on_cursor_move``.
     """
 
     def __init__(
@@ -47,13 +52,22 @@ class CanvasTabController(ttk.Notebook):  # pylint: disable=too-many-ancestors
         project: Project,
         bus: EventBus,
         on_cursor_move: Callable[[tuple[float, float] | None], None] | None = None,
+        *,
+        on_stale_change: Callable[[bool], None] | None = None,
+        on_tool_change: Callable[[Literal["pan", "zoom"] | None], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._bus = bus
         self._torn_down = False
 
         frame = ttk.Frame(self)
-        self._view_2d = CanvasView(frame, project, on_cursor_move=on_cursor_move)
+        self._view_2d = CanvasView(
+            frame,
+            project,
+            on_cursor_move=on_cursor_move,
+            on_stale_change=on_stale_change,
+            on_tool_change=on_tool_change,
+        )
         self.add(frame, text="2D")
 
         self._subscriptions = (

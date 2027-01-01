@@ -1149,6 +1149,272 @@ class TestCursor:
         mouse(view, "motion_notify_event", 1, 1)
 
 
+class TestStaleCallback:
+    def test_marking_reports_true_once(self, make_view: MakeView, project: Project) -> None:
+        changes = Mock()
+        view = make_view(project, on_stale_change=changes)
+        changes.assert_not_called()
+        view.mark_stale()
+        view.mark_stale()
+        changes.assert_called_once_with(True)
+
+    def test_the_callback_sees_the_reported_state(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        seen: list[tuple[bool, bool]] = []
+        view = make_view(project, on_stale_change=lambda stale: seen.append((stale, view.is_stale)))
+        view.mark_stale()
+        view.full_redraw()
+        assert seen == [(True, True), (False, False)]
+
+    @pytest.mark.parametrize(
+        "action", ["full_redraw", "redraw_if_stale", "fit_to_scene", "show_new_project"]
+    )
+    def test_redrawing_a_fresh_view_reports_nothing(
+        self, make_view: MakeView, project: Project, action: str
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_stale_change=changes)
+        getattr(view, action)()
+        changes.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "action", ["full_redraw", "redraw_if_stale", "fit_to_scene", "show_new_project"]
+    )
+    def test_redrawing_a_stale_view_reports_false_once(
+        self, make_view: MakeView, project: Project, action: str
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_stale_change=changes)
+        view.mark_stale()
+        changes.reset_mock()
+        getattr(view, action)()
+        changes.assert_called_once_with(False)
+
+    @pytest.mark.parametrize("action", ["full_redraw", "fit_to_scene", "show_new_project"])
+    def test_an_object_that_cannot_be_drawn_reports_true(
+        self, make_view: MakeView, project: Project, action: str
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_stale_change=changes)
+        del project.objects["pt_002"]
+        for _ in range(2):
+            with pytest.raises(KeyError):
+                getattr(view, action)()
+        assert view.is_stale
+        changes.assert_called_once_with(True)
+
+    def test_a_failed_drawing_reports_true(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_stale_change=changes)
+        with monkeypatch.context() as patch:
+            patch.setattr(view.canvas, "draw", Mock(side_effect=OverflowError))
+            with pytest.raises(OverflowError):
+                view.full_redraw()
+        changes.assert_called_once_with(True)
+        view.redraw_if_stale()
+        assert changes.call_args_list == [((True,),), ((False,),)]
+
+    def test_a_delayed_redraw_that_fails_reports_true(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_stale_change=changes)
+        monkeypatch.setattr(view.canvas, "draw", Mock(side_effect=OverflowError))
+        with pytest.raises(OverflowError):
+            view._finish_redraw()  # pylint: disable=protected-access
+        changes.assert_called_once_with(True)
+
+    def test_a_callback_that_fails_is_not_repeated(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        changes = Mock(side_effect=RuntimeError)
+        view = make_view(project, on_stale_change=changes)
+        with pytest.raises(RuntimeError):
+            view.mark_stale()
+        view.mark_stale()
+        changes.assert_called_once_with(True)
+
+    def test_nothing_is_reported_after_teardown(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_stale_change=changes)
+        view.mark_stale()
+        changes.reset_mock()
+        view.teardown()
+        view.mark_stale()
+        view.full_redraw()
+        view.show_new_project()
+        changes.assert_not_called()
+
+
+class TestTools:
+    def test_the_methods_toggle_the_tools_and_their_buttons(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_tool_change=changes)
+        assert view.active_tool is None
+        for toggle, tool, checked in [
+            (view.toggle_pan, "pan", (1, 0)),
+            (view.toggle_zoom_tool, "zoom", (0, 1)),
+            (view.toggle_zoom_tool, None, (0, 0)),
+            (view.toggle_zoom_tool, "zoom", (0, 1)),
+            (view.toggle_pan, "pan", (1, 0)),
+            (view.toggle_pan, None, (0, 0)),
+        ]:
+            changes.reset_mock()
+            toggle()
+            assert view.active_tool == tool
+            changes.assert_called_once_with(tool)
+            assert (_checked(view, "Pan"), _checked(view, "Zoom")) == checked
+
+    def test_the_buttons_report_the_tool(self, make_view: MakeView, project: Project) -> None:
+        changes = Mock()
+        view = make_view(project, on_tool_change=changes)
+        for name, tool in [("Pan", "pan"), ("Zoom", "zoom"), ("Zoom", None)]:
+            changes.reset_mock()
+            _button(view, name).invoke()
+            assert view.active_tool == tool
+            changes.assert_called_once_with(tool)
+            assert _checked(view, name) == (tool is not None)
+
+    def test_a_tool_that_is_unavailable_reports_nothing(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_tool_change=changes)
+        view.canvas.widgetlock(object())
+        view.toggle_pan()
+        view.toggle_zoom_tool()
+        assert view.active_tool is None
+        changes.assert_not_called()
+
+    def test_nothing_happens_after_teardown(self, make_view: MakeView, project: Project) -> None:
+        changes = Mock()
+        view = make_view(project, on_tool_change=changes)
+        view.teardown()
+        view.toggle_pan()
+        view.toggle_zoom_tool()
+        assert view.active_tool is None
+        _button(view, "Pan").invoke()
+        changes.assert_not_called()
+
+
+class TestGrid:
+    def test_hiding_and_showing_repaints_at_once(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        view = make_view(project)
+        assert view.grid_visible
+        shown = pixels(view)
+        view.set_grid_visible(False)
+        assert not view.grid_visible
+        assert not any(line.get_visible() for line in view.ax.get_xgridlines())
+        assert not any(line.get_visible() for line in view.ax.get_ygridlines())
+        assert not np.array_equal(pixels(view), shown)
+        assert_screen_is_current(view)
+        hidden = pixels(view)
+        view.full_redraw()
+        assert np.array_equal(pixels(view), hidden)
+        view.set_grid_visible(True)
+        assert view.grid_visible
+        assert np.array_equal(pixels(view), shown)
+        assert_screen_is_current(view)
+
+    def test_the_same_value_does_nothing(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        draw = Mock(wraps=view.canvas.draw)
+        monkeypatch.setattr(view.canvas, "draw", draw)
+        view.set_grid_visible(True)
+        draw.assert_not_called()
+        view.set_grid_visible(False)
+        view.set_grid_visible(False)
+        draw.assert_called_once()
+
+    @pytest.mark.parametrize("visible", [False, True])
+    def test_blitting_afterwards_keeps_the_new_grid(
+        self, make_view: MakeView, project: Project, visible: bool
+    ) -> None:
+        view = make_view(project)
+        view.set_grid_visible(False)
+        view.set_grid_visible(visible)
+        scene = pixels(view)
+        view.blit_selection("ci_001")
+        highlighted = pixels(view)
+        view.set_grid_visible(not visible)
+        view.set_grid_visible(visible)
+        assert np.array_equal(pixels(view), highlighted)
+        view.blit_selection(None)
+        assert np.array_equal(pixels(view), scene)
+        assert_screen_is_current(view)
+
+    def test_the_highlight_stays_and_can_be_removed(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        view = make_view(project)
+        view.set_grid_visible(False)
+        scene = pixels(view)
+        view.blit_selection("ry_001")
+        highlighted = pixels(view)
+        view.set_grid_visible(True)
+        project.select("ln_001")
+        view.set_grid_visible(False)
+        assert np.array_equal(pixels(view), highlighted)
+        view.blit_selection(None)
+        assert np.array_equal(pixels(view), scene)
+        assert_screen_is_current(view)
+
+    def test_project_changes_and_the_stale_mark_are_left_alone(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        changes = Mock()
+        view = make_view(project, on_stale_change=changes)
+        view.set_grid_visible(False)
+        expected = pixels(view)
+        view.set_grid_visible(True)
+        move_point(project, "pt_002", 123520.0, 4567950.0)
+        view.set_grid_visible(False)
+        assert not view.is_stale
+        assert np.array_equal(pixels(view), expected)
+        changes.assert_not_called()
+        view.mark_stale()
+        changes.reset_mock()
+        view.set_grid_visible(True)
+        view.set_grid_visible(False)
+        assert view.is_stale
+        assert np.array_equal(pixels(view), expected)
+        changes.assert_not_called()
+
+    def test_the_view_and_the_pending_redraw_are_kept(
+        self, make_view: MakeView, project: Project, tk_root: tk.Tk, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        monkeypatch.setattr(canvas_view, "_REDRAW_DELAY_MS", 60_000)
+        view.zoom_in()
+        zoomed, jobs = limits(view), pending_jobs(tk_root)
+        view.set_grid_visible(False)
+        assert limits(view) == zoomed
+        assert set(jobs) <= set(pending_jobs(tk_root))
+        assert_screen_is_current(view)
+        hidden = pixels(view)
+        view.full_redraw()
+        assert np.array_equal(pixels(view), hidden)
+
+    def test_nothing_happens_after_teardown(self, make_view: MakeView, project: Project) -> None:
+        view = make_view(project)
+        view.teardown()
+        before = pixels(view)
+        view.set_grid_visible(False)
+        assert view.grid_visible
+        assert np.array_equal(pixels(view), before)
+
+
 class TestTeardown:
     def _busy_view(self, make_view: MakeView, project: Project) -> CanvasView:
         """A view with a pulse, a delayed redraw and an idle draw pending."""
@@ -1199,6 +1465,19 @@ class TestTeardown:
             assert not pending_jobs(tk_root)
             tk_root.update()
         view.teardown()
+
+
+def _button(view: CanvasView, name: str) -> tk.Button | tk.Checkbutton:
+    """The toolbar button labelled ``name``."""
+    return next(
+        child
+        for child in view.toolbar.pack_slaves()
+        if isinstance(child, tk.Button | tk.Checkbutton) and child.cget("text") == name
+    )
+
+
+def _checked(view: CanvasView, name: str) -> int:
+    return int(view.toolbar.getvar(str(_button(view, name).cget("variable"))))
 
 
 def _set_visibility(project: Project, obj_id: str, *, visible: bool) -> None:
