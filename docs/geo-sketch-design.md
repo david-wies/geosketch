@@ -380,17 +380,19 @@ Each box must hold every pixel of its highlight, or traces of it stay on the scr
 
 The target is under 10 ms at the 95th percentile (p95). The cost depends on the size of the changed area, not on the number of objects. Milliseconds until the highlight is on the screen, for 2000 selection changes among 500 objects, measured under `xvfb-run` with `scripts/benchmark_selection.py` (timings vary between runs):
 
-| Canvas | Selection change | Mean | Std. dev. | Median | p95 | Worst |
+| Canvas | Selection change | Mean | Std. dev. | Median | p95 | Worst of 100 |
 | -- | -- | -- | -- | -- | -- | -- |
-| 1200x850 | points and circles | 1.6 | 0.3 | 1.6 | 2.2 | 4.0 |
-| 1200x850 | from or to a line | 3.3 | 0.9 | 3.4 | 4.7 | 6.1 |
-| 1200x850 | all | 2.4 | 1.1 | 2.0 | 4.5 | 6.1 |
-| 1920x1030 | points and circles | 2.6 | 0.4 | 2.5 | 3.3 | 6.2 |
-| 1920x1030 | from or to a line | 6.1 | 1.9 | 6.0 | 9.1 | 13.8 |
-| 1920x1030 | all | 4.2 | 2.2 | 3.1 | 8.6 | 13.8 |
-| 2560x1390 | points and circles | 4.0 | 0.7 | 3.9 | 5.2 | 8.1 |
-| 2560x1390 | from or to a line | 10.7 | 3.5 | 10.8 | 15.8 | 20.4 |
-| 2560x1390 | all | 7.1 | 4.1 | 4.9 | 15.3 | 20.4 |
+| 1200x850 | points and circles | 1.6 | 0.3 | 1.6 | 2.2 | 2.5 |
+| 1200x850 | from or to a line | 3.3 | 0.9 | 3.3 | 4.6 | 5.0 |
+| 1200x850 | all | 2.4 | 1.1 | 2.0 | 4.4 | 4.9 |
+| 1920x1030 | points and circles | 2.5 | 0.4 | 2.5 | 3.3 | 3.7 |
+| 1920x1030 | from or to a line | 5.9 | 1.9 | 6.0 | 8.9 | 9.9 |
+| 1920x1030 | all | 4.1 | 2.1 | 3.0 | 8.4 | 9.3 |
+| 2560x1390 | points and circles | 4.0 | 0.6 | 3.9 | 5.2 | 5.7 |
+| 2560x1390 | from or to a line | 10.5 | 3.4 | 10.5 | 15.6 | 16.6 |
+| 2560x1390 | all | 7.0 | 4.0 | 4.9 | 15.2 | 16.2 |
+
+"Worst of 100" is the median of the worst times of groups of about 100 changes, so that a rare interruption by another program does not count. Single changes took longer: up to 14 ms at 1920x1030 and 20 ms at 2560x1390.
 
 At p95 the target is missed only on very large canvases, for a highlight that spans most of the canvas: a diagonal line, or a polygon or circle that fills the view. This is an accepted limit.
 

@@ -21,6 +21,10 @@ trip to the display server, after which the new picture is on the screen. The me
 standard deviation, median, 95th percentile and worst time are printed, in
 milliseconds. The target is a 95th percentile of ``screen`` below 10 ms.
 
+``worst`` is the typical worst of about 100 changes: the changes are split into
+groups of that size, and the median of the groups' worst times is printed. A rare
+interruption by another program therefore does not count.
+
 Both are given for all selection changes and for two parts of them. A Line crosses
 the whole canvas, and removing its highlight takes as long as drawing it, so
 ``line`` holds the changes from or to a Line and ``no line`` those between Points
@@ -47,6 +51,7 @@ from geometry.utils.events import EventBus
 TARGET_MS = 10.0
 DEFAULT_COUNTS = (50, 500, 5000)
 WARM_UP = 10
+GROUP_SIZE = 100
 
 
 def build_objects(count: int, rng: random.Random) -> list[GeoObject]:
@@ -122,6 +127,12 @@ def measure(count: int, repeats: int, geometry: str) -> tuple[np.ndarray, np.nda
     return np.array(times)[WARM_UP:], (is_line[1:] | is_line[:-1])[WARM_UP - 1 :]
 
 
+def typical_worst(times: np.ndarray) -> float:
+    """Return the median of the worst times of groups of about ``GROUP_SIZE``."""
+    groups = np.array_split(times, max(len(times) // GROUP_SIZE, 1))
+    return float(np.median([group.max() for group in groups]))
+
+
 def report(label: str, times: np.ndarray) -> None:
     """Print statistics of the ``(blit, screen)`` rows, in milliseconds."""
     if len(times) == 0:
@@ -132,7 +143,8 @@ def report(label: str, times: np.ndarray) -> None:
         verdict = "ok" if p95 < TARGET_MS else "TOO SLOW"
         print(
             f"      {name:<7} mean {column.mean():6.2f}   std {column.std():5.2f}   "
-            f"median {median:6.2f}   p95 {p95:6.2f}   worst {column.max():6.2f}   {verdict}"
+            f"median {median:6.2f}   p95 {p95:6.2f}   "
+            f"worst {typical_worst(column):6.2f}   {verdict}"
         )
 
 
