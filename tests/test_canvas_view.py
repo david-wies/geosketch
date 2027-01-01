@@ -20,6 +20,7 @@ that follows a pan, zoom or resize is set to zero, so ``update()`` finishes it.
 
 from __future__ import annotations
 
+import math
 import time
 import tkinter as tk
 from collections.abc import Callable
@@ -35,7 +36,7 @@ from matplotlib.patches import Patch
 
 from geometry.canvas import canvas_view
 from geometry.canvas.canvas_view import CanvasView
-from geometry.models import GeoObject
+from geometry.models import GeoObject, Vector
 from geometry.project import Project
 from geometry.services.commands import (
     CascadeDeleteCommand,
@@ -46,7 +47,8 @@ from geometry.services.commands import (
 from geometry.services.dep_graph import DependencyGraph
 from geometry.services.render import HIGHLIGHT_COLOR
 from geometry.utils.events import EventBus
-from tests.builders import pt
+from tests.builders import elevated_kwargs, poly, pt
+from tests.builders import line as line_through
 from tests.project_files import ID_OF_TYPE, sample_document
 
 MakeView = Callable[..., CanvasView]
@@ -111,6 +113,27 @@ def resize(view: CanvasView, width: int, height: int) -> None:
 
 def pixels(view: CanvasView) -> np.ndarray:
     return np.asarray(view.canvas.buffer_rgba()).copy()
+
+
+def screen(view: CanvasView) -> np.ndarray:
+    """The RGB pixels of the image that Tk shows, which is a copy of the buffer."""
+    widget = view.canvas.get_tk_widget()
+    assert isinstance(widget, tk.Canvas)
+    image = widget.itemcget(widget.find_all()[0], "image")
+    width, height = view.canvas.get_width_height(physical=True)
+    ppm = widget.tk.call(image, "data", "-format", "ppm")
+    return np.frombuffer(ppm[-height * width * 3 :], np.uint8).reshape(height, width, 3)
+
+
+def assert_screen_is_current(view: CanvasView, message: object = None) -> None:
+    assert np.array_equal(screen(view), pixels(view)[..., :3]), message
+
+
+def record_blits(view: CanvasView, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Record the calls that copy the buffer to the screen."""
+    blit = Mock(wraps=view.canvas.blit)
+    monkeypatch.setattr(view.canvas, "blit", blit)
+    return blit
 
 
 def limits(view: CanvasView) -> tuple[float, float, float, float]:
@@ -289,11 +312,8 @@ class TestSelection:
         view = make_view(project)
         view.blit_selection("ry_001")
         x, y = view.ax.transData.transform((123470.0, 4567890.123))
-        widget = view.canvas.get_tk_widget()
-        assert isinstance(widget, tk.Canvas)
-        image = widget.itemcget(widget.find_all()[0], "image")
-        color = widget.tk.call(image, "get", int(x), int(view.fig.bbox.height - y))
-        assert [int(part) for part in color] == [round(255 * c) for c in to_rgb(HIGHLIGHT_COLOR)]
+        color = screen(view)[int(view.fig.bbox.height - y), int(x)]
+        assert color.tolist() == [round(255 * c) for c in to_rgb(HIGHLIGHT_COLOR)]
 
     def test_the_highlight_survives_a_draw_by_tkagg(
         self, make_view: MakeView, project: Project
@@ -358,6 +378,163 @@ class TestSelection:
         view.fig.savefig(tmp_path / "scene.png", dpi=2 * view.fig.dpi)
         view.blit_selection("ci_001")
         assert np.array_equal(pixels(view), expected)
+        assert_screen_is_current(view)
+
+
+def _sharp_scene() -> Project:
+    """Polygons with sharp corners and arrows in many directions."""
+    project = Project(EventBus())
+    objects: list[GeoObject] = [pt("pt_hub", 500.0, 500.0)]
+    for index, degrees in enumerate((6, 20, 28, 29, 30, 45, 60)):
+        # The sharp corner points east, north, west or south.
+        half, turn = math.radians(degrees / 2), index * math.pi / 2
+        tip = (150.0 * (index + 1), 300.0 + 100.0 * (index % 4))
+        corners = [
+            pt(
+                f"pt_{degrees}_{side}",
+                tip[0] - 120.0 * abs(side) * math.cos(turn + side * half),
+                tip[1] - 120.0 * abs(side) * math.sin(turn + side * half),
+            )
+            for side in (0, -1, 1)
+        ]
+        objects += [*corners, poly(f"pg_{degrees}", [corner.id for corner in corners])]
+    for index in range(8):
+        direction = elevated_kwargs(0.1 + index * math.pi / 4)
+        objects.append(
+            Vector(
+                id=f"vc_{index}",
+                name="",
+                origin_id="pt_hub",
+                endpoint_id=None,
+                length=150.0,
+                **direction,
+            )
+        )
+    project.objects.update({obj.id: obj for obj in objects})
+    return project
+
+
+class TestBlittedArea:
+    """Only the area around the old and the new highlight is copied to the screen."""
+
+    @pytest.mark.parametrize(("dpi", "zoom_steps"), [(100, 0), (300, 0), (100, 6)])
+    @pytest.mark.parametrize("scene", ["all types", "sharp"])
+    def test_the_screen_always_matches_the_buffer(
+        self,
+        make_view: MakeView,
+        project: Project,
+        monkeypatch: pytest.MonkeyPatch,
+        scene: str,
+        dpi: int,
+        zoom_steps: int,
+    ) -> None:
+        # Copying the whole figure would hide an area that is too small.
+        monkeypatch.setattr(canvas_view, "_MAX_AREA_FRACTION", math.inf)
+        if scene == "sharp":
+            project = _sharp_scene()
+        view = make_view(project)
+        view.fig.dpi = dpi
+        resize(view, 700, 500)
+        for _ in range(zoom_steps):
+            view.zoom_in()
+        view.canvas.get_tk_widget().update()
+        view.full_redraw()
+        blit = record_blits(view, monkeypatch)
+        ids = [obj_id for obj_id in project.objects if scene != "sharp" or obj_id[:2] != "pt"]
+        alone = [step for obj_id in ids for step in (obj_id, None)]
+        for obj_id in (*alone, *ids, None):
+            view.blit_selection(obj_id)
+            assert_screen_is_current(view, obj_id)
+        assert blit.call_count > len(ids) / 2
+        assert all(call.args for call in blit.call_args_list)
+
+    def test_it_is_small_for_small_highlights(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        blit = record_blits(view, monkeypatch)
+        view.blit_selection("pt_003")
+        view.blit_selection("pt_004")
+        first, both = (call.args[0] for call in blit.call_args_list)
+        place = view.ax.transData.transform([(123450.0, 4567920.0), (123460.0, 4567930.0)])
+        assert max(first.size) < 50
+        assert first.contains(*place[0]) and not first.contains(*place[1])
+        assert both.contains(*place[0]) and both.contains(*place[1])
+        assert max(both.size) < 50 + np.ptp(place, axis=0).max()
+
+    def test_distant_highlights_are_copied_separately(
+        self, make_view: MakeView, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        project = Project(EventBus())
+        corners = [pt("pt_a", 0.0, 0.0), pt("pt_b", 580.0, 420.0)]
+        project.objects.update({obj.id: obj for obj in corners})
+        view = make_view(project)
+        view.blit_selection("pt_a")
+        blit = record_blits(view, monkeypatch)
+        view.blit_selection("pt_b")
+        assert blit.call_count == 2
+        assert all(max(call.args[0].size) < 50 for call in blit.call_args_list)
+        assert_screen_is_current(view)
+
+    def test_a_highlight_shown_after_a_failed_selection_is_erased(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        view.blit_selection("pt_003")
+        with monkeypatch.context() as patch:
+            patch.setattr(view.ax, "draw_artist", Mock(side_effect=ValueError))
+            with pytest.raises(ValueError):
+                view.blit_selection("ci_001")
+        view.canvas.draw_idle()
+        view.canvas.get_tk_widget().update()
+        view.blit_selection(None)
+        assert_screen_is_current(view)
+
+    def test_the_highlight_of_a_full_redraw_is_erased(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        project.select("pt_003")
+        view.full_redraw()
+        assert_screen_is_current(view)
+        blit = record_blits(view, monkeypatch)
+        view.blit_selection(None)
+        blit.assert_called_once()
+        assert max(blit.call_args.args[0].size) < 50
+        assert_screen_is_current(view)
+
+    def test_nothing_is_copied_if_nothing_changes(
+        self, make_view: MakeView, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        view = make_view(project)
+        view.ax.set_ylim(4568900.0, 4569000.0)
+        view.full_redraw()
+        blit = record_blits(view, monkeypatch)
+        # No highlight, and a point, a ray and a circle that are out of view.
+        for obj_id in (None, "pt_001", "ry_001", "ci_001", None):
+            view.blit_selection(obj_id)
+        blit.assert_not_called()
+
+    def test_a_large_area_is_copied_as_a_whole_figure(
+        self, make_view: MakeView, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The line runs from corner to corner of the axes, which are well over half of
+        # the figure even in this small window.
+        monkeypatch.setattr(canvas_view, "_MAX_AREA_FRACTION", 0.5)
+        diagonal = [
+            pt("pt_a", 0.0, 0.0),
+            pt("pt_b", 580.0, 420.0),
+            line_through("ln_001", "pt_a", "pt_b"),
+        ]
+        project = Project(EventBus())
+        project.objects.update({obj.id: obj for obj in diagonal})
+        view = make_view(project)
+        blit = record_blits(view, monkeypatch)
+        for obj_id in ("ln_001", None):
+            view.blit_selection(obj_id)
+            blit.assert_called_once_with()
+            blit.reset_mock()
+            assert_screen_is_current(view)
 
 
 class TestStale:

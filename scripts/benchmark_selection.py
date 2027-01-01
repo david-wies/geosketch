@@ -20,6 +20,11 @@ and 95th percentile: ``blit`` is ``CanvasView.blit_selection`` alone, and ``scre
 adds Tk's own update and a round trip to the display server, after which the new
 picture is on the screen. The target for ``screen`` is below 10 ms.
 
+Both are given for all selection changes and for two parts of them. A Line crosses
+the whole canvas, and removing its highlight takes as long as drawing it, so
+``line`` holds the changes from or to a Line and ``no line`` those between Points
+and Circles.
+
 Run it from the repository root, with a display or under ``xvfb-run -a``::
 
     .venv/bin/python -m scripts.benchmark_selection [N ...]
@@ -80,8 +85,12 @@ def build_objects(count: int, rng: random.Random) -> list[GeoObject]:
     return objects[:count]
 
 
-def measure(count: int, repeats: int, geometry: str) -> tuple[list[float], list[float]]:
-    """Return the ``blit`` and ``screen`` times in milliseconds for ``count`` objects."""
+def measure(count: int, repeats: int, geometry: str) -> tuple[np.ndarray, np.ndarray]:
+    """Time ``repeats`` selection changes among ``count`` objects.
+
+    Returns the ``(blit, screen)`` times in milliseconds, one row per change, and
+    whether each change is from or to a Line.
+    """
     rng = random.Random(count)
     project = Project(EventBus())
     project.objects.update({obj.id: obj for obj in build_objects(count, rng)})
@@ -96,21 +105,31 @@ def measure(count: int, repeats: int, geometry: str) -> tuple[list[float], list[
     size = " x ".join(map(str, view.canvas.get_width_height(physical=True)))
     print(f"{count:>6} objects, canvas {size} px")
 
-    ids = list(project.objects)
-    blit_times: list[float] = []
-    screen_times: list[float] = []
-    for obj_id in rng.choices(ids, k=WARM_UP + repeats):
+    times: list[tuple[float, float]] = []
+    selected = rng.choices(list(project.objects), k=WARM_UP + repeats)
+    for obj_id in selected:
         start = time.perf_counter()
         view.blit_selection(obj_id)
         blitted = time.perf_counter()
         root.update_idletasks()
         root.winfo_pointerxy()
         shown = time.perf_counter()
-        blit_times.append(1000.0 * (blitted - start))
-        screen_times.append(1000.0 * (shown - start))
+        times.append((1000.0 * (blitted - start), 1000.0 * (shown - start)))
     view.teardown()
     root.destroy()
-    return blit_times[WARM_UP:], screen_times[WARM_UP:]
+    is_line = np.array([isinstance(project.objects[obj_id], Line) for obj_id in selected])
+    return np.array(times)[WARM_UP:], (is_line[1:] | is_line[:-1])[WARM_UP - 1 :]
+
+
+def report(label: str, times: np.ndarray) -> None:
+    """Print the median and 95th percentile of the ``(blit, screen)`` rows."""
+    if len(times) == 0:
+        return
+    print(f"    {label} ({len(times)} changes)")
+    for name, column in zip(("blit", "screen"), times.T, strict=True):
+        median, p95 = np.percentile(column, [50, 95])
+        verdict = "ok" if p95 < TARGET_MS else "TOO SLOW"
+        print(f"      {name:<7} median {median:6.2f} ms   p95 {p95:6.2f} ms   {verdict}")
 
 
 def main() -> None:
@@ -121,12 +140,10 @@ def main() -> None:
     parser.add_argument("--geometry", default="1200x900", help="window size (default: 1200x900)")
     options = parser.parse_args()
     for count in options.counts:
-        for name, times in zip(
-            ("blit", "screen"), measure(count, options.repeats, options.geometry), strict=True
-        ):
-            median, p95 = np.percentile(times, [50, 95])
-            verdict = "ok" if p95 < TARGET_MS else "TOO SLOW"
-            print(f"    {name:<7} median {median:6.2f} ms   p95 {p95:6.2f} ms   {verdict}")
+        times, with_line = measure(count, options.repeats, options.geometry)
+        report("all", times)
+        report("line", times[with_line])
+        report("no line", times[~with_line])
 
 
 if __name__ == "__main__":

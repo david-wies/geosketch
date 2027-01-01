@@ -16,8 +16,9 @@
 
 :class:`CanvasView` draws the instructions of :mod:`geometry.services.render`. It
 has two drawing paths. A full redraw rebuilds the scene and saves its pixels. A
-selection change restores those pixels and draws only the highlight, which takes
-the same time however many objects there are.
+selection change restores those pixels, draws only the highlight and copies only
+the changed area to the screen. That takes the same time however many objects there
+are, but longer for a highlight that spans the canvas than for a small one.
 
 Nothing here imports from ``geometry.ui``, and the view does not listen to the
 event bus: its owner calls it.
@@ -30,6 +31,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import LocationEvent, MouseEvent, ResizeEvent
 from matplotlib.backends._backend_tk import NavigationToolbar2Tk
@@ -38,7 +40,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Circle, FancyArrowPatch, Patch, Polygon
 from matplotlib.ticker import MaxNLocator, ScalarFormatter
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, BboxBase
 
 from geometry.canvas.viewport import (
     EMPTY_SCENE_EXTENT,
@@ -81,6 +83,19 @@ _MAX_TICK_INTERVALS = 9
 # it off, so its end caps are never seen.
 _CLIP_OVERLAP = 0.05
 
+# How far a stroke can reach from its path, in line widths. It is half of one along
+# the path and a little more at a square end cap. This does not hold for mitered
+# corners, which have no limit, so the render styles must round them.
+_STROKE_REACH = 1.0
+# Extra pixels for antialiasing and for snapping to whole pixels.
+_PIXEL_MARGIN = 2.0
+# Tk blends an area into the picture but copies a whole figure, which is faster
+# per pixel. Above this fraction of the figure, copying it all takes less time.
+_MAX_AREA_FRACTION = 0.8
+# Each copy has a fixed cost. Two areas are copied one by one only if the box around
+# both would add more than this fraction of the figure.
+_MAX_WASTED_FRACTION = 0.1
+
 
 @dataclass(frozen=True, eq=False)
 class _Drawn:
@@ -101,6 +116,21 @@ class _Drawn:
         east, north = ([], []) if ends is None else ends.T
         self.artist.set(xdata=east, ydata=north)
 
+    def extent(self, dpi: float) -> Bbox | None:
+        """Return a box around all pixels of the artist, which must have been drawn.
+
+        The box is in pixels from the lower left corner of the figure, and is not cut
+        off at the axes. Returns None for a line or ray that misses the view.
+        """
+        artist = self.artist
+        stroke = artist.get_linewidth()
+        if isinstance(artist, Line2D):
+            if np.size(artist.get_xydata()) == 0:
+                return None
+            stroke = max(stroke, artist.get_markeredgewidth())
+        reach = _STROKE_REACH * stroke * dpi / 72.0
+        return artist.get_window_extent().padded(reach + _PIXEL_MARGIN)
+
 
 def _draw_all(instructions: Iterable[RenderInstruction]) -> list[_Drawn]:
     return [_Drawn(instruction, _create_artist(instruction)) for instruction in instructions]
@@ -118,6 +148,11 @@ def _create_artist(instruction: RenderInstruction) -> Line2D | Patch:
             return Polygon(coords, closed=True, **style)
         case "arc":
             return Circle(tuple(coords[0]), **style)
+
+
+def _size(box: BboxBase) -> float:
+    """Return the area of ``box`` in square pixels."""
+    return box.width * box.height
 
 
 def _axes_range(before: float, after: float, size: float) -> tuple[float, float]:
@@ -302,6 +337,22 @@ class _Picture:
         return _draw_all(build_2d_highlight(self.objects, self.points, obj_id))
 
 
+@dataclass(frozen=True, eq=False)
+class _Highlight:
+    """The highlight on the screen.
+
+    Fields
+    ------
+    items : list[_Drawn]
+        Its instructions and artists. Empty if nothing is highlighted.
+    area : BboxBase | None
+        A box around its pixels when it was drawn, or None if it has none in view.
+    """
+
+    items: list[_Drawn]
+    area: BboxBase | None
+
+
 class CanvasView:
     """A 2D map of the project with a navigation toolbar and a cursor read-out.
 
@@ -352,7 +403,7 @@ class CanvasView:
         self._redraw_job: str | None = None
 
         self._picture = _Picture({}, {}, [])
-        self._highlight: list[_Drawn] = []
+        self._highlight = _Highlight([], None)
         # Pixels of the scene without the highlight. None if they no longer match
         # the axis limits or the window size.
         self._background: Any = None
@@ -514,15 +565,16 @@ class CanvasView:
 
         self._arrange()
         self._clip(picture.scene)
+        # Also copies the whole figure to the screen.
         self.canvas.draw()
         self._background = self.canvas.copy_from_bbox(self.fig.bbox)
         self._show_highlight(highlight)
         self.toolbar.show_fresh()
 
     def _replace_scene(self, picture: _Picture) -> None:
-        for drawn in (*self._picture.scene, *self._highlight):
+        for drawn in (*self._picture.scene, *self._highlight.items):
             drawn.artist.remove()
-        self._picture, self._highlight = picture, []
+        self._picture, self._highlight = picture, _Highlight([], None)
         self._background = None
         for drawn in picture.scene:
             self.ax.add_artist(drawn.artist)
@@ -530,20 +582,50 @@ class CanvasView:
     def _show_highlight(self, highlight: list[_Drawn]) -> None:
         """Draw ``highlight`` over the saved scene, in place of the previous one.
 
+        The buffer must hold the scene without a highlight. The screen may differ
+        from it only where it shows the previous highlight.
+
         The artists stay on the axes and are not ``animated``, because TkAgg draws
         the whole figure again after a resize, which must include them.
         """
-        for drawn in self._highlight:
+        previous = self._highlight
+        for drawn in previous.items:
             drawn.artist.remove()
-        self._highlight = highlight
+        # Should drawing fail, TkAgg may still show the new artists on its next draw.
+        # The next call then removes them and copies the whole figure.
+        self._highlight = _Highlight(highlight, self.fig.bbox)
         for drawn in highlight:
             self.ax.add_artist(drawn.artist)
         self._clip(highlight)
         for drawn in highlight:
             self.ax.draw_artist(drawn.artist)
-        # The whole figure, as with ``blit(fig.bbox)``. Without a box Tk copies the
-        # pixels instead of blending them, which takes less time.
-        self.canvas.blit()
+        self._highlight = _Highlight(highlight, self._area_of(highlight))
+        self._show_areas(previous.area, self._highlight.area)
+
+    def _area_of(self, items: Iterable[_Drawn]) -> Bbox | None:
+        """Return a box around the visible pixels of ``items``, or None if there are none."""
+        # The axes cut the artists off, at a whole pixel.
+        axes = self.ax.bbox.padded(1.0)
+        extents = [drawn.extent(self.fig.dpi) for drawn in items]
+        cut = [Bbox.intersection(extent, axes) for extent in extents if extent is not None]
+        visible = [box for box in cut if box is not None]
+        return Bbox.union(visible) if visible else None
+
+    def _show_areas(self, *areas: BboxBase | None) -> None:
+        """Copy ``areas``, leaving out None, from the buffer to the screen."""
+        boxes = [area for area in areas if area is not None]
+        if not boxes:
+            return
+        figure = _size(self.fig.bbox)
+        union = Bbox.union(boxes)
+        if _size(union) - sum(map(_size, boxes)) <= _MAX_WASTED_FRACTION * figure:
+            boxes = [union]
+        for box in boxes:
+            if _size(box) > _MAX_AREA_FRACTION * figure:
+                self.canvas.blit()
+            else:
+                # Rounds outwards to whole pixels and stays within the figure.
+                self.canvas.blit(box)
 
     def _clip(self, items: Iterable[_Drawn]) -> None:
         """Cut infinite lines and rays off just outside the axes."""
@@ -584,7 +666,7 @@ class CanvasView:
             return
         self._background = None
         self._arrange()
-        self._clip((*self._picture.scene, *self._highlight))
+        self._clip((*self._picture.scene, *self._highlight.items))
         self._cancel_redraw()
         self._redraw_job = self._frame.after(_REDRAW_DELAY_MS, self._finish_redraw)
 
