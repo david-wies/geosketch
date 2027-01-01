@@ -19,6 +19,7 @@ import logging
 import tkinter
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from tkinter import ttk
 from unittest import mock
 
 import numpy as np
@@ -160,6 +161,14 @@ def test_every_control_fits_in_the_smallest_window(
     _drag_sash(window, 0, 5000)
     assert window.canvas_tabs.winfo_width() >= window.canvas_tabs.min_width
     window.close()
+
+
+def test_ttk_controls_have_a_solid_focus_outline(window: MainWindow) -> None:
+    style = ttk.Style(window.root)
+    for name in (window.left_panel.button.cget("style"), "TNotebook.Tab"):
+        assert style.lookup(name, "focusthickness") == 2
+        assert style.lookup(name, "focuscolor") == "black"
+        assert style.lookup(name, "focussolid")
 
 
 def test_window_cannot_be_smaller_than_its_minimum(window: MainWindow) -> None:

@@ -18,6 +18,7 @@ import logging
 import math
 import tkinter as tk
 from pathlib import Path
+from tkinter import ttk
 
 from geometry.project import Project
 from geometry.ui.canvas_tabs import CanvasTabController
@@ -86,6 +87,9 @@ class MainWindow:  # pylint: disable=too-few-public-methods
         root.title("GeoSketch")
         root.geometry("1280x800")
         self._icon = _load_icon(root)
+
+        # The theme draws a thin dotted outline; the UI spec asks for a clear one of 2 pixels.
+        ttk.Style(root).configure(".", focusthickness=2, focussolid=True, focuscolor="black")
 
         # ttk.PanedWindow has no minimum pane size, hence the classic widget.
         self.panes = tk.PanedWindow(root, orient="horizontal", sashwidth=_SASH_WIDTH, borderwidth=0)
