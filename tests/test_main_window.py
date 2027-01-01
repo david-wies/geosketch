@@ -256,10 +256,11 @@ def test_a_drag_of_the_other_sash_does_not_change_the_remembered_width(
 
 @pytest.mark.parametrize("button", [1, 2])
 @pytest.mark.parametrize("collapsed", [None, 0, 1])
-@pytest.mark.parametrize("step", [-40, -4, 4, 40])
+@pytest.mark.parametrize("step", [-40, 4])
 @pytest.mark.parametrize("sash", [0, 1])
+@pytest.mark.parametrize("pause", [False, True])
 def test_a_quick_drag_moves_only_its_own_panel(
-    window: MainWindow, sash: int, step: int, collapsed: int | None, button: int
+    window: MainWindow, pause: bool, sash: int, step: int, collapsed: int | None, button: int
 ) -> None:
     panels = (window.left_panel, window.right_panel)
     if collapsed is not None:
@@ -273,8 +274,11 @@ def test_a_quick_drag_moves_only_its_own_panel(
         expected[sash] = MIN_EXPANDED_WIDTH
 
     x = window.panes.sash_coord(sash)[0] + 2
-    # Nothing is idle between these events, as when the program is busy.
     window.panes.event_generate(f"<ButtonPress-{button}>", x=x, y=300)
+    if pause:
+        window.root.update()
+    # Nothing is idle between these events, as when the program is busy.
+    window.panes.event_generate(f"<B{button}-Motion>", x=x, y=300)
     window.panes.event_generate(f"<B{button}-Motion>", x=x + step, y=300)
     window.panes.event_generate(f"<ButtonRelease-{button}>", x=x + step, y=300)
     window.root.update()
