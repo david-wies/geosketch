@@ -101,6 +101,8 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         pane = len(panes.panes()) - 1
         self._sash = pane if side == "left" else pane - 1
         self._pressed_width: int | None = None
+        self._last_x: int | None = None
+        self._is_unsettled = False
         # Tk also drags the sash with the middle button.
         for button in (1, 2):
             panes.bind(f"<ButtonPress-{button}>", self._on_sash_press, add="+")
@@ -146,11 +148,15 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         # Once the canvas cannot shrink, a drag of the other sash squeezes this panel.
         is_own_sash = self._panes.identify(event.x, event.y)[:1] == (self._sash,)
         self._pressed_width = self.winfo_width() if is_own_sash else None
+        self._last_x, self._is_unsettled = event.x, True
 
-    def _on_sash_motion(self, _event: tk.Event[tk.Misc]) -> None:
+    def _on_sash_motion(self, event: tk.Event[tk.Misc]) -> None:
         # Tk lays the panes out only when idle. A press or a move of zero pixels leaves
-        # wrong widths until then, and the next move would keep them.
-        self._panes.update_idletasks()
+        # wrong widths until then, and the next move would keep them. Other moves do not
+        # wait, because that also draws the canvas and the sash would trail the pointer.
+        if self._is_unsettled:
+            self._panes.update_idletasks()
+        self._last_x, self._is_unsettled = event.x, event.x == self._last_x
 
     def _on_sash_release(self, _event: tk.Event[tk.Misc]) -> None:
         # Tk applies the last step of a drag only when idle.

@@ -956,6 +956,23 @@ class TestNavigation:
         view.fit_to_scene()
         assert zoomed == pytest.approx(np.reshape(limits(view), (2, 2))[kept], rel=1e-9)
 
+    def test_a_right_zoom_rectangle_shaped_like_the_axes_zooms_out_both_directions(
+        self, make_view: MakeView, project: Project
+    ) -> None:
+        # The axes are 485 x 325 pixels.
+        view = make_view(project, size=(600, 400))
+        before = np.ptp(np.reshape(limits(view), (2, 2)), axis=1)
+        left, bottom = np.round(view.ax.bbox.min)
+        start, end = (left + 97, bottom + 65), (left + 388, bottom + 260)
+        view.toolbar.zoom()
+        mouse(view, "button_press_event", *start, button=MouseButton.RIGHT)
+        mouse(view, "motion_notify_event", *end, buttons={MouseButton.RIGHT})
+        mouse(view, "button_release_event", *end, button=MouseButton.RIGHT)
+        for shape in ((600, 400), (1200, 400), (600, 1200)):
+            resize(view, *shape)
+            after = np.ptp(np.reshape(limits(view), (2, 2)), axis=1)
+            assert np.all(after > before * 1.6)
+
     def test_resizing_back_and_forth_does_not_drift(
         self, make_view: MakeView, project: Project
     ) -> None:

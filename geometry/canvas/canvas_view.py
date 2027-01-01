@@ -266,7 +266,10 @@ class _MapAxes(Axes):  # pylint: disable=too-many-ancestors
         east = view if mode == "y" else visible
         north = view if mode == "x" else visible
         self._set_view(Extent(east.east_min, north.north_min, east.east_max, north.north_max))
-        super()._set_view_from_bbox(bbox, direction, mode, twinx, twiny)  # pyright: ignore[reportAttributeAccessIssue]
+        # Both new limits are reported together, as in drag_pan.
+        with self.callbacks.blocked():
+            super()._set_view_from_bbox(bbox, direction, mode, twinx, twiny)  # pyright: ignore[reportAttributeAccessIssue]
+        self.callbacks.process("xlim_changed", self)
 
 
 class _Canvas(FigureCanvasTkAgg):
