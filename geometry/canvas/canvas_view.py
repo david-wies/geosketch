@@ -28,8 +28,7 @@ from __future__ import annotations
 
 import math
 import tkinter as tk
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -74,6 +73,8 @@ _STALE_TEXT = "● Refresh"
 _PULSE_COLOR = "#ffd9a0"
 # Makes the smallest toolbar button 32 pixels wide and high.
 _BUTTON_PADDING = 2
+# Pixels; the UI spec asks for 2, and Tk draws 1.
+_FOCUS_OUTLINE = 2
 
 # Space around the axes for the tick labels, axis labels and cursor read-out, in
 # inches: left, bottom, right, top.
@@ -238,24 +239,13 @@ class _MapAxes(Axes):  # pylint: disable=too-many-ancestors
         self._arrange()
 
     def drag_pan(self, button: Any, key: str | None, x: float, y: float) -> None:
-        """Pan or zoom during a drag, and report both new limits together."""
-        with self._one_change():
-            super().drag_pan(button, key, x, y)
-
-    def _set_view_from_bbox(self, *args: Any) -> None:
-        """Zoom to a rectangle, and report both new limits together."""
-        with self._one_change():
-            super()._set_view_from_bbox(*args)  # pyright: ignore[reportAttributeAccessIssue]
-
-    @contextmanager
-    def _one_change(self) -> Iterator[None]:
-        """Report the limits once, at the end.
+        """Pan or zoom during a drag, and report both new limits together.
 
         Matplotlib reports each direction as soon as it is set. ``arrange`` would then
         change the other one before matplotlib sets it.
         """
         with self.callbacks.blocked():
-            yield
+            super().drag_pan(button, key, x, y)
         self.callbacks.process("xlim_changed", self)
 
 
@@ -316,6 +306,7 @@ class _Toolbar(NavigationToolbar2Tk):  # pylint: disable=too-many-ancestors
             button.pack_configure(ipadx=_BUTTON_PADDING, ipady=_BUTTON_PADDING)
         self.refresh_button.pack(side=tk.LEFT, padx=6)
         for button in (*self._buttons.values(), self.refresh_button):
+            button.configure(highlightthickness=_FOCUS_OUTLINE)
             for sequence in ("<Return>", "<KP_Enter>"):
                 button.bind(sequence, _press)
         # Matplotlib fixes the height at 50, which cuts the buttons off on a dense screen.

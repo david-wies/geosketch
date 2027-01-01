@@ -154,3 +154,7 @@ class SidePanel(ttk.Frame):  # pylint: disable=too-many-ancestors
         width = self.winfo_width()
         if self._pressed_width not in (None, width):
             self._show(max(width, MIN_EXPANDED_WIDTH))
+        elif self._collapsed:
+            # When the program is busy, a quick drag of the other sash makes Tk bring
+            # back the width this panel had before it was collapsed.
+            self._panes.paneconfigure(self, width=COLLAPSED_WIDTH)

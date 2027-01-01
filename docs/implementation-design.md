@@ -1022,8 +1022,8 @@ class ModifyObjectCommand:
     Does NOT handle coordinate moves or vertex list changes. Rejects easting,
     northing and altitude (use MovePointCommand) and reference fields such as
     point_ids and the derived is_convex (use ModifyPolygonVerticesCommand),
-    parent_ids and shape_type. Rejects values that the model rejects or whose type
-    could not be saved.
+    parent_ids and shape_type. Rejects values that the model rejects or that could
+    not be saved.
     """
     def __init__(
         self,

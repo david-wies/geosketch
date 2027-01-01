@@ -532,7 +532,7 @@ class TestBlittedArea:
         with monkeypatch.context() as patch:
             patch.setattr(getattr(view, owner), method, Mock(side_effect=ValueError))
             with pytest.raises(ValueError):
-                view.blit_selection("ci_001")
+                view.blit_selection("pt_001")
         if step == "ax.draw_artist":
             view.canvas.draw_idle()
             view.canvas.get_tk_widget().update()
@@ -635,6 +635,7 @@ class TestStale:
             buttons[name].event_generate(sequence)
             tk_root.update()
 
+        assert all(int(button.cget("highlightthickness")) == 2 for button in buttons.values())
         fitted = limits(view)
         view.zoom_in()
         press("Home")
