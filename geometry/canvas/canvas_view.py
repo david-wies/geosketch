@@ -248,6 +248,24 @@ class _MapAxes(Axes):  # pylint: disable=too-many-ancestors
             super().drag_pan(button, key, x, y)
         self.callbacks.process("xlim_changed", self)
 
+    def _set_view_from_bbox(
+        self,
+        bbox: Any,
+        direction: str = "in",
+        mode: str | None = None,
+        twinx: bool = False,
+        twiny: bool = False,
+    ) -> None:
+        """Zoom to a rectangle drawn on everything that is visible.
+
+        A rectangle across the whole axes does not change the limits in that direction,
+        so the view must hold them already. While the x or y key is held, only that
+        direction zooms, and the other one keeps its view.
+        """
+        if mode not in ("x", "y"):
+            self._set_view(Extent(*map(float, self.viewLim.extents)))
+        super()._set_view_from_bbox(bbox, direction, mode, twinx, twiny)  # pyright: ignore[reportAttributeAccessIssue]
+
 
 class _Canvas(FigureCanvasTkAgg):
     """A canvas whose pending draw can be cancelled.

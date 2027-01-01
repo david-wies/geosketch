@@ -915,6 +915,23 @@ class TestNavigation:
         assert east_min < corners[0, 0] and east_max > corners[1, 0]
         assert_round_circles(view)
 
+    @pytest.mark.parametrize(("size", "across"), [((1200, 400), 0), ((400, 1200), 1)])
+    def test_a_zoom_rectangle_across_the_axes_stays_in_view(
+        self, make_view: MakeView, project: Project, size: tuple[int, int], across: int
+    ) -> None:
+        view = make_view(project, size=size)
+        # The window is wider or higher than the picture, so more is visible than was asked for.
+        before = np.reshape(limits(view), (2, 2))[across]
+        low, high = view.ax.bbox.get_points()
+        start, end = low + (high - low) / 4, high - (high - low) / 4
+        start[across], end[across] = low[across], high[across] + 30
+        view.toolbar.zoom()
+        drag(view, tuple(start), tuple(end))
+        mouse(view, "button_release_event", *end, button=MouseButton.LEFT)
+        view.canvas.get_tk_widget().update()
+        after = np.reshape(limits(view), (2, 2))[across]
+        assert after == pytest.approx(before, rel=1e-9)
+
     def test_resizing_back_and_forth_does_not_drift(
         self, make_view: MakeView, project: Project
     ) -> None:
