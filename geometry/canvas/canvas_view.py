@@ -288,10 +288,12 @@ class _Toolbar(NavigationToolbar2Tk):  # pylint: disable=too-many-ancestors
         for button in self._buttons.values():
             button.pack_configure(ipadx=_BUTTON_PADDING, ipady=_BUTTON_PADDING)
         self.refresh_button.pack(side=tk.LEFT, padx=6)
-        # Matplotlib fixes the height too, which cuts the buttons off on a dense screen.
-        height = max(child.winfo_reqheight() for child in self.pack_slaves())
+        # Matplotlib fixes the height at 50, which cuts the buttons off on a dense screen.
         border = self.winfo_pixels(self.cget("borderwidth"))
-        self.configure(height=height + 2 * (_BUTTON_PADDING + border))
+        button_height = max(
+            button.winfo_reqheight() for button in (self.refresh_button, *self._buttons.values())
+        )
+        self.configure(height=max(50, button_height + 2 * (_BUTTON_PADDING + border)))
         self._normal_background = str(self.refresh_button.cget("background"))
         self._pulse_job: str | None = None
 
